@@ -2,7 +2,7 @@
 
 **27.11.2026: FULL_PARITY_OWNER_ADMITTED.** Допуск и границы — Roadmap/Recovery STATUS. Общие COC и разрешения на операции неизменны.
 
-**SOURCE checkpoint**: `market-pattern-discovery/main` = `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52` (Merge #591, проверен через GitHub API 22.11). Это зафиксированный базовый срез для данного документа, а не вечный HEAD. **Никаких изменений Intel/FINAM/LIVE не выполнялось.**
+**SOURCE checkpoint 22.11.2026**: `market-pattern-discovery/main` = `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52` (Merge #591). Исторический срез сохранён. **Актуальный PG10.6.4 pointer:** MAIN #625 `3114709689e5067dd87e63c3cc6acf6ae71deaad`; Intel NEW identities 11/11 и LIVE_ARMED_3_OF_3 от `2026-11-28T21:52:42.438847Z`. Каноническая identity table и backups — [CC SOURCE MAP](../ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md), операционный статус — [STATUS](STATUS.md), recovery/autostart — [CC SOURCE MAP](../ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md). Не переносить датированный LIVE срез на новое время без свежей сверки.
 
 ## Действующий рабочий маршрут — 27.11.2026
 
@@ -27,7 +27,7 @@
 | `RESEARCH` | Описательная/offline проверка на использованной истории | Новый untouched TRUE OOS или торговый допуск |
 | `ARCHIVE` | Сохранённый протокол/скрипт/SHA старого этапа | Текущая разрешённая модель или возможность автономного восстановления |
 
-**На момент данного GitHub-only аудита LIVE = UNKNOWN.** Подтверждён лишь исторический результат установки 20.11: `PASS_3_RUNNING_HALTED_FRESH_CYCLES`. Актуальные ARMED/FINAM/SLTP/состояния счетов недоступны; не называть их PASS.
+**Датированный LIVE checkpoint PG10.6.3:** `2026-11-28T21:52:42.438847Z` — START EXECUTED/ARMED/Tasks Running/Heartbeat HEALTHY 3/3, свежие PASS cycles, durable NONE, FINAM GET-only FLAT и RECOVERY_CLEAR. Это не постоянная телеметрия и не доказательство будущих брокерских SLTP; перед новыми операциями требуется свежая сверка.
 
 ## Утверждённое ядро, в одну строку
 

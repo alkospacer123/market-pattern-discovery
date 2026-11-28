@@ -5,13 +5,99 @@
 **Действующий маршрут 27.11.2026:** начни с [STATUS](../STATUS.md) и релевантного [JOURNAL](../JOURNAL.md), общего AGENTS/COC; ниже dated SOURCE map, проверяй актуальный ref/blob и #602 SOURCE fix отдельно от INSTALLED. Для задачи открывай только необходимые CC-07/CC-08/data-security документы. Kimi exam — историческое evidence, не повторять.
 **HISTORICAL SOURCE audit: 22.11.2026.** Baseline MAIN `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`. Это точка проверки GitHub, НЕ доказательство состояния Intel/FINAM. Сначала прочесть [AGENTS](../../AGENTS.md), [паспорт Control Center](../../recovery/PROJECT_PASSPORT_CONTROL_CENTER.md), [правила источников](../../recovery/DOCUMENTATION_AUTHORITY_2026-11-22.md), затем этот документ.
 
-**CURRENT SOURCE pointer, проверен 28.11.2026:** MAIN после Merge #617 `568b339a1bb3ebc3f025d74762ae66c344278be9`. Актуальные Git blob: `v20_app.py` — `b255565b0267b111ecadf4bfb108ab997b577d66`; `cc/v20_contract.py` — `680a3c4b6344738f07b78aa5d6d361dcdca3d9e2`. Остальные восемь blob соответствуют датированной таблице ниже. Это SOURCE-only сведения, не INSTALLED/LIVE; исторические pins 22.11 сохранены без перезаписи.
+**CURRENT SOURCE/INSTALLED pointer, PG10.6.4:** MAIN #625 `3114709689e5067dd87e63c3cc6acf6ae71deaad`; фактический Intel NEW 11/11 соответствует [release manifest](../../V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json). ARM 3/3 — `2026-11-28T21:52:42.438847Z`; CC-07 START EXECUTED 3/3, Refresh PASS, durable NONE/FINAM FLAT на послетустановочном срезе, RECOVERY_CLEAR. Исторические SOURCE pins ниже сохранены. Точные installed identities, backups и runtime/autostart — ниже в этом документе; эксплуатационный snapshot — [STATUS](../STATUS.md).
+
+### Фактические installed identities — PG10.6.2 / PG10.6.3
+
+| Target | Git blob | Raw SHA256 |
+|---|---|---|
+| `v20_runtime/finam_live.py` | `98037310ee5238f035ae174285a2f244cc1aeffd` | `12c5027e064d0872544fa41e29860cc24470ff8954ddda9a5bc53f8b5e4a708b` |
+| `v20_runtime/finam_execution.py` | `7f963423aa0e957d4eb5408aa1b77143c270b688` | `3c819629a47f890d9b41bbfbab36ea381f7dcd709df1bc1ab385add2ad811b80` |
+| `v20-08-live-launch.ps1` | `3f017a7e697a9a9b1907bee0757cee77d33d466d` | `cb1725a1a52f689794830b842ead0122136c4022f0229047f97a66b592c4aa81` |
+| `v20-08-live-operator.ps1` | `83cc20df33abadf0895bb42bf9508de8ab45c08e` | `36ab87c4ea26aa95309818933546b7293b59a10d540591b7dd145206de566ef7` |
+| `ControlCenter/v20_app.py` | `2b941f54848dbd6509eae555b5e63cdbc4376ee1` | `92a34b3f1963f98c15bf39d541da774abc1cf103d4eb68ab731a4a705b413d69` |
+| `ControlCenter/v20_admin_control.py` | `b38df1cf94250d17bba97ac57483e4ab7117f0e0` | `9e78d0d570251465551a8f7039fceba49ffec9c1ec23cc7fef2b1176cf7fe518` |
+| `ControlCenter/cc/v20_contract.py` | `680a3c4b6344738f07b78aa5d6d361dcdca3d9e2` | `017c999ff3d86e9791142420a74a949309bed70f88bd27eaf4af796d8c1bd874` |
+| `ControlCenter/cc/v20_manual_export.py` | `d1c248d634ebf8feba8b114255be6ec99c6840f5` | `7c2eb0cc4fb64540a3f62aea9790f6d64a89a3e24129838985661f484168e1b4` |
+| `ControlCenter/deployment/v20_live_export.py` | `7e5a10e75cc1fc9a970b7b996b59f40aa7b89203` | `2a34f46fb2f9401afc04be27d83797e54851f67d64e90d67669d733e95b47e9d` |
+| `ControlCenter/deployment/v20_jsonl_history.py` | `a4357a44c950db61ab889fe996e35982a4c62e2d` | `ba5ee4940c5cb8919e9d50d609a32967f9b610c011d3c4e630a8cb6260edcaf7` |
+| `ControlCenter/controller/cc07-v20-operator.ps1` | `27f16169c819bd06e267394215ba04a1dd7bd73c` | `105c226b9a7f788a6890cd54b2ebce4c7cf774c4496bff583048fccc7648c757` |
+
+Installer tool (не installation target): `993d4d262b9c40e8c00f261bf316abb190691384`, SHA256 `c8f85dea1114e2bc7a4f71693816cb14275d6848389deb7d6cec38d9b3644daa`. Final package `pg10-2-release-46191938726-1`, ZIP `7844cd444e071b49e364479644d26415c5d9519cc39a5dd41706644969960fcb`; предыдущие accepted installed hashes остаются в manifest для rollback/provenance.
 
 **PG10.2 coordinated SOURCE candidate, PR #618:** кодовый checkpoint `05078a26d9b65b4e04b71b3e9b614d580cd519f6`; окончательный PR HEAD и CI фиксируются в STATUS отдельно. Candidate pins: UI `2b941f54848dbd6509eae555b5e63cdbc4376ee1`, admin `2b6c8c8b628d7270bc6271c663c42ae9d54b5ee0`, controller `27f16169c819bd06e267394215ba04a1dd7bd73c`, exporter `60cdac39845f85ecb63f45aca217d35975d5841e`, history `a4357a44c950db61ab889fe996e35982a4c62e2d`, manual exporter `6daa04103a89f7001e6b21f7eb9e278185d668ab`; V20 operator `83cc20df33abadf0895bb42bf9508de8ab45c08e`, launcher `3f017a7e697a9a9b1907bee0757cee77d33d466d`. DERIVED и ordered patches — [release manifest](../../V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json). Candidate НЕ INSTALLED, LIVE UNKNOWN; #602 `cc/v20_contract.py=680a3c4b…` включён в package, физическая установка не выполнялась.
 
+## PG10.6 — фактическая установка, reboot, autostart и LIVE приёмка
+
+- Coordinated install PG10.5.2: BackupRoot `C:\V20Lab\backup-08\pg10-2-install-20261128T184546Z`, transaction `7e34ea4a6449459296a4beb56ad223e8=COMPLETED`, 11 backup records; SQLite snapshots 3/3 `C:\V20Lab\backup-08\v20-live-20261128T185727Z`, DPAPI excluded. Последующие CC-only backups: `cc-autostart-backup-20261128T193506Z`, `cc-refresh-backup-20261128T203323Z`, `cc07-release-owner-backup-20261128T214440Z` под `C:\Control Center`. Исходные backup/transaction hashes не изменялись.
+- Reboot подтверждён сменой boot 24.11.2026 08:56:11 → 28.11.2026 22:19:25 МСК; контрольный boot 28.11.2026 22:44:05 МСК. V20 Tasks Boot+Logon восстановились Running/HALTED, позднее ARMED 3/3. Журналы сохранены prefix-hash проверками, transaction COMPLETED.
+- CC после первого reboot не имел автозапуска. Добавлен reusable launcher/Task ниже; контрольная перезагрузка владельца подтвердила автоматический venv parent→runtime child, один loopback listener и health 200 без ручного запуска.
+- Refresh STALE root cause: base Python `-I -B` исключал script directory, sibling history import был недоступен. PR #624 заменил fallback на явный `runpy` pinned sibling и обновил BLOB pin; PG10.5.4C production Refresh PASS, HALTED/HEALTHY/RUNNING 3/3 до ARM.
+- CC-07 FAILED_UNKNOWN до stock ARM был вызван недоверенным owner нового release. Typed recovery сохранил history; PR #625 исправил per-release Administrators owner без изменения DACL/глобальных ACL. PG10.6.2 installed trust PASS 4/4; PG10.6.3 START EXECUTED/ARMED 3/3, RECOVERY_CLEAR.
+- **LIVE checkpoint:** ARM 3/3 `2026-11-28T21:52:42.438847Z` / `29.11.2026 00:52:42.438847 МСК`; Tasks Running, Heartbeat HEALTHY, свежие PASS cycles, durable NONE, FINAM GET-only FLAT 3/3 на момент приёмки. Владелец лично подтвердил кнопки CC. Это датированный срез, не постоянный broker/SLTP proof.
+
+### Фактический `C:\Control Center\cc-panel-launch.ps1`
+
+SHA256 `10d6d799ee55cc53fbae04eedf9ba6e408a152a8ab5f4bc61e042f5e404b9dd3`. Ручной ярлык `C:\Users\Public\Desktop\v20 control center - admin.lnk` сохранён с Run as administrator и аргументами `-noprofile -noexit -executionpolicy bypass -file "c:\control center\cc-panel-launch.ps1"`.
+
+```powershell
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$p='C:\Control Center\v20-preview-d80f2446'
+$py='C:\Control Center\venv\Scripts\python.exe'
+$base='C:\Control Center\runtime\python312\python.exe'
+$arguments=@('-I','-B','-m','streamlit','run','v20_app.py','--server.address=127.0.0.1','--server.port=8502','--server.enableCORS=true','--server.enableXsrfProtection=true','--server.headless=true')
+function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
+function cc-listener{
+    $listeners=@(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort 8502 -State Listen -ErrorAction SilentlyContinue)
+    if($listeners.Count -eq 0){return $null}
+    need ($listeners.Count -eq 1) 'CC_8502_MULTIPLE_LISTENERS'
+    $listener=$listeners[0]
+    $process=Get-CimInstance Win32_Process -Filter ('ProcessId='+$listener.OwningProcess)
+    $parent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$process.ParentProcessId)
+    $identity=($process.ExecutablePath -ceq $py -or ($process.ExecutablePath -ceq $base -and $parent.ExecutablePath -ceq $py))
+    need ($identity -and $process.CommandLine -match '(?i)streamlit\s+run\s+(?:\S+\s+)*v20_app\.py' -and
+          $process.CommandLine -match '(?i)--server\.port(?:=|\s+)8502(?:\s|$)') 'CC_8502_FOREIGN_LISTENER'
+    return $listener
+}
+if($null -ne (cc-listener)){Write-Output 'cc_panel_already_running';exit 0}
+$mutex=[Threading.Mutex]::new($false,'Global\ControlCenter_V20_Panel_Launcher')
+$held=$false
+try{
+    try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+    if(-not $held){Write-Output 'cc_panel_launcher_already_active';exit 0}
+    if($null -ne (cc-listener)){Write-Output 'cc_panel_already_running';exit 0}
+    Push-Location -LiteralPath $p
+    try{
+        & $py @arguments
+        $code=$LASTEXITCODE
+        Write-Output ('streamlit_exit='+$code)
+        if($code -ne 0){exit $code}
+    }finally{Pop-Location}
+}finally{
+    if($held){$mutex.ReleaseMutex()}
+    $mutex.Dispose()
+}
+```
+
+### Воспроизводимый CC autostart и откат
+
+Task `ControlCenter-V20-Autostart`: trigger AtLogOn `URIU-PC\alkos`, Interactive, RunLevel Highest, MultipleInstances IgnoreNew, ExecutionTimeLimit PT0S, StartWhenAvailable=true, battery restrictions off. Рабочая директория — panel; пароль не сохраняется. Exported XML без публикации SID находится в `cc-autostart-backup-20261128T193506Z`.
+
+```powershell
+$action=New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Control Center\cc-panel-launch.ps1"' -WorkingDirectory 'C:\Control Center\v20-preview-d80f2446'
+$trigger=New-ScheduledTaskTrigger -AtLogOn -User 'URIU-PC\alkos'
+$principal=New-ScheduledTaskPrincipal -UserId 'URIU-PC\alkos' -LogonType Interactive -RunLevel Highest
+$settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$task=New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'V20 Control Center accepted venv autostart at alkos logon; desktop shortcut retained'
+Register-ScheduledTask -TaskName 'ControlCenter-V20-Autostart' -TaskPath '\' -InputObject $task
+```
+
+Перед изменением launcher сохраняются original+atomic original и shortcut; Task XML экспортируется. Откат: удалить только `ControlCenter-V20-Autostart`, восстановить `cc-panel-launch.original.ps1`; ярлык не менялся. Не применять эту конфигурацию к Tasks роботов. При восстановлении проверить launcher SHA256, venv lock/origins, single listener, process tree, health и `cc_panel_already_running` при повторном вызове.
+
 ## Архитектурные границы
 - **MAIN:** действующий V20 Streamlit entrypoint `ControlCenter/v20_app.py`. Три робота `v20-shallow`, `v20-obv`, `v20-inside` и вкладки «Главная / Журнал / Управление». `ControlCenter/app.py` — исторический CC-03/H1/M15 на 8501, **не** этот UI.
-- **INSTALLED (свидетельство 20.11):** `C:\Control Center\v20-preview-d80f2446\v20_app.py`; локально `http://127.0.0.1:8502`. Текущая побайтовая проверка Intel — **NOT_VERIFIED**.
+- **INSTALLED (PG10.6.2):** `C:\Control Center\v20-preview-d80f2446\v20_app.py`, accepted venv, `http://127.0.0.1:8502`; NEW 11/11 по таблице выше. Runtime/launcher/autostart и rollback evidence — разделы PG10.6 и «Воспроизводимый CC autostart и откат» выше. Отметка `NOT_RUN` в [CC-08](V20_CC08_OPERATIONS.md) относится к историческому предпусковому плану; фактические reboot и приёмка PG10.5–PG10.6 зафиксированы здесь и в [JOURNAL](../JOURNAL.md).
 - **LIVE:** Task/switch/cycle из V20, отдельно FINAM positions/orders/SLTP. MAIN и HTTP 200 не доказывают брокерскую защиту.
 
 ## Путь данных при ручном refresh
