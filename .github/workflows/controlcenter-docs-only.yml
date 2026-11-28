@@ -471,7 +471,7 @@ jobs:
   cc-active-source-native:
     name: CC current SOURCE Windows native tests (no release or LIVE)
     needs: cc-documents-no-live
-    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED'
+    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED' || needs.cc-documents-no-live.outputs.scope == 'PG10_5_4B_CC_REFRESH'
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
