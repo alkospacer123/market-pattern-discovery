@@ -67,3 +67,26 @@
 ### 28.11.2026 — PG10.2.2 forward recovery fix
 
 - Устранено противоречие случайного transaction ID: install возобновляет существующую проверенную transaction/BackupRoot без нового GUID или повторного backup. Исходное CC state, known old/new bytes, HALTED/FLAT/quiescence сохранены; после NEW pair FLAT повторяется до workers. Full-path synthetic test исполняет сам installer, включая MIXED refusal, стабильный resume и повторное interruption/recovery. Runtime/FINAM/Tasks/reboot/ARM/HALT/Merge не затронуты; доказательства публикуются в описании PR.
+
+
+### 28.11.2026 — PG10.5.1A real-Git installed identity remediation
+
+- **Root cause:** PG10.5.1 READONLY check отклонил фактические V20 runtime CRLF blobs `finam_live.py=1eeb71cfaf81a56e65062a375ed9362fd805512a`, `finam_execution.py=36fc779e3a41e3cbe992d88de9802b2b237e17e6`. GPT независимо воспроизвёл BASE+9 и подтвердил, что это CRLF-формы доказанных LF `5d30270d…6b57` / `0fc4c454…b53f`, а не содержательное отклонение. BASE+11 также совпал с manifest.
+- Ветка `fix/pg10-2-installed-identity-crlf` от MAIN `37e9e02c4a74ad895510e767aa99ecec0818f95e`. Installer получил общий OLD/NEW/MIXED classifier; manifest содержит только четыре явных OLD raw aliases. NEW принимается только при точных canonical package raw bytes; substantive unknown остаётся отказом. `verify-package`, raw backup/restore, recovery и rollback boundaries не ослаблены.
+- Существующий full-path test лишён mock подмены identity: OLD BASE+9 и historical launcher reconstructions проверяются реальным `git hash-object`. Добавлен Windows real-Git сценарий LF/CRLF, NEW, MIXED, substantive-change refusal, exact-byte backup/shared recovery-rollback restore и настоящий `-mode check` из staging вне Git checkout. Локально Python 3.12.10: **6/6 PASS**; deterministic local candidate ZIP SHA256 `9d8a961b836e6b2840b09f7c490afbfa5d3017341f78bb70f2afbf1a2b1e1799`. Exact-head CI и скачанный artifact проверяются после push, результат — описание PR.
+- Торговые BASE/BASE+11, strategy/risk и восемь PG10.2 обновлений не изменены. Deploy, production files, FINAM, Tasks, ACL, reboot, ARM/HALT, rollback/recover, rotation и Merge не выполнялись. Остаточные READONLY preflight gaps сохраняются до принятия исправления и отдельных полномочий.
+
+
+### 28.11.2026 — PG10.5.1C historical venv и process-tree restart fix
+
+- **Root cause:** V20 CC installer запускал base `runtime/python312`, который по provenance является полным CPython только с pip, а не panel venv. Historical `C:\Control Center\venv` сохранил Streamlit 1.50.0 и production `requirements-windows.lock` **40/40 без mismatches**, `pip check=PASS`. CI acceptance lock не использовался как основание для dependency update; никаких установок пакетов.
+- Installer использует `venv\Scripts\python.exe`, принимает OLD standalone base и NEW venv launcher/direct runtime child. `started-listener` разрешает только same PID либо непосредственный child запущенного parent; `start-cc` валидирует фактический listener PID. Это сохраняет остановку исходного OLD CC и доказывает NEW process/health/source IDs.
+- Изолированный runtime staging: 4068 base +13508 venv files byte-verified, изменены только пути в копии `pyvenv.cfg`. На `127.0.0.1:18502` фактический SOURCE candidate исполнил `start-cc NEW` и общий recover/rollback `start-cc BACKUP`: оба health/root 200 и source-ID PASS, venv parents завершились без orphans. Production 8502 не останавливался. Локальный Python 3.12.10 release suite **6/6 PASS**, включая новый OLD-base/NEW-child regression; deterministic candidate ZIP `d909e9462cf3b39cc9c8a3fa4305769227c4d2992f1674ce1a703dce63d76d5d`. Exact-head CI и скачанный artifact — в описании нового PR.
+- Production runtime/dependencies/files, Tasks, FINAM, ACL, reboot, ARM/HALT, physical install/recover/rollback и Merge не выполнялись. Исторические audit UNKNOWN и durable execution_halt limitations сохраняются в Recovery JOURNAL.
+
+
+### 28.11.2026 — PG10.5.2 coordinated V20/CC installation
+
+- Владелец разрешил install accepted artifact `d909e946…d76d5d`. Preflight: BackupRoot unique, durable NONE 3/3, FINAM FLAT 3/3, Running/HALTED/fresh 3/3. Installer создал 11 backup records и SQLite snapshots 3/3 `v20-live-20261128T185727Z`; DPAPI excluded. Transaction `7e34ea4a6449459296a4beb56ad223e8` = **COMPLETED**, coherent_before/release match=true.
+- Postflight: NEW raw identities **11/11**, installer check PASS, Tasks Running 3/3, HALTED/fresh cycles 3/3, FINAM GET-only FLAT 3/3. Торговая стратегия/капитал/dependencies/ACL не изменялись; ARM/reboot/broker writes/rollback/recover не выполнялись.
+- Wrapper ожидал постоянный CC descendant и не сохранил stdout install marker; install не повторялся. Wrapper PIDs завершены точечно после COMPLETED/postflight, новый CC не останавливался. Доказательство результата — durable transaction и независимый postflight, не повторная установка.

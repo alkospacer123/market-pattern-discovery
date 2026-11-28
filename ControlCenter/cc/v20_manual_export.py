@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 PUBLISHER = Path(r"C:\Control Center\v20-preview-d80f2446\deployment\v20_live_export.py")
-BLOB = "60cdac39845f85ecb63f45aca217d35975d5841e"
+BLOB = "7e5a10e75cc1fc9a970b7b996b59f40aa7b89203"
 HISTORY_BLOB = "a4357a44c950db61ab889fe996e35982a4c62e2d"
 PYTHON = Path(r"C:\Control Center\runtime\python312\python.exe")
 EXPECTED = ("cc02_export=PUBLISHED_CC_OWNED",

@@ -2,6 +2,8 @@
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 from cc.v20_contract import parse, heartbeat_health
@@ -33,6 +35,19 @@ def prepare(tmp_path):
                 ("2026-10-27T12:29:55+00:00", "NO_FROZEN_SIGNAL"),
                 ("2026-10-27T12:29:58+00:00", "HALTED_NO_NEW_ENTRIES")
             ]) + "\n", encoding="utf-8")
+
+
+def test_isolated_script_invocation_loads_real_sibling_history(tmp_path):
+    source = Path(__file__).resolve().parents[1] / "deployment"
+    deployment = tmp_path / "deployment"
+    deployment.mkdir()
+    for name in ("v20_live_export.py", "v20_jsonl_history.py"):
+        (deployment / name).write_bytes((source / name).read_bytes())
+    child = subprocess.run(
+        [sys.executable, "-I", "-B", str(deployment / "v20_live_export.py"), "--help"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=20, check=False)
+    assert child.returncode == 0, child.stdout + child.stderr
+    assert "readonly one-shot exporter" in child.stdout
 
 
 def test_all_three_real_halted_keep_green_heartbeat(tmp_path):
