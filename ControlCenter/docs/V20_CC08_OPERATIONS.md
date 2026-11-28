@@ -59,6 +59,74 @@ PR #618 содержит единый offline package для трёх V20 и CC;
 4. Сверить active+archive JSONL, request IDs, release/audit evidence и монотонные счётчики; не удалять, не объединять и не ротировать журналы ради проверки.
 5. Убедиться, что ни один робот не был самовольно ARM. Только затем отдельно разрешённая FINAM READONLY-сверка positions/orders/fills/SLTP; несогласованные/unknown данные остаются UNKNOWN и эскалируются без повторных writes.
 
+## PG10.6 — фактическая установка, reboot, autostart и LIVE приёмка
+
+- Coordinated install PG10.5.2: BackupRoot `C:\V20Lab\backup-08\pg10-2-install-20261128T184546Z`, transaction `7e34ea4a6449459296a4beb56ad223e8=COMPLETED`, 11 backup records; SQLite snapshots 3/3 `C:\V20Lab\backup-08\v20-live-20261128T185727Z`, DPAPI excluded. Последующие CC-only backups: `cc-autostart-backup-20261128T193506Z`, `cc-refresh-backup-20261128T203323Z`, `cc07-release-owner-backup-20261128T214440Z` под `C:\Control Center`. Исходные backup/transaction hashes не изменялись.
+- Reboot подтверждён сменой boot 24.11.2026 08:56:11 → 28.11.2026 22:19:25 МСК; контрольный boot 28.11.2026 22:44:05 МСК. V20 Tasks Boot+Logon восстановились Running/HALTED, позднее ARMED 3/3. Журналы сохранены prefix-hash проверками, transaction COMPLETED.
+- CC после первого reboot не имел автозапуска. Добавлен reusable launcher/Task ниже; контрольная перезагрузка владельца подтвердила автоматический venv parent→runtime child, один loopback listener и health 200 без ручного запуска.
+- Refresh STALE root cause: base Python `-I -B` исключал script directory, sibling history import был недоступен. PR #624 заменил fallback на явный `runpy` pinned sibling и обновил BLOB pin; PG10.5.4C production Refresh PASS, HALTED/HEALTHY/RUNNING 3/3 до ARM.
+- CC-07 FAILED_UNKNOWN до stock ARM был вызван недоверенным owner нового release. Typed recovery сохранил history; PR #625 исправил per-release Administrators owner без изменения DACL/глобальных ACL. PG10.6.2 installed trust PASS 4/4; PG10.6.3 START EXECUTED/ARMED 3/3, RECOVERY_CLEAR.
+- **LIVE checkpoint:** ARM 3/3 `2026-11-28T21:52:42.438847Z` / `29.11.2026 00:52:42.438847 МСК`; Tasks Running, Heartbeat HEALTHY, свежие PASS cycles, durable NONE, FINAM GET-only FLAT 3/3 на момент приёмки. Владелец лично подтвердил кнопки CC. Это датированный срез, не постоянный broker/SLTP proof.
+
+### Фактический `C:\Control Center\cc-panel-launch.ps1`
+
+SHA256 `10d6d799ee55cc53fbae04eedf9ba6e408a152a8ab5f4bc61e042f5e404b9dd3`. Ручной ярлык `C:\Users\Public\Desktop\v20 control center - admin.lnk` сохранён с Run as administrator и аргументами `-noprofile -noexit -executionpolicy bypass -file "c:\control center\cc-panel-launch.ps1"`.
+
+```powershell
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$p='C:\Control Center\v20-preview-d80f2446'
+$py='C:\Control Center\venv\Scripts\python.exe'
+$base='C:\Control Center\runtime\python312\python.exe'
+$arguments=@('-I','-B','-m','streamlit','run','v20_app.py','--server.address=127.0.0.1','--server.port=8502','--server.enableCORS=true','--server.enableXsrfProtection=true','--server.headless=true')
+function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
+function cc-listener{
+    $listeners=@(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort 8502 -State Listen -ErrorAction SilentlyContinue)
+    if($listeners.Count -eq 0){return $null}
+    need ($listeners.Count -eq 1) 'CC_8502_MULTIPLE_LISTENERS'
+    $listener=$listeners[0]
+    $process=Get-CimInstance Win32_Process -Filter ('ProcessId='+$listener.OwningProcess)
+    $parent=Get-CimInstance Win32_Process -Filter ('ProcessId='+$process.ParentProcessId)
+    $identity=($process.ExecutablePath -ceq $py -or ($process.ExecutablePath -ceq $base -and $parent.ExecutablePath -ceq $py))
+    need ($identity -and $process.CommandLine -match '(?i)streamlit\s+run\s+(?:\S+\s+)*v20_app\.py' -and
+          $process.CommandLine -match '(?i)--server\.port(?:=|\s+)8502(?:\s|$)') 'CC_8502_FOREIGN_LISTENER'
+    return $listener
+}
+if($null -ne (cc-listener)){Write-Output 'cc_panel_already_running';exit 0}
+$mutex=[Threading.Mutex]::new($false,'Global\ControlCenter_V20_Panel_Launcher')
+$held=$false
+try{
+    try{$held=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$held=$true}
+    if(-not $held){Write-Output 'cc_panel_launcher_already_active';exit 0}
+    if($null -ne (cc-listener)){Write-Output 'cc_panel_already_running';exit 0}
+    Push-Location -LiteralPath $p
+    try{
+        & $py @arguments
+        $code=$LASTEXITCODE
+        Write-Output ('streamlit_exit='+$code)
+        if($code -ne 0){exit $code}
+    }finally{Pop-Location}
+}finally{
+    if($held){$mutex.ReleaseMutex()}
+    $mutex.Dispose()
+}
+```
+
+### Воспроизводимый CC autostart и откат
+
+Task `ControlCenter-V20-Autostart`: trigger AtLogOn `URIU-PC\alkos`, Interactive, RunLevel Highest, MultipleInstances IgnoreNew, ExecutionTimeLimit PT0S, StartWhenAvailable=true, battery restrictions off. Рабочая директория — panel; пароль не сохраняется. Exported XML без публикации SID находится в `cc-autostart-backup-20261128T193506Z`.
+
+```powershell
+$action=New-ScheduledTaskAction -Execute 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Control Center\cc-panel-launch.ps1"' -WorkingDirectory 'C:\Control Center\v20-preview-d80f2446'
+$trigger=New-ScheduledTaskTrigger -AtLogOn -User 'URIU-PC\alkos'
+$principal=New-ScheduledTaskPrincipal -UserId 'URIU-PC\alkos' -LogonType Interactive -RunLevel Highest
+$settings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+$task=New-ScheduledTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description 'V20 Control Center accepted venv autostart at alkos logon; desktop shortcut retained'
+Register-ScheduledTask -TaskName 'ControlCenter-V20-Autostart' -TaskPath '\' -InputObject $task
+```
+
+Перед изменением launcher сохраняются original+atomic original и shortcut; Task XML экспортируется. Откат: удалить только `ControlCenter-V20-Autostart`, восстановить `cc-panel-launch.original.ps1`; ярлык не менялся. Не применять эту конфигурацию к Tasks роботов. При восстановлении проверить launcher SHA256, venv lock/origins, single listener, process tree, health и `cc_panel_already_running` при повторном вызове.
+
 ## Архив: исходная OFFLINE-приёмка 24–25 октября 2026
 
 Нижеследующие записи оставлены без удаления для воспроизводимости истории. Они описывают **тогдашний** STAGING, не работу текущей панели.

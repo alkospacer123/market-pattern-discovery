@@ -84,3 +84,11 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 - Установлены accepted CC targets в составе NEW 11/11. Backup/transaction COMPLETED. Текущий CC listener PID 4200 — base runtime child, parent PID 15720 — historical `venv\Scripts\python.exe`; accepted `-I -B` args, CORS/XSRF/headless сохранены, `127.0.0.1:8502/_stcore/health=200 ok`.
 - Venv dependencies не изменялись; production SOURCE lock 40/40 и pip check PASS подтверждены до install. NEW/BACKUP restart paths ранее проверены на isolated 18502, OLD standalone stop и parent-without-orphans evidence сохранены. Физический CC запущен через venv успешно.
 - Роботы Running/HALTED 3/3, FINAM FLAT 3/3, автоматического ARM нет. Полноценный RECOVER/LIVE/cold restore этим не доказан; исторические audit UNKNOWN сохранены без нового расследования.
+
+
+### 29.11.2026 — PG10.6.4 CC consolidated installed/LIVE closeout
+
+- **Runtime/restart:** #622 исправил выбор historical venv и OLD-base/NEW launcher→child identity. OLD standalone stop и NEW/BACKUP parent-without-orphans проверены фактически; CI release 6/6. CC-only autostart использует reusable launcher SHA256 `10d6d799…dd3` и `ControlCenter-V20-Autostart` AtLogOn/Highest/IgnoreNew; контрольная перезагрузка подтвердила автоматический health 200. Точный script/config/rollback — CC-08.
+- **Refresh:** #624 устранил реальный `-I -B` sibling import failure через explicit runpy pinned history; regression — настоящий isolated subprocess. CC native 790 PASS/V20 targeted 57. PG10.5.4C production Refresh PASS и HALTED/HEALTHY/RUNNING 3/3.
+- **CC-07:** typed recovery request `5015d14d…` завершён без повторного START. #625 исправил owner нового release на Administrators с DACL preservation и privilege restore; installed START/STOP/RESTART/RECOVER trust PASS 4/4. CC native 795 PASS/15 existing skips/V20 targeted 57. PG10.6.2 RECOVERY_CLEAR/admin readiness PASS.
+- **LIVE checkpoint:** PG10.6.3 START EXECUTED 3/3, ARM `2026-11-28T21:52:42.438847Z`; UI ARMED/PASS/HEALTHY, Tasks Running, durable NONE, FINAM FLAT и RECOVERY_CLEAR. Владелец лично подтвердил кнопки. Исторические audit UNKNOWN сохранены; будущие RECOVER/SLTP/cold restore не объявляются PASS этим срезом.

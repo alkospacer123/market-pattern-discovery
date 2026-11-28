@@ -206,3 +206,20 @@ GPT / GitHub docs. MAIN `2ac85eb5bcdd8757144898b5a27369329f4d125c`, исходн
 
 - Единый V20/CC package физически установлен после PG10.5.1D. BackupRoot `C:\V20Lab\backup-08\pg10-2-install-20261128T184546Z`; transaction COMPLETED, backup valid, SQLite snapshots 3/3 без DPAPI. NEW identities 11/11, Tasks Running/HALTED/fresh 3/3, CC venv health 200, FINAM FLAT 3/3. Durable preinstall NONE 3/3; ARM/reboot/broker writes не выполнялись.
 - Install stdout marker не сохранён из-за wrapper wait на постоянный CC descendant. Повтор install запрещён и не выполнялся; wrappers завершены по точным PIDs после transaction/postflight, CC PID 4200 остаётся healthy. Исторические START/PAUSE UNKNOWN не переоткрывались. Следующие операции ARM/LIVE и независимый Recovery требуют отдельных gates.
+
+
+### 29.11.2026 — PG10.6.4 consolidated provenance и PG10.7 gate
+
+| PR | Merge / accepted HEAD | Exact-head evidence | Package/result |
+|---|---|---|---|
+| #618 | `b53f1a0e…` / `bc80545f…` | V20 46149847035, CC 46149847006, Main 46149847050, CC-03 46149847005 SUCCESS | ZIP `aadbd147…`; coordinated BASE+11/CC |
+| #620 | `d94edd06…` / `59be54a1…` | 46159718825 / 46159718829 SUCCESS, release 6/6 | ZIP `9d8a961b…`; CRLF/LF identity |
+| #622 | `b60cc785…` / `50a9578c…` | 46173584280 / 46173584243 SUCCESS | ZIP `d909e946…`; venv/process tree |
+| #623 | `aa1078b9…` / `10df116d…` | docs 46179747710, Main 46179747582 SUCCESS | PG10.5.2 installed docs |
+| #624 | `90911504…` / `f2615740…` | CC 46185531123 (790 PASS/57 targeted), V20 46185531260, Main 46185530959, CC-03 46185530953 SUCCESS | ZIP `73e631af…`; Refresh import |
+| #625 | `31147096…` / `b83527a9…` | CC 46191938781 (795 PASS/15 existing skips/57 targeted), V20 46191938726, Main 46191938834, CC-03 46191938731 SUCCESS | ZIP `7844cd44…`; trusted release |
+
+- Оригинальный install transaction `7e34ea4a6449459296a4beb56ad223e8=COMPLETED`, BackupRoot `C:\V20Lab\backup-08\pg10-2-install-20261128T184546Z`, SQLite snapshots `v20-live-20261128T185727Z`; CC-only backups и launcher/autostart provenance перечислены в CC-08. Фактический NEW 11/11 и accepted OLD provenance — CC SOURCE MAP. Прежние backup/transaction hashes сохранены.
+- PG10.5–PG10.6 дефекты CRLF/LF, base-vs-venv/PID, isolated sibling import и release owner воспроизведены, исправлены и приняты владельцем. Reboot/autostart/journal preservation, typed recovery, Refresh PASS и LIVE_ARMED_3_OF_3 подтверждены. ARM `2026-11-28T21:52:42.438847Z`; CC controls подтверждены владельцем.
+- **PG10.7 начат:** только штатная эксплуатация и наблюдение. Independent Recovery — **не ранее 06.12.2026 00:52:42.438847 МСК** и при подтверждённых семи последовательных безаварийных сутках; критический инцидент начинает новый период. Наличие backup не равно cold restore.
+- **PR #621:** исходные commits `a7cc5c9d…`, `ba4c6fa1…`, `d13ad7dd…` сохранены; ветка синхронизирована с MAIN `31147096…` merge commit без force/переписывания и дополнена этим consolidated closeout. Методика scoped STOP, целевых ТЗ, реалистичных runtime tests и bounded diagnostics включена в AGENTS без нового Skill/COC.
