@@ -219,15 +219,16 @@ foreach($sid in @('S-1-5-18','S-1-5-32-544')){
 Set-Acl -LiteralPath $env:PG_TEST_ROOT -AclObject $acl
 '''
     environment = dict(os.environ, PG_TEST_ROOT=str(tmp_path), CC_CONTROLLER=str(controller))
+    environment["PSModulePath"] = r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
     secured = subprocess.run(["powershell.exe", "-NoProfile", "-Command", secure],
                              env=environment, capture_output=True, text=True, check=False)
     assert secured.returncode == 0, secured.stderr
     dacl_path = tmp_path / "dacl.json"
     dacl_path.write_bytes(b"{}")
     dacl_command = "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; (Get-Acl -LiteralPath '{}').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)".format(dacl_path)
-    before = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True)
+    before = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True, env=environment)
     admin._set_release_owner(str(dacl_path))
-    after = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True)
+    after = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True, env=environment)
     assert before == after
     for index, action in enumerate(("start", "stop", "restart", "recover"), 1):
         release = tmp_path / (action + ".json")
