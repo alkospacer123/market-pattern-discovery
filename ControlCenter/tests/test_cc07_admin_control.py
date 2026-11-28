@@ -3,8 +3,16 @@ from pathlib import Path
 from types import SimpleNamespace
 import json
 import os
+import subprocess
 import pytest
 import v20_admin_control as admin
+
+REAL_SET_RELEASE_OWNER = admin._set_release_owner
+
+
+@pytest.fixture(autouse=True)
+def unit_release_owner(monkeypatch):
+    monkeypatch.setattr(admin, "_set_release_owner", lambda path: None)
 
 
 def test_intel_only_and_stock_operator_pin():
@@ -165,3 +173,69 @@ def test_recover_reports_only_proven_preflight_codes(tmp_path, monkeypatch, stde
     else:
         assert release.exists()
         assert admin.recovery_status()["decision"] == "RECOVERY_REQUIRED"
+
+
+@pytest.mark.parametrize("action", ["start", "stop", "restart", "recover"])
+def test_every_release_action_assigns_trusted_owner(tmp_path, monkeypatch, action):
+    release = tmp_path / (action + ".json")
+    calls = []
+    monkeypatch.setattr(admin, "RELEASE", release)
+    monkeypatch.setattr(admin, "_set_release_owner", lambda path: calls.append(path))
+    admin._release("v20-shallow", action, "a" * 32, "S-1-5-21-1-2-3-4")
+    assert calls == [str(release)]
+    assert json.loads(release.read_text(encoding="ascii"))["action"] == action
+
+
+def test_real_windows_release_owner_acl_and_controller_trust(tmp_path, monkeypatch):
+    if os.name != "nt":
+        pytest.skip("native Windows release ownership")
+    import ctypes
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        pytest.skip("elevated Windows release ownership")
+    monkeypatch.setattr(admin, "_set_release_owner", REAL_SET_RELEASE_OWNER)
+    controller = Path(__file__).resolve().parents[1] / "controller/cc07-v20-operator.ps1"
+    trust = tmp_path / "trust-check.ps1"
+    trust.write_text(r'''
+param([string]$Path)
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+$source=Get-Content -LiteralPath $env:CC_CONTROLLER -Raw
+foreach($name in @('need','trusted')){
+ $match=[regex]::Match($source,'(?ms)^function '+$name+'.*?(?=^function\s+|\z)')
+ if(-not $match.Success){throw 'TRUST_FUNCTION_MISSING'}
+ Invoke-Expression $match.Value
+}
+trusted $Path
+Write-Output 'CONTROLLER_TRUST=PASS'
+''', encoding="utf-8-sig")
+    secure = r'''
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+$acl=New-Object Security.AccessControl.DirectorySecurity
+$acl.SetAccessRuleProtection($true,$false)
+foreach($sid in @('S-1-5-18','S-1-5-32-544')){
+ $id=[Security.Principal.SecurityIdentifier]::new($sid)
+ $rule=[Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+ $acl.AddAccessRule($rule)
+}
+Set-Acl -LiteralPath $env:PG_TEST_ROOT -AclObject $acl
+'''
+    environment = dict(os.environ, PG_TEST_ROOT=str(tmp_path), CC_CONTROLLER=str(controller))
+    environment["PSModulePath"] = r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
+    secured = subprocess.run(["powershell.exe", "-NoProfile", "-Command", secure],
+                             env=environment, capture_output=True, text=True, check=False)
+    assert secured.returncode == 0, secured.stderr
+    dacl_path = tmp_path / "dacl.json"
+    dacl_path.write_bytes(b"{}")
+    dacl_command = "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; (Get-Acl -LiteralPath '{}').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)".format(dacl_path)
+    before = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True, env=environment)
+    admin._set_release_owner(str(dacl_path))
+    after = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True, env=environment)
+    assert before == after
+    for index, action in enumerate(("start", "stop", "restart", "recover"), 1):
+        release = tmp_path / (action + ".json")
+        monkeypatch.setattr(admin, "RELEASE", release)
+        admin._release("v20-shallow", action, f"{index:032x}", "S-1-5-21-1-2-3-4")
+        checked = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                                  "-File", str(trust), "-Path", str(release)],
+                                 env=environment, capture_output=True, text=True, check=False)
+        assert checked.returncode == 0, checked.stdout + checked.stderr
+        assert "CONTROLLER_TRUST=PASS" in checked.stdout
