@@ -97,7 +97,7 @@ Register-ScheduledTask -TaskName 'ControlCenter-V20-Autostart' -TaskPath '\' -In
 
 ## Архитектурные границы
 - **MAIN:** действующий V20 Streamlit entrypoint `ControlCenter/v20_app.py`. Три робота `v20-shallow`, `v20-obv`, `v20-inside` и вкладки «Главная / Журнал / Управление». `ControlCenter/app.py` — исторический CC-03/H1/M15 на 8501, **не** этот UI.
-- **INSTALLED (PG10.6.2):** `C:\Control Center\v20-preview-d80f2446\v20_app.py`, accepted venv, `http://127.0.0.1:8502`; NEW 11/11 по таблице выше. Runtime/launcher/autostart и rollback evidence — CC-08.
+- **INSTALLED (PG10.6.2):** `C:\Control Center\v20-preview-d80f2446\v20_app.py`, accepted venv, `http://127.0.0.1:8502`; NEW 11/11 по таблице выше. Runtime/launcher/autostart и rollback evidence — разделы PG10.6 и «Воспроизводимый CC autostart и откат» выше. Отметка `NOT_RUN` в [CC-08](V20_CC08_OPERATIONS.md) относится к историческому предпусковому плану; фактические reboot и приёмка PG10.5–PG10.6 зафиксированы здесь и в [JOURNAL](../JOURNAL.md).
 - **LIVE:** Task/switch/cycle из V20, отдельно FINAM positions/orders/SLTP. MAIN и HTTP 200 не доказывают брокерскую защиту.
 
 ## Путь данных при ручном refresh

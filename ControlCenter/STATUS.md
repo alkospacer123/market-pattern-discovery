@@ -22,7 +22,7 @@
 
 **MAIN:** [#602](https://github.com/alkospacer123/market-pattern-discovery/pull/602) MERGED 26.11, fail-closed HEALTHY/exposure (synthetic/offline, не LIVE); [#603](https://github.com/alkospacer123/market-pattern-discovery/pull/603) MERGED, frozen CC-03 и active V20 CI раздельны; [#609](https://github.com/alkospacer123/market-pattern-discovery/pull/609) MERGED, точный C3 scope. Предыдущий #608 HEAD: CC docs/Main Admission PASS, Windows native SKIPPED.
 
-**INSTALLED:** PG10.6.2 NEW 11/11; admin `b38df1cf…f0e0`, manual `d1c248d6…6840f5`, exporter `7e5a10e7…89203`, UI `2b941f54…5e1`, controller `27f16169…73c`. Панель `C:\Control Center\v20-preview-d80f2446`, accepted venv, `127.0.0.1:8502`; autostart/manual launcher и backups задокументированы в CC-08. Исторические identities 20.11 сохранены ниже и в Git history.
+**INSTALLED:** PG10.6.2 NEW 11/11; admin `b38df1cf…f0e0`, manual `d1c248d6…6840f5`, exporter `7e5a10e7…89203`, UI `2b941f54…5e1`, controller `27f16169…73c`. Панель `C:\Control Center\v20-preview-d80f2446`, accepted venv, `127.0.0.1:8502`; autostart/manual launcher и backups задокументированы в [CC SOURCE MAP](docs/V20_START_HERE_SOURCE_MAP.md); CC-08 содержит более ранние процедуры и исторические срезы. Исторические identities 20.11 сохранены ниже и в Git history.
 
 **Ограничения:** CC-G53-01 исправлен в SOURCE, rollout не доказан. UI MAIN не отображает request_id; G5.3.1 offline candidate. Технический interlock повторного ручного dispatch с новым ID не доказан; FAILED_UNKNOWN запрещает повтор регламентом, нужна независимая сверка Task/switch/audit/FINAM READONLY. [Отчёт #602](docs/V20_HEALTH_EXPOSURE_FIX_20261126.md) исторический pre-merge. Cold restore NOT_TESTED.
 
