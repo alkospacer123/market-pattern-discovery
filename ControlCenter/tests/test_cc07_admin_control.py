@@ -197,6 +197,7 @@ def test_real_windows_release_owner_acl_and_controller_trust(tmp_path, monkeypat
     trust = tmp_path / "trust-check.ps1"
     trust.write_text(r'''
 param([string]$Path)
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
 $source=Get-Content -LiteralPath $env:CC_CONTROLLER -Raw
 foreach($name in @('need','trusted')){
  $match=[regex]::Match($source,'(?ms)^function '+$name+'.*?(?=^function\s+|\z)')
@@ -207,6 +208,7 @@ trusted $Path
 Write-Output 'CONTROLLER_TRUST=PASS'
 ''', encoding="utf-8-sig")
     secure = r'''
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
 $acl=New-Object Security.AccessControl.DirectorySecurity
 $acl.SetAccessRuleProtection($true,$false)
 foreach($sid in @('S-1-5-18','S-1-5-32-544')){
@@ -222,7 +224,7 @@ Set-Acl -LiteralPath $env:PG_TEST_ROOT -AclObject $acl
     assert secured.returncode == 0, secured.stderr
     dacl_path = tmp_path / "dacl.json"
     dacl_path.write_bytes(b"{}")
-    dacl_command = "(Get-Acl -LiteralPath '{}').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)".format(dacl_path)
+    dacl_command = "Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; (Get-Acl -LiteralPath '{}').GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::Access)".format(dacl_path)
     before = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True)
     admin._set_release_owner(str(dacl_path))
     after = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True)
