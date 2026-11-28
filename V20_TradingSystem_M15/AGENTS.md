@@ -2,7 +2,7 @@
 
 # V20_TradingSystem_M15 — LIVE сопровождение и исследовательские ограничения
 
-**29.11.2026 — PG10.6 CURRENT:** Intel NEW identities 11/11, CC venv/autostart/Refresh и CC-07 trusted release приняты; владелец подтвердил `LIVE_ARMED_3_OF_3` на `2026-11-28T21:52:42.438847Z` и работоспособность кнопок CC. PG10.7 — наблюдение; Independent Recovery не ранее 06.12.2026 00:52:42.438847 МСК при семи безаварийных сутках. Текущие facts/backups — профильные STATUS/JOURNAL, CC SOURCE MAP и CC-08. Ниже историческая запись 20.11 сохранена и не отменяет свежие сверки.
+**29.11.2026 — PG10.6 CURRENT:** Intel NEW identities 11/11, CC venv/autostart/Refresh и CC-07 trusted release приняты; владелец подтвердил `LIVE_ARMED_3_OF_3` на `2026-11-28T21:52:42.438847Z` и работоспособность кнопок CC. PG10.7 — наблюдение; Independent Recovery не ранее 06.12.2026 00:52:42.438847 МСК при семи безаварийных сутках. Текущие facts/backups — профильные STATUS/JOURNAL, CC SOURCE MAP. Ниже историческая запись 20.11 сохранена и не отменяет свежие сверки.
 
 **АКТУАЛЬНО с 20.11.2026 (исторический installed срез):** релиз V20 R088 без EXT2 физически установлен на Intel для Shallow/OBV/Inside; подтверждено `V20_ALL3_PREPOST_PROTECT3_FIX=PASS_3_RUNNING_HALTED_FRESH_CYCLES`. ARMED после установки через Control Center пока не подтверждён операторским выводом. Источник текущих параметров, кодовых SHA, наличия патчей, оговорок по Protect3 и процедуры: [V20-08/LIVE_RELEASE_R088_20261120_RU.md](V20-08/LIVE_RELEASE_R088_20261120_RU.md). **Эта запись имеет приоритет над историческими ниже формулировками TIME3, LIVE OFF и EXT2.** Не объявлять Control Center/ARMED PASS без факта. Никогда не использовать Git Merge как сигнал перезапускать торговлю.
 
