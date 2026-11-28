@@ -116,6 +116,13 @@ jobs:
               'recovery/JOURNAL.md',
               'recovery/STATUS.md',
           }|active_source
+          pg10_5_4b_paths={
+              '.github/workflows/controlcenter-docs-only.yml',
+              'ControlCenter/cc/v20_manual_export.py',
+              'ControlCenter/deployment/v20_live_export.py',
+              'ControlCenter/tests/test_v20_live_export.py',
+              'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
+          }
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
           assert len(pg10_2_paths)==37
           workflows={
@@ -298,6 +305,10 @@ jobs:
                   assert regular_doc(candidate.get(path)), 'CC_DOCS_NOT_REGULAR_BLOB:'+path
               paths=set(changed)
               cc_changed={p for p in paths if p.startswith('ControlCenter/')}
+              if paths==pg10_5_4b_paths:
+                  assert cc_changed==cc_pr_delta and cc_changed, 'PG10_5_4B_CC_DIFF_NOT_EXACT'
+                  assert all(p in active_source or doc_allowed(p) for p in cc_changed), 'PG10_5_4B_CC_SOURCE_OUTSIDE_ACTIVE_SET'
+                  return 'PG10_5_4B_CC_REFRESH'
               if pg10_2_trigger in paths:
                   assert paths<=pg10_2_paths, ('PG10_2_UNREVIEWED_PATH',sorted(paths-pg10_2_paths))
                   assert {pg10_2_trigger,'.github/workflows/controlcenter-docs-only.yml'}<=paths, 'PG10_2_NATIVE_CI_PAIR_REQUIRED'
@@ -355,6 +366,7 @@ jobs:
           scope_fixture(ci_pair,set(),'CI_ONLY')
           scope_fixture(workflows,set(),'CI_ONLY')
           scope_fixture(pg10_2_paths,{p for p in pg10_2_paths if p.startswith('ControlCenter/')},'PG10_2_COORDINATED')
+          scope_fixture(pg10_5_4b_paths,{p for p in pg10_5_4b_paths if p.startswith('ControlCenter/')},'PG10_5_4B_CC_REFRESH')
           must_reject(lambda: validate_scope({p:'M' for p in pg10_2_paths|{'recovery/unreviewed.md'}},{p for p in pg10_2_paths if p.startswith('ControlCenter/')},{p:normal for p in pg10_2_paths|{'recovery/unreviewed.md'}}),'PG10_2_UNREVIEWED_PATH')
           scope_fixture(active_source|{cc_doc},active_source|{cc_doc},'CC_ACTIVE_SOURCE')
           assert validate_frozen({p:normal for p in active_source},{p:('100644','blob','changed') for p in active_source})==active_source
@@ -459,7 +471,7 @@ jobs:
   cc-active-source-native:
     name: CC current SOURCE Windows native tests (no release or LIVE)
     needs: cc-documents-no-live
-    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED'
+    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED' || needs.cc-documents-no-live.outputs.scope == 'PG10_5_4B_CC_REFRESH'
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:

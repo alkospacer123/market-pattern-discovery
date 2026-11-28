@@ -21,7 +21,8 @@ try:
 except ModuleNotFoundError as error:
     if error.name != "deployment":
         raise
-    from v20_jsonl_history import read_events
+    import runpy
+    read_events = runpy.run_path(str(Path(__file__).with_name("v20_jsonl_history.py")))["read_events"]
 
 ROBOTS = ("v20-shallow", "v20-obv", "v20-inside")
 IDS = {name: name.replace("v20-", "V20_").upper() for name in ROBOTS}
