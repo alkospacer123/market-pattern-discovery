@@ -197,7 +197,7 @@ pin-one-of $launcher @(
  '4e7498d2eacf0930d0ee1bbf6343883735f3aefb',
  'e1de4aad7a98cdc84768c1811131c3ad079d7d90',
  '3f017a7e697a9a9b1907bee0757cee77d33d466d',
- 'ec39231e84bbff46b1525ab69e2d78da7adb658c'
+ '1f5394203aab6c7c23f7dac95dc1ede99c871f25'
 )
 $sid=[security.principal.windowsidentity]::getcurrent().user.value
 $task=get-scheduledtask -taskname $robot -taskpath '\' -erroraction stop

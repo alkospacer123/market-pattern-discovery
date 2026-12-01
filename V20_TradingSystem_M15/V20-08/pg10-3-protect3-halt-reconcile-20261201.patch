@@ -87,11 +87,20 @@
                      return "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT"
                  status = sender.cancel_stop_after_flat_once(
                      key=key, snapshot=snapshot, now=now)
-@@ -566,6 +617,8 @@
+@@ -566,6 +617,17 @@
              price = project_stop(
                  payload["direction"], exact - side * 2 * Fraction(payload["atr14"]),
                  Decimal(_load_registry()[payload["symbol"]]["price_step"]))
-+            if journal.store.get("execution_halt"):
++            halt = journal.store.get("execution_halt")
++            entry = journal.store.intent(key)
++            initial_entry_checkpoint = (
++                halt == "UNKNOWN_POST_REQUIRE_BROKER_RECONCILIATION"
++                and isinstance(entry, dict)
++                and entry.get("status") in {"ACK", "PARTIAL_FILL", "FILL"}
++                and bool(entry.get("broker_order_id"))
++                and submitted.get("account_sha256") == journal.account_hash
++            )
++            if halt and not initial_entry_checkpoint:
 +                raise V20FinamBlocked("V20_LIVE_POST_FILL_RISK_HALTED")
              sender.submit_protection_once(
                  key=key, snapshot=snapshot, stop_price=price, now=now)
@@ -115,8 +124,22 @@
                  kept.append(replace(validated, client_order_id="", request=request))
                  continue
              if status not in TERMINAL_ORDER_STATUSES:
-@@ -1292,6 +1302,8 @@
-             raise V20FinamBlocked("FLAT_CLEANUP_ACTIVE_ENTRY_REQUIRES_RECONCILIATION")
+@@ -1285,13 +1295,17 @@
+         symbol = entry["payload"]["finam_symbol"]
+         if current.positions.get(symbol, 0) != 0:
+             raise V20FinamBlocked("FLAT_CLEANUP_POSITION_OPEN")
+-        if (exit_intent is None and any(
+-                o.active and o.kind == "REGULAR" and o.symbol == symbol
+-                for o in current.orders)):
+-            # A still-open entry could fill again after manual flattening.
+-            raise V20FinamBlocked("FLAT_CLEANUP_ACTIVE_ENTRY_REQUIRES_RECONCILIATION")
++        conflicting = [o for o in current.orders
++                       if o.active and o.symbol == symbol and o.kind != "SLTP"]
++        if conflicting:
++            if exit_intent is None:
++                # A still-open entry could fill again after manual flattening.
++                raise V20FinamBlocked("FLAT_CLEANUP_ACTIVE_ENTRY_REQUIRES_RECONCILIATION")
++            return "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT"
          active = [o for o in current.orders if o.active and o.kind == "SLTP"
                    and o.symbol == symbol]
 +        if active and self.journal.store.get("execution_halt"):
