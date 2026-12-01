@@ -1,12 +1,18 @@
 """CC-02 V20 LIVE snapshot: real HALTED is valid, never broker-health proof."""
 import json
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import pytest
+from cc import v20_receiver as receiver
+from cc.providers.windows_file import WinAPI
 from cc.v20_contract import parse, heartbeat_health
+from deployment import v20_live_export as exporter
 from deployment.v20_live_export import ROBOTS, BANNER, parse_check, collect, digest
 
 NOW = datetime(2026, 10, 27, 12, 30, tzinfo=timezone.utc)
@@ -203,3 +209,150 @@ def test_receiver_uses_same_100_character_cycle_code_boundary():
     for code in ("A" * 48, "A" * 49, "A" * 100):
         assert CODE.fullmatch(code)
     assert not CODE.fullmatch("A" * 101)
+
+
+def test_windows_snapshot_owner_dacl_secure_receiver_repeat_and_fail_closed(tmp_path, monkeypatch):
+    if os.name != "nt":
+        pytest.skip("native Windows snapshot ownership")
+    import ctypes
+    from ctypes import wintypes
+    if not ctypes.windll.shell32.IsUserAnAdmin():
+        pytest.skip("elevated Windows snapshot ownership")
+
+    def token_privileges():
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                            ctypes.POINTER(wintypes.HANDLE)]
+        advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                               wintypes.LPVOID, wintypes.DWORD,
+                                               ctypes.POINTER(wintypes.DWORD)]
+        token = wintypes.HANDLE()
+        if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, ctypes.byref(token)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            size = wintypes.DWORD()
+            advapi.GetTokenInformation(token, 3, None, 0, ctypes.byref(size))
+            data = ctypes.create_string_buffer(size.value)
+            if not advapi.GetTokenInformation(token, 3, data, len(data), ctypes.byref(size)):
+                raise ctypes.WinError(ctypes.get_last_error())
+            return data.raw
+        finally:
+            kernel.CloseHandle(token)
+
+    environment = dict(os.environ)
+    environment["PSModulePath"] = r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
+
+    def security(path, section):
+        command = ("Import-Module Microsoft.PowerShell.Security -ErrorAction Stop; "
+                   "(Get-Acl -LiteralPath $env:CC_TEST_PATH)."
+                   "GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]::"
+                   + section + ")")
+        return subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-Command", command],
+            env=dict(environment, CC_TEST_PATH=str(path)), text=True).strip()
+
+    prepare(tmp_path)
+    reports = collect(tmp_path, parse_check(official_check()), NOW)
+    root = Path(tempfile.mkdtemp(prefix=".cc02-owner-",
+                                 dir=os.environ.get("SYSTEMDRIVE", "C:") + "\\"))
+    try:
+        secure = r'''
+        Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
+        $acl=New-Object Security.AccessControl.DirectorySecurity
+        $acl.SetAccessRuleProtection($true,$false)
+        foreach($sid in @('S-1-5-18','S-1-5-32-544')){
+         $id=[Security.Principal.SecurityIdentifier]::new($sid)
+         $rule=[Security.AccessControl.FileSystemAccessRule]::new($id,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+         $acl.AddAccessRule($rule)
+        }
+        Set-Acl -LiteralPath $env:CC_TEST_ROOT -AclObject $acl
+        '''
+        secured = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", secure],
+            env=dict(environment, CC_TEST_ROOT=str(root)),
+            capture_output=True, text=True, check=False)
+        assert secured.returncode == 0, secured.stderr
+        deployment = root / "deployment"
+        snapshots = root / "snapshots"
+        deployment.mkdir()
+        snapshots.mkdir()
+        for directory in (root, deployment, snapshots):
+            exporter._set_snapshot_owner(str(directory))
+
+        api = WinAPI()
+        handle = api.open(str(snapshots), True)
+        try:
+            root_id = list(api.info(handle, str(snapshots), True)[:3])
+        finally:
+            api.close(handle)
+        policy = {
+            "schema_id": "cc.v20.source-policy.v1",
+            "approved": True,
+            "root_id": root_id,
+            "account_aliases": {robot: robot.replace("_", "-") for robot in receiver.ROBOTS},
+        }
+        policy_path = deployment / receiver.POLICY_NAME
+        policy_path.write_text(json.dumps(policy), encoding="utf-8")
+        exporter._set_snapshot_owner(str(policy_path))
+        monkeypatch.setattr(receiver, "POLICY_ROOT", deployment)
+        monkeypatch.setattr(receiver, "SNAPSHOT_ROOT", snapshots)
+
+        real_owner = exporter._set_snapshot_owner
+        owner_calls = []
+
+        def checked_owner(path):
+            before_dacl = security(path, "Access")
+            before_privileges = token_privileges()
+            real_owner(path)
+            assert security(path, "Access") == before_dacl
+            assert token_privileges() == before_privileges
+            owner_calls.append(Path(path).name)
+
+        def identity(path):
+            handle = api.open(str(path), False)
+            try:
+                return api.info(handle, str(path), False)[:3]
+            finally:
+                api.close(handle)
+
+        def publish_and_receive():
+            exporter.publish(reports, snapshots)
+            accepted = receiver.acquire(NOW)
+            assert set(accepted) == set(receiver.ROBOTS)
+            identities = {}
+            for robot in receiver.ROBOTS:
+                assert accepted[robot]["status"] == "HALTED"
+                assert accepted[robot]["reason"] == "LOCAL_REPORT"
+                assert heartbeat_health(accepted[robot], NOW) == "HEALTHY"
+                path = snapshots / receiver.NAMES[robot]
+                assert security(path, "Owner") == "O:BA"
+                identities[robot] = identity(path)
+            return identities
+
+        monkeypatch.setattr(exporter, "_set_snapshot_owner", checked_owner)
+        publish_and_receive()
+        assert len(owner_calls) == 3
+        publish_and_receive()
+        assert len(owner_calls) == 6
+
+        before = {robot: (snapshots / receiver.NAMES[robot]).read_bytes()
+                  for robot in receiver.ROBOTS}
+        identities = {robot: identity(snapshots / receiver.NAMES[robot])
+                      for robot in receiver.ROBOTS}
+
+        def deny_owner(path):
+            raise OSError("synthetic owner assignment failure")
+
+        monkeypatch.setattr(exporter, "_set_snapshot_owner", deny_owner)
+        with pytest.raises(ValueError, match="^CC02_SNAPSHOT_OWNER_NOT_ASSIGNED$"):
+            exporter.publish(reports, snapshots)
+        assert not list(snapshots.glob(".cc02-*.tmp"))
+        for robot in receiver.ROBOTS:
+            path = snapshots / receiver.NAMES[robot]
+            assert path.read_bytes() == before[robot]
+            assert identity(path) == identities[robot]
+    finally:
+        shutil.rmtree(root)
