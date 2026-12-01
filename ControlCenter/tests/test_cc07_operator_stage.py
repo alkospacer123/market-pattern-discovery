@@ -16,6 +16,7 @@ def test_action_semantics_and_immutable_v20_operator():
     assert "4e7498d2eacf0930d0ee1bbf6343883735f3aefb" in SCRIPT
     assert "e1de4aad7a98cdc84768c1811131c3ad079d7d90" in SCRIPT
     assert "3f017a7e697a9a9b1907bee0757cee77d33d466d" in SCRIPT
+    assert "1f5394203aab6c7c23f7dac95dc1ede99c871f25" in SCRIPT
     assert "function pin-one-of(" in SCRIPT
     assert "($shas -ccontains $hash)" in SCRIPT
     assert "pin-one-of $launcher @(" in SCRIPT

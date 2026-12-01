@@ -19,7 +19,7 @@ def test_intel_only_and_stock_operator_pin():
     source = Path(__file__).resolve().parents[1] / "v20_admin_control.py"
     text = source.read_text(encoding="utf-8")
     for marker in ("URIU-PC", "IsUserAnAdmin", "cc07-v20-operator.ps1",
-                   "27f16169c819bd06e267394215ba04a1dd7bd73c",
+                   "62635924eafce66313f1020ecf1258c23c3e44f4",
                    "cc07-gateway-policy.json", "powershell.exe",
                    "cc.v20.release.v1", "O_EXCL", "CC07_RELEASE_SIZE",
                    "cc.v20.command-journal.v1", "RECOVERY_REQUIRED", "resolve_recovery",

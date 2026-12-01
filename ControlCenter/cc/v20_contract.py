@@ -13,7 +13,7 @@ FIELDS = {"schema_id", "robot_id", "account_alias", "observed_at", "heartbeat_at
           "engine_state", "task_state", "kill_switch", "cycle", "positions_local",
           "stops_local", "unresolved_local", "last_error_code", "events", "payload_sha256"}
 EVENT = {"at", "cycle", "result", "code"}
-CODE = re.compile(r"[A-Z][A-Z0-9_]{0,47}")
+CODE = re.compile(r"[A-Z][A-Z0-9_]{0,99}")
 ALIAS = re.compile(r"V20-[A-Z0-9_-]{2,32}")
 STATES = {"HEALTHY", "HALTED", "FAULT", "UNKNOWN"}
 TASKS = {"RUNNING", "DISABLED", "READY", "UNKNOWN"}

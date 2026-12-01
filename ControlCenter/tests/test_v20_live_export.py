@@ -1,6 +1,6 @@
 """CC-02 V20 LIVE snapshot: real HALTED is valid, never broker-health proof."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import sys
@@ -157,3 +157,49 @@ def test_halted_unknown_or_fault_cannot_be_hidden_by_switch(tmp_path):
                         'state': state}))) + '\n', encoding='utf-8')
         report = collect(tmp_path, proof, NOW)[robot]
         assert report['engine_state'] == engine
+
+
+def test_incident_49_code_publishes_all_three_fault_and_freshness(tmp_path):
+    prepare(tmp_path)
+    incident = "HALT_R070_PROTECT3_REPLACEMENT_UNCERTAIN_OPERATOR"
+    log = tmp_path / "robots" / "inside" / "logs" / "live-m15.jsonl"
+    log.write_text("\n".join((
+        json.dumps({"robot": "v20-inside", "utc": "2026-10-27T12:29:55+00:00",
+                    "state": "NO_FROZEN_SIGNAL"}),
+        json.dumps({"robot": "v20-inside", "utc": "2026-10-27T12:29:58+00:00",
+                    "state": incident}),
+    )) + "\n", encoding="utf-8")
+    reports = collect(tmp_path, parse_check(official_check()), NOW)
+    assert set(reports) == set(ROBOTS)
+    assert reports["v20-inside"]["engine_state"] == "FAULT"
+    assert reports["v20-inside"]["last_error_code"] == incident
+    for robot in ("v20-shallow", "v20-obv"):
+        assert reports[robot]["engine_state"] == "HALTED"
+        assert reports[robot]["cycle"] == 2
+    parsed = parse(json.dumps(reports["v20-inside"]).encode(),
+                   "V20_INSIDE", NOW, "V20-INSIDE")
+    assert parsed["status"] == "FAULT"
+    assert heartbeat_health(parsed, NOW) == "HEALTHY"
+    later = NOW + timedelta(minutes=6)
+    assert heartbeat_health(parsed, later) == "STALE"
+    fresh = parse(json.dumps(reports["v20-inside"]).encode(),
+                  "V20_INSIDE", later, "V20-INSIDE")
+    assert fresh["status"] == "STALE"
+    assert heartbeat_health(fresh, later) == "STALE"
+    log.write_text("\n".join((
+        json.dumps({"robot": "v20-inside", "utc": "2026-10-27T12:35:55+00:00",
+                    "state": "NO_FROZEN_SIGNAL"}),
+        json.dumps({"robot": "v20-inside", "utc": "2026-10-27T12:35:58+00:00",
+                    "state": incident}),
+    )) + "\n", encoding="utf-8")
+    refreshed = collect(tmp_path, parse_check(official_check()), later)["v20-inside"]
+    current = parse(json.dumps(refreshed).encode(), "V20_INSIDE", later, "V20-INSIDE")
+    assert current["status"] == "FAULT"
+    assert heartbeat_health(current, later) == "HEALTHY"
+
+
+def test_receiver_uses_same_100_character_cycle_code_boundary():
+    from cc.v20_contract import CODE
+    for code in ("A" * 48, "A" * 49, "A" * 100):
+        assert CODE.fullmatch(code)
+    assert not CODE.fullmatch("A" * 101)

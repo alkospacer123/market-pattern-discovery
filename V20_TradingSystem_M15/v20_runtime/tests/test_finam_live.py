@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import hashlib
 import json
+import os
 import unittest
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
@@ -300,9 +301,11 @@ class LiveAdmissionTests(unittest.TestCase):
                        "direction": "LONG", "entry_at": "2026-11-06T12:00:00",
                        "atr14": "29", "quantity": 11}}
             journal.store.rows = [cny, gld]
+            journal.store.intents["gld-key"] = gld
             journal.store.intents["cny-key:stop"] = {"status": "ACK"}
             journal.store.values["execution_halt"] = "UNKNOWN_POST_REQUIRE_BROKER_RECONCILIATION"
             journal.store.values["entry_submission:gld-key"] = {
+                "account_sha256": journal.account_hash,
                 "submitted_at": "2026-11-06T09:00:14+00:00"}
             journal.reconcile_order = Mock()
             snap = SimpleNamespace(positions={"FUTCNYRUBF": 20, "FUTGLDRUBF": 11}, orders=[])
@@ -1394,6 +1397,526 @@ class LiveAdmissionTests(unittest.TestCase):
                                     symbol="FUTCNYRUBF", kind="REGULAR")
             with self.assertRaisesRegex(V20FinamBlocked, "FOREIGN_OR_DUPLICATE_ACTIVE"):
                 _ownership(journal, SimpleNamespace(positions={}, orders=[order]))
+
+
+@unittest.skipUnless(os.environ.get("V20_DERIVED_INCIDENT_TEST") == "1",
+                     "built BASE+12 derived worker only")
+class Incident20261201DerivedWorkerTests(unittest.TestCase):
+    def incident(self):
+        from contextlib import nullcontext
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.tests.test_r070_v20_protection_handoff import (
+            R070OperatorAdoptionTests,
+        )
+        d, data, disabled, manual = R070OperatorAdoptionTests().manual_case()
+        key = d.entry_key
+        closed_key = key + ":closed-gld"
+        imo_payload = {
+            **d.store.intent(key)["payload"], "kind": "ENTRY",
+            "mode": "PRETRADE_NOT_AUTHORIZED", "robot_id": d.reader.robot_id,
+            "account_sha256": d.reader.account_hash,
+        }
+        closed_payload = {
+            "kind": "ENTRY", "mode": "PRETRADE_NOT_AUTHORIZED",
+            "robot_id": d.reader.robot_id, "account_sha256": d.reader.account_hash,
+            "symbol": "CNYRUBF", "finam_symbol": "CNYRUBF@FUT",
+            "direction": "LONG", "quantity": 2,
+        }
+        rows = [
+            {"idempotency_key": key, "status": "RECONCILED",
+             "broker_order_id": d.entry.order_id, "payload": imo_payload},
+            {"idempotency_key": closed_key, "status": "RECONCILED",
+             "broker_order_id": "closed-entry-order", "payload": closed_payload},
+        ]
+        previous_intent = d.store.intent.side_effect
+        closed_wire = {
+            "symbol": "CNYRUBF@FUT", "side": "SIDE_SELL",
+            "client_order_id": "closed-stop-client", "comment": closed_key + ":stop",
+            "quantity_sl": {"value": "100"}, "quantity_tp": {"value": "100"},
+            "sl_qty_measure": "SLTP_QTY_MEASURE_PERCENT",
+            "tp_qty_measure": "SLTP_QTY_MEASURE_PERCENT",
+            "sl_price": {"value": "12"}, "tp_price": {"value": "14"},
+            "valid_before": "VALID_BEFORE_GOOD_TILL_CANCEL",
+        }
+        from TradingSystemLab.stage8_robot.production_broker_state import BrokerOrderView
+        closed_stop = BrokerOrderView(
+            "closed-stop", "SL_EXECUTED", False, "SLTP", "CNYRUBF@FUT",
+            "closed-stop-client", closed_key + ":stop", "SIDE_SELL", closed_wire)
+        d.store.intent = Mock(side_effect=lambda target:
+            rows[0] if target == key else
+            rows[1] if target == closed_key else
+            {"status": "ACK", "broker_order_id": "closed-stop",
+             "payload": {"kind": "STOP", "wire": closed_wire}}
+            if target == closed_key + ":stop" else previous_intent(target))
+        d.store.all_intents = Mock(return_value=rows)
+        previous_get = d.store.get.side_effect
+        values = {
+            "r070_protect3:" + key: data["rec"],
+            "execution_halt": data["halt"],
+            "risk_reservations": {key: {"quantity": 2}, closed_key: {"quantity": 2}},
+            "protected_fill:" + closed_key: {
+                "account_sha256": d.reader.account_hash,
+                "broker_order_id": "closed-entry-order", "broker_stop_id": "closed-stop",
+                "broker_stop_percent": "100", "filled_quantity": 2,
+                "installed_stop": "12", "average_exact": "13",
+                "risk_assessment": {"status": "PASS", "stop_conforms": True},
+            },
+        }
+        d.store.get = Mock(side_effect=lambda name, default=None:
+            values.get(name, previous_get(name, default)))
+        d.store.put = Mock(side_effect=lambda name, value: values.__setitem__(name, value))
+        d.store.transaction = Mock(return_value=nullcontext())
+        d.snapshot = replace(d.snapshot, orders=(*d.snapshot.orders, closed_stop))
+        d.reader.api = Mock()
+        d.registry = {**d.registry, "CNYRUBF": {
+            "finam_symbol": "CNYRUBF@FUT", "price_step": "0.001"}}
+        return d, values, closed_key
+
+    def transport_sender(self, journal, reader):
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.finam_execution import V20SingleTradeTransport
+        sender = SimpleNamespace(journal=journal, reader=reader, _live_mode=True,
+                                 _permit=Mock(return_value={}))
+        sender.cancel_stop_after_flat_once = Mock(
+            side_effect=lambda **kwargs:
+                V20SingleTradeTransport.cancel_stop_after_flat_once(sender, **kwargs))
+        return sender
+
+    def test_halt_cleans_closed_entry_and_adopts_manual_without_broker_writes(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _follow_existing
+        for client_id, measure in (("", "VALUE"),
+                                   ("operator-defined-client", "VALUE"),
+                                   ("operator-defined-client", "PERCENT")):
+            with self.subTest(client_id=client_id, measure=measure):
+                d, values, closed_key = self.incident()
+                manual = next(order for order in d.snapshot.orders
+                              if order.order_id == "operator-999")
+                request = {**manual.request, "client_order_id": client_id}
+                if measure == "PERCENT":
+                    request.update(quantity_sl={"value": "100"}, quantity_tp={"value": "100"},
+                                   sl_qty_measure="SLTP_QTY_MEASURE_PERCENT",
+                                   tp_qty_measure="SLTP_QTY_MEASURE_PERCENT")
+                manual = replace(manual, client_order_id=client_id, request=request)
+                d.snapshot = replace(d.snapshot, orders=tuple(
+                    manual if order.order_id == manual.order_id else order
+                    for order in d.snapshot.orders))
+                d.reader.snapshot = Mock(return_value=d.snapshot)
+                sender = SimpleNamespace(journal=d.journal, reader=d.reader)
+                with patch("V20_TradingSystem_M15.v20_runtime.finam_live._load_registry",
+                           return_value=d.registry), patch(
+                           "TradingSystemLab.stage8_robot.production_runtime._load_registry",
+                           return_value=d.registry):
+                    with self.assertRaisesRegex(V20FinamBlocked, "POST_FILL_RISK_HALTED"):
+                        _follow_existing(sender, d.now, d.snapshot)
+                    self.assertEqual(values["flat_cleanup:" + closed_key]["status"],
+                                     "STOP_EXECUTED_FINAM_FLAT")
+                    self.assertNotIn(closed_key, values["risk_reservations"])
+                    self.assertIsNone(values.get("flat_cleanup:" + d.entry_key))
+                    rec = values["r070_protect3:" + d.entry_key]
+                    self.assertEqual(rec["state"], "PROTECTED")
+                    self.assertTrue(rec["operator_adopted"])
+                    self.assertEqual(rec["operator_wire"], request)
+                    self.assertEqual(values["execution_halt"], "PROTECT3_UNPROTECTED_OR_UNKNOWN")
+                    count = d.store.put.call_count
+                    with self.assertRaisesRegex(V20FinamBlocked, "POST_FILL_RISK_HALTED"):
+                        _follow_existing(sender, d.now, d.snapshot)
+                    self.assertEqual(d.store.put.call_count, count)
+                d.reader.api.cancel_order.assert_not_called()
+                d.reader.api.place_sltp_order.assert_not_called()
+
+    def test_halt_allows_real_no_active_cleanup_once_without_broker_writes(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _follow_existing
+        raw, journal, snapshot, reader, entry = LiveWatchingStopMissingClientIdTests().example()
+        key = entry["idempotency_key"]
+        journal.store.intents[key] = entry
+        journal.store.intents[key + ":frozen-exit"] = {
+            "status": "ACK", "payload": {"kind": "FROZEN_EXIT"}}
+        journal.store.values.update(execution_halt="PROTECT3_UNPROTECTED_OR_UNKNOWN",
+                                    risk_reservations={key: {"quantity": 2}})
+        journal.store.transaction = lambda: nullcontext()
+        journal.store.put = Mock(side_effect=journal.store.values.__setitem__)
+        disabled = replace(snapshot.orders[0], active=False, status="DISABLED")
+        flat = replace(snapshot, positions={}, orders=(disabled,))
+        reader = SimpleNamespace(_fresh=Mock(), snapshot=Mock(return_value=flat),
+                                 api=Mock(), account_id="test-account")
+        sender = self.transport_sender(journal, reader)
+        self.assertEqual(_follow_existing(sender, flat.observed_at, flat),
+                         "BROKER_FLAT_NO_ACTIVE_STOP")
+        marker = journal.store.values["flat_cleanup:" + key]
+        self.assertEqual(marker["status"], "BROKER_FLAT_NO_ACTIVE_STOP")
+        self.assertNotIn(key, journal.store.values["risk_reservations"])
+        self.assertEqual(journal.store.put.call_count, 2)
+        self.assertEqual(_follow_existing(sender, flat.observed_at, flat),
+                         "BROKER_RECONCILED_PROTECTION_PASS")
+        self.assertEqual(journal.store.put.call_count, 2)
+        self.assertIs(journal.store.values["flat_cleanup:" + key], marker)
+        sender.cancel_stop_after_flat_once.assert_called_once()
+        reader.api.cancel_order.assert_not_called()
+        reader.api.place_sltp_order.assert_not_called()
+
+    def test_refreshed_active_stop_never_cancelled_during_halt_cleanup(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _follow_existing
+        raw, journal, snapshot, reader, entry = LiveWatchingStopMissingClientIdTests().example()
+        key = entry["idempotency_key"]
+        journal.store.intents[key] = entry
+        journal.store.intents[key + ":frozen-exit"] = {
+            "status": "ACK", "payload": {"kind": "FROZEN_EXIT"}}
+        journal.store.values.update(execution_halt="PROTECT3_UNPROTECTED_OR_UNKNOWN",
+                                    risk_reservations={key: {"quantity": 2}})
+        journal.store.transaction = lambda: nullcontext()
+        journal.store.put = Mock(side_effect=journal.store.values.__setitem__)
+        journal.store.persist_intent = lambda name, payload: journal.store.intents.__setitem__(
+            name, {"status": "INTENT_PERSISTED", "payload": payload})
+        journal.store.transition_intent = lambda name, status, broker_id=None: (
+            journal.store.intents[name].update(status=status, broker_order_id=broker_id))
+        disabled = replace(snapshot.orders[0], active=False, status="DISABLED")
+        requested = replace(snapshot, positions={}, orders=(disabled,))
+        refreshed = replace(requested, orders=(replace(
+            disabled, active=True, status="WATCHING"),))
+        reader = SimpleNamespace(_fresh=Mock(), snapshot=Mock(return_value=refreshed),
+                                 api=Mock(), account_id="test-account")
+        sender = self.transport_sender(journal, reader)
+        self.assertEqual(_follow_existing(sender, requested.observed_at, requested),
+                         "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT")
+        self.assertIsNone(journal.store.get("flat_cleanup:" + key))
+        self.assertIn(key, journal.store.values["risk_reservations"])
+        self.assertNotIn(key + ":cancel-after-flat", journal.store.intents)
+        journal.store.put.assert_not_called()
+        reader.api.cancel_order.assert_not_called()
+        reader.api.place_sltp_order.assert_not_called()
+
+    def test_existing_flat_marker_finishes_reservation_release_once(self):
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _close_executed_flat_entries
+        d, values, closed_key = self.incident()
+        marker = {"status": "STOP_EXECUTED_FINAM_FLAT",
+                  "account_sha256": d.reader.account_hash}
+        values["flat_cleanup:" + closed_key] = marker
+        d.store.put.reset_mock()
+        _close_executed_flat_entries(d.journal, d.snapshot)
+        self.assertNotIn(closed_key, values["risk_reservations"])
+        self.assertIn(d.entry_key, values["risk_reservations"])
+        d.store.put.assert_called_once_with("risk_reservations", values["risk_reservations"])
+        self.assertIs(values["flat_cleanup:" + closed_key], marker)
+        d.store.put.reset_mock()
+        _close_executed_flat_entries(d.journal, d.snapshot)
+        d.store.put.assert_not_called()
+
+    def test_unadopted_protect3_cleans_naturally_flat_position_without_replacement(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _follow_existing
+        d, values, closed_key = self.incident()
+        orders = tuple(replace(order, active=False, status="FILLED")
+                       if order.order_id == "operator-999" else order
+                       for order in d.snapshot.orders)
+        flat = replace(d.snapshot, positions={}, orders=orders)
+        d.reader._fresh = Mock()
+        d.reader.snapshot = Mock(return_value=flat)
+        sender = self.transport_sender(d.journal, d.reader)
+        with patch("V20_TradingSystem_M15.v20_runtime.finam_live._load_registry",
+                   return_value=d.registry):
+            self.assertEqual(_follow_existing(sender, d.now, flat),
+                             "BROKER_RECONCILED_PROTECTION_PASS")
+            self.assertEqual(values["flat_cleanup:" + d.entry_key]["status"],
+                             "BROKER_FLAT_NO_ACTIVE_STOP")
+            self.assertEqual(values["flat_cleanup:" + closed_key]["status"],
+                             "STOP_EXECUTED_FINAM_FLAT")
+            self.assertEqual(values["risk_reservations"], {})
+            self.assertEqual(values["r070_protect3:" + d.entry_key]["state"],
+                             "CANCEL_ACK_UNVERIFIED")
+            self.assertEqual(values["execution_halt"], "PROTECT3_UNPROTECTED_OR_UNKNOWN")
+            count = d.store.put.call_count
+            self.assertEqual(_follow_existing(sender, d.now, flat),
+                             "BROKER_RECONCILED_PROTECTION_PASS")
+            self.assertEqual(d.store.put.call_count, count)
+        d.reader.api.cancel_order.assert_not_called()
+        d.reader.api.place_sltp_order.assert_not_called()
+
+    def test_halt_never_cancels_stop_after_flat(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _follow_existing
+        raw, journal, snapshot, reader, entry = LiveWatchingStopMissingClientIdTests().example()
+        journal.store.values["execution_halt"] = "PROTECT3_UNPROTECTED_OR_UNKNOWN"
+        flat = replace(snapshot, positions={})
+        sender = SimpleNamespace(journal=journal, reader=reader,
+                                 cancel_stop_after_flat_once=Mock())
+        self.assertEqual(_follow_existing(sender, flat.observed_at, flat),
+                         "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT")
+        sender.cancel_stop_after_flat_once.assert_not_called()
+        self.assertIsNone(journal.store.get("flat_cleanup:" + entry["idempotency_key"]))
+
+    def live_entry_reader(self):
+        from V20_TradingSystem_M15.v20_runtime.finam_execution import V20FinamReadAdapter
+        from V20_TradingSystem_M15.v20_runtime.tests import test_finam_trial_transport as fixture
+        api = fixture.FakeFinam()
+        reader = V20FinamReadAdapter(api=api, robot_id=fixture.ROBOT,
+                                     account_id=fixture.ACCOUNT,
+                                     expected_account_hash=fixture.HASH)
+        reader.authenticate()
+        return fixture, api, reader
+
+    def live_entry_transport(self, journal, reader):
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.finam_live import V20LiveTransport
+        sender = object.__new__(V20LiveTransport)
+        sender.journal = journal
+        sender.reader = reader
+        sender.accepted_commit = "a" * 40
+        sender.source = "a" * 40
+
+        def permit(*, key, kind):
+            payload = journal.store.intent(key)["payload"]
+            return {"instrument": payload["symbol"], "direction": payload["direction"],
+                    "max_quantity": payload["quantity"], "max_risk_rub": "675"}
+
+        sender._permit = Mock(side_effect=permit)
+        return sender
+
+    def post_live_entry(self, journal, reader, fixture):
+        from copy import deepcopy
+        from unittest.mock import patch
+        with patch("V20_TradingSystem_M15.v20_runtime.finam_execution.datetime",
+                   fixture.OfflineTestClock), patch(
+                   "V20_TradingSystem_M15.v20_runtime.finam_live.datetime",
+                   fixture.OfflineTestClock), patch(
+                   "TradingSystemLab.stage8_robot.trading_safety_gate.load_kill_switch",
+                   return_value=({"state": "ARMED"}, None)):
+            key, snapshot = fixture.TrialBoundaryTests.entry(
+                SimpleNamespace(reader=reader), journal)
+            sender = self.live_entry_transport(journal, reader)
+            before = {
+                "payload": deepcopy(journal.store.intent(key)["payload"]),
+                "reservation": deepcopy(journal.store.get("risk_reservations", {})[key]),
+                "session": deepcopy(journal.store.get("session_entries", {})),
+            }
+            self.assertEqual(sender.submit_entry_once(
+                key=key, snapshot=snapshot, now=fixture.OPEN_UTC), "entry-fake-1")
+            with self.assertRaises(V20FinamBlocked):
+                sender.submit_entry_once(key=key, snapshot=snapshot, now=fixture.OPEN_UTC)
+        self.assertEqual(journal.store.intent(key)["status"], "ACK")
+        self.assertEqual(journal.store.get("execution_halt"),
+                         "UNKNOWN_POST_REQUIRE_BROKER_RECONCILIATION")
+        self.assertEqual(reader.api.order_posts, 1)
+        self.assertEqual(reader.api.stop_posts, 0)
+        return key, sender, before
+
+    def exercise_derived_entry_cycle(self, *, restart, missing_stop_readback=False):
+        from datetime import timedelta
+        from V20_TradingSystem_M15.v20_runtime.finam_live import V20LiveJournal, _follow_existing
+        fixture, api, reader = self.live_entry_reader()
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary) / "v20lab"
+            root.mkdir()
+            journal = V20LiveJournal(root, fixture.ROBOT, fixture.ACCOUNT)
+            journal.__enter__()
+            try:
+                key, sender, before = self.post_live_entry(journal, reader, fixture)
+                waiting = reader.snapshot(now=fixture.OPEN_UTC + timedelta(seconds=3))
+                self.assertEqual(_follow_existing(sender, waiting.observed_at, waiting),
+                                 "ENTRY_ACK_AWAIT_BROKER_FILL")
+                self.assertEqual(journal.store.get("execution_halt"),
+                                 "UNKNOWN_POST_REQUIRE_BROKER_RECONCILIATION")
+                self.assertEqual(api.stop_posts, 0)
+                api.positions = [{"symbol": fixture.SYMBOL, "quantity": fixture.value("1")}]
+                api.orders_book[0]["status"] = "FILLED"
+                filled = reader.snapshot(now=fixture.OPEN_UTC + timedelta(seconds=4))
+                if restart:
+                    journal.__exit__(None, None, None)
+                    journal = V20LiveJournal(root, fixture.ROBOT, fixture.ACCOUNT)
+                    journal.__enter__()
+                    sender = self.live_entry_transport(journal, reader)
+                self.assertEqual(_follow_existing(sender, filled.observed_at, filled),
+                                 "STOP_ACK_NEEDS_BROKER_PROOF")
+                self.assertEqual(api.order_posts, 1)
+                self.assertEqual(api.stop_posts, 1)
+                self.assertEqual(journal.store.get("execution_halt"),
+                                 "UNKNOWN_POST_REQUIRE_BROKER_RECONCILIATION")
+                confirmed_at = fixture.OPEN_UTC + timedelta(seconds=64)
+                if missing_stop_readback:
+                    api.orders_book.pop()
+                    missing = reader.snapshot(now=confirmed_at)
+                    for _ in range(2):
+                        with self.assertRaisesRegex(V20FinamBlocked, "STOP_NOT_EXACTLY_ACTIVE"):
+                            _follow_existing(sender, missing.observed_at, missing)
+                    self.assertEqual(journal.store.get("execution_halt"),
+                                     "OPEN_POSITION_PROTECTION_UNVERIFIED")
+                    self.assertIsNone(journal.store.get("protected_fill:" + key))
+                    self.assertEqual(journal.store.get("risk_reservations", {})[key],
+                                     before["reservation"])
+                    self.assertEqual(api.order_posts, 1)
+                    self.assertEqual(api.stop_posts, 1)
+                    return
+                confirmed = reader.snapshot(now=confirmed_at)
+                self.assertEqual(_follow_existing(sender, confirmed.observed_at, confirmed),
+                                 "BROKER_RECONCILED_PROTECTION_PASS")
+                self.assertIsNone(journal.store.get("execution_halt"))
+                self.assertEqual(journal.store.intent(key)["status"], "RECONCILED")
+                proof = journal.store.get("protected_fill:" + key)
+                self.assertEqual(proof["broker_stop_percent"], "100")
+                self.assertTrue(proof["h1_stop_coverage_contractual_100pct"])
+                self.assertEqual(proof["installed_stop"], "84.80")
+                self.assertEqual(journal.store.intent(key)["payload"], before["payload"])
+                self.assertEqual(journal.store.get("risk_reservations", {})[key],
+                                 before["reservation"])
+                self.assertEqual(journal.store.get("session_entries", {}), before["session"])
+                self.assertIsNone(journal.store.get("r070_protect3:" + key))
+                self.assertIsNone(journal.store.intent(key + ":frozen-exit"))
+                self.assertEqual(len(journal.store.all_fills()), 1)
+                repeated = reader.snapshot(now=confirmed_at + timedelta(seconds=1))
+                self.assertEqual(_follow_existing(sender, repeated.observed_at, repeated),
+                                 "BROKER_RECONCILED_PROTECTION_PASS")
+                self.assertEqual(journal.store.get("protected_fill:" + key), proof)
+                self.assertEqual(journal.store.get("risk_reservations", {})[key],
+                                 before["reservation"])
+                self.assertEqual(len(journal.store.all_fills()), 1)
+                self.assertEqual(api.order_posts, 1)
+                self.assertEqual(api.stop_posts, 1)
+            finally:
+                journal.__exit__(None, None, None)
+
+    def test_derived_entry_fill_initial_sltp_readback_clears_checkpoint(self):
+        self.exercise_derived_entry_cycle(restart=False)
+
+    def test_derived_restart_after_ack_fill_completes_protection_without_entry_retry(self):
+        self.exercise_derived_entry_cycle(restart=True)
+
+    def test_derived_checkpoint_survives_unconfirmed_stop_readback_without_retry(self):
+        self.exercise_derived_entry_cycle(restart=False, missing_stop_readback=True)
+
+    def test_genuine_halt_still_blocks_initial_protection_post(self):
+        from datetime import timedelta
+        from V20_TradingSystem_M15.v20_runtime.finam_live import V20LiveJournal, _follow_existing
+        fixture, api, reader = self.live_entry_reader()
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary) / "v20lab"
+            root.mkdir()
+            with V20LiveJournal(root, fixture.ROBOT, fixture.ACCOUNT) as journal:
+                key, sender, before = self.post_live_entry(journal, reader, fixture)
+                api.positions = [{"symbol": fixture.SYMBOL, "quantity": fixture.value("1")}]
+                api.orders_book[0]["status"] = "FILLED"
+                filled = reader.snapshot(now=fixture.OPEN_UTC + timedelta(seconds=4))
+                journal.store.put("execution_halt", "PROTECT3_UNPROTECTED_OR_UNKNOWN")
+                with self.assertRaisesRegex(V20FinamBlocked, "POST_FILL_RISK_HALTED"):
+                    _follow_existing(sender, filled.observed_at, filled)
+                self.assertIsNone(journal.store.intent(key + ":stop"))
+                self.assertEqual(journal.store.get("execution_halt"),
+                                 "PROTECT3_UNPROTECTED_OR_UNKNOWN")
+                self.assertEqual(journal.store.intent(key)["payload"], before["payload"])
+                self.assertEqual(journal.store.get("risk_reservations", {})[key],
+                                 before["reservation"])
+                self.assertEqual(api.order_posts, 1)
+                self.assertEqual(api.stop_posts, 0)
+
+    def frozen_exit_race(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from TradingSystemLab.stage8_robot.broker import compact_client_order_id
+        from TradingSystemLab.stage8_robot.production_broker_state import BrokerOrderView
+        raw, journal, snapshot, reader, entry = LiveWatchingStopMissingClientIdTests().example()
+        key = entry["idempotency_key"]
+        journal.store.intents[key] = entry
+        journal.store.intents[key + ":frozen-exit"] = {
+            "status": "ACK", "payload": {"kind": "FROZEN_EXIT"}}
+        journal.store.values["risk_reservations"] = {key: {"quantity": 2}}
+        journal.store.transaction = lambda: nullcontext()
+        journal.store.put = Mock(side_effect=journal.store.values.__setitem__)
+        disabled = replace(snapshot.orders[0], active=False, status="DISABLED")
+        requested = replace(snapshot, positions={}, orders=(disabled,))
+        client = compact_client_order_id(key + ":frozen-exit")
+        wire = {"symbol": requested.orders[0].symbol, "side": "SIDE_SELL",
+                "client_order_id": client, "comment": key + ":frozen-exit",
+                "quantity": {"value": "2"}}
+        regular = BrokerOrderView(
+            "regular-race", "NEW", True, "REGULAR", requested.orders[0].symbol,
+            client, key + ":frozen-exit", "SIDE_SELL", wire)
+        return key, journal, requested, disabled, regular
+
+    def test_refreshed_regular_waits_then_cancelled_flat_cleans_once(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _follow_existing
+        key, journal, requested, disabled, regular = self.frozen_exit_race()
+        refreshed = replace(requested, orders=(disabled, regular))
+        reader = SimpleNamespace(_fresh=Mock(), snapshot=Mock(return_value=refreshed),
+                                 api=Mock(), account_id="test-account")
+        sender = self.transport_sender(journal, reader)
+        self.assertEqual(_follow_existing(sender, requested.observed_at, requested),
+                         "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT")
+        self.assertIsNone(journal.store.get("flat_cleanup:" + key))
+        self.assertIn(key, journal.store.values["risk_reservations"])
+        journal.store.put.assert_not_called()
+        cancelled = replace(requested, orders=(disabled, replace(
+            regular, active=False, status="CANCELLED")))
+        reader.snapshot = Mock(return_value=cancelled)
+        self.assertEqual(_follow_existing(sender, cancelled.observed_at, cancelled),
+                         "BROKER_FLAT_NO_ACTIVE_STOP")
+        marker = journal.store.values["flat_cleanup:" + key]
+        self.assertNotIn(key, journal.store.values["risk_reservations"])
+        count = journal.store.put.call_count
+        self.assertEqual(_follow_existing(sender, cancelled.observed_at, cancelled),
+                         "BROKER_RECONCILED_PROTECTION_PASS")
+        self.assertEqual(journal.store.put.call_count, count)
+        self.assertIs(journal.store.values["flat_cleanup:" + key], marker)
+        reader.api.cancel_order.assert_not_called()
+        reader.api.place_sltp_order.assert_not_called()
+
+    def test_refreshed_regular_fill_or_get_failure_blocks_cleanup(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _follow_existing
+        for kind in ("filled_position", "get_failure"):
+            with self.subTest(kind=kind):
+                key, journal, requested, disabled, regular = self.frozen_exit_race()
+                refreshed = replace(
+                    requested, positions={requested.orders[0].symbol: -2},
+                    orders=(disabled, replace(regular, active=False, status="FILLED")))
+                reader = SimpleNamespace(
+                    _fresh=Mock(),
+                    snapshot=Mock(side_effect=FinamTimeout("orders")) if kind == "get_failure"
+                    else Mock(return_value=refreshed),
+                    api=Mock(), account_id="test-account")
+                sender = self.transport_sender(journal, reader)
+                if kind == "get_failure":
+                    with self.assertRaises(FinamTimeout):
+                        _follow_existing(sender, requested.observed_at, requested)
+                else:
+                    with self.assertRaisesRegex(V20FinamBlocked, "SNAPSHOT_CHANGED"):
+                        _follow_existing(sender, requested.observed_at, requested)
+                self.assertIsNone(journal.store.get("flat_cleanup:" + key))
+                self.assertIn(key, journal.store.values["risk_reservations"])
+                journal.store.put.assert_not_called()
+                reader.api.cancel_order.assert_not_called()
+                reader.api.place_sltp_order.assert_not_called()
+
+    def test_manual_empty_client_id_is_parsed_but_not_owned_without_adopt(self):
+        from V20_TradingSystem_M15.v20_runtime.finam_execution import _v20_order_views
+        raw = {
+            "order_id": "operator-999", "status": "ORDER_STATUS_WATCHING",
+            "sltp_order": {
+                "symbol": "USDRUBF@FUT", "side": "SIDE_SELL",
+                "client_order_id": "", "comment": "operator-restored",
+                "quantity_sl": {"value": "2"}, "quantity_tp": {"value": "2"},
+                "sl_qty_measure": "SLTP_QTY_MEASURE_VALUE",
+                "tp_qty_measure": "SLTP_QTY_MEASURE_VALUE",
+                "sl_price": {"value": "102"}, "tp_price": {"value": "112"},
+                "valid_before": "VALID_BEFORE_GOOD_TILL_CANCEL",
+            },
+        }
+        orders, omitted = _v20_order_views({"orders": [raw]})
+        self.assertEqual(omitted, 0)
+        self.assertEqual(orders[0].client_order_id, "")
+        journal = SimpleNamespace(robot_id="v20-shallow", account_hash="a" * 64,
+                                  store=StubStore())
+        with self.assertRaisesRegex(V20FinamBlocked, "UNIDENTIFIED_ACTIVE_STOP"):
+            _ownership(journal, SimpleNamespace(positions={}, orders=tuple(orders)))
 
 
 if __name__ == "__main__":

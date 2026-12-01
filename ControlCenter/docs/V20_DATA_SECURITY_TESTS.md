@@ -16,6 +16,13 @@
 Это требования к будущим целевым проверкам, **NOT_RUN**, не новые доказанные LIVE-инциденты. Для действий — COC, CC-07 и CC-08. Не повторять экзамен или запускать реальную команду ради regression.
 
 **PG10.2 test scope, PR #618:** `test_pg10_2_cc_recovery.py` моделирует crash до/после dispatch, reboot/power loss, PAUSE без release, timeout и legacy unknown release; проверяет durable restart, ноль retry и архивирование без удаления. `test_pg10_2_jsonl_history.py` проверяет deterministic archive identity, полную историю/счётчики/порядок, crash после atomic rename, concurrent writer/read, empty/64-MiB boundary, corrupt/unknown archive и rotation-during-read. `test_cc07_operator_stage.py` native PowerShell покрывает HALTED+PASS/PENDING и неизвестные коды; `test_v20_control_center.py` — AppTest без физического Intel/browser claim. На кодовом HEAD `ef094d51b7bfc0e32b2916dda9971acd7ff61657` run 46133704873 SUCCESS: 789 passed/15 allowed historical skips/0 failed, V20 UI targeted 57/57 без skip. Это synthetic SOURCE evidence, не installed/LIVE acceptance; exact-final-head CI фиксируется в handoff отдельно.
+
+## 01.12.2026 — PG10.3 incident export candidate
+
+Последний успешный snapshot перед инцидентом имел `observed_at=2026-12-01T10:14:04.872262+00:00`; это не доказанное время первого отказа. Точный 49-символьный `HALT_R070_PROTECT3_REPLACEMENT_UNCERTAIN_OPERATOR` отклонялся regex с пределом 48 как `CC02_CYCLE_CODE_INVALID`. Общий fail-closed collect прерывался до publish всех роботов, а wrapper скрывал причину за `READONLY_EXPORT_FAILED`.
+
+Candidate согласует history и receiver до 100 символов, сохраняя отказ 101+ и malformed codes. Точный HALT публикуется как `FAULT` с полным `last_error_code`; Shallow/OBV/Inside остаются в одном свежем snapshot. Известный `CC02_*` передаётся как `cc02_error=...` и возвращается wrapper только по полному безопасному regex; произвольный stderr/secrets не выводятся. TTL/heartbeat тестируются отдельно от engine FAULT. Новый scheduler не добавляется, принцип fail-closed сохраняется. Это offline/mock evidence, не установка CC и не текущий LIVE Refresh PASS.
+
 **CURRENT CODE SOURCE, 22.11.2026:** `main=0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`. Это не доказательство физического Intel/LIVE. [START HERE](V20_START_HERE_SOURCE_MAP.md), [CC-07](V20_CC07_COMMAND_CONTRACT.md).
 
 ## Источник каждого наблюдения

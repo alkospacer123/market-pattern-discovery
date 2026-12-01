@@ -188,6 +188,43 @@ class R070LinkedSltpTests(unittest.TestCase):
                             plan=plan, observed_position=qty,
                             orders=bad_orders, new_order_id="new-order-456")
 
+    def test_disabled_old_stop_requires_cancel_ack_and_exact_identity(self):
+        from datetime import datetime
+        from V20_TradingSystem_M15.v20_runtime.tp6_protect3 import ProtectionReview
+        levels, _, wire, old = self.fixture("SHORT")
+        review = ProtectionReview(
+            "LOCK_1R_DUE_NEXT_M15_BROKER_REPLACE_BLOCKED",
+            datetime(2026, 11, 17, 10, 15), levels.locked_stop_1r)
+        plan = plan_r070_protect3_cancel_first(
+            levels=levels, review=review, observed_position=-2,
+            orders=(old,), old_wire=wire, old_order_id=old.order_id,
+            m15_boundary_msk=datetime(2026, 11, 17, 10, 15),
+            broker_last_price="94")
+        disabled = replace(old, active=False, status="DISABLED")
+        args = dict(plan=plan, observed_position=-2)
+        with self.assertRaisesRegex(TP6Protect3Unsafe, "CANCEL_NOT_BROKER_PROVEN"):
+            verify_r070_protect3_cancelled_before_post(
+                **args, orders=(disabled,))
+        verify_r070_protect3_cancelled_before_post(
+            **args, orders=(disabled,), cancel_ack_proven=True)
+        for status in ("CANCELLED", "CANCELED"):
+            verify_r070_protect3_cancelled_before_post(
+                **args, orders=(replace(old, active=False, status=status),))
+        for orders, position in (
+            ((), -2),
+            ((replace(disabled, active=True),), -2),
+            ((replace(disabled, order_id="wrong"),), -2),
+            ((replace(disabled, symbol="CNYRUBF@FUT"),), -2),
+            ((replace(disabled, kind="REGULAR"),), -2),
+            ((replace(disabled, side="SIDE_SELL"),), -2),
+            ((disabled,), -1),
+            ((disabled, replace(old, order_id="conflict")), -2),
+        ):
+            with self.subTest(orders=orders, position=position), self.assertRaises(TP6Protect3Unsafe):
+                verify_r070_protect3_cancelled_before_post(
+                    plan=plan, observed_position=position, orders=orders,
+                    cancel_ack_proven=True)
+
     def test_protect3_preflight_rejects_stale_price_or_ambiguous_stop(self):
         from datetime import datetime
         from V20_TradingSystem_M15.v20_runtime.tp6_protect3 import ProtectionReview
@@ -284,6 +321,21 @@ class R070LinkedSltpTests(unittest.TestCase):
         self.assertEqual(examine_r070_protect3_after_restart(
             journal=journal, reader=reader, entry_key=k, observed_at=now),
             "CANDIDATE_PROTECTED_BROKER_SNAPSHOT_ONLY")
+
+        disabled = SimpleNamespace(
+            positions={wire["symbol"]: 2},
+            orders=(replace(old, active=False, status="DISABLED"),))
+        after_disabled = SimpleNamespace(
+            positions={wire["symbol"]: 2},
+            orders=(*disabled.orders, new_order))
+        rows, journal, reader, api = environment(
+            (before, disabled, after_disabled, after_disabled))
+        self.assertEqual(stage_r070_protect3_cancel_first_once(
+            journal=journal, reader=reader, entry_key=k, plan=plan,
+            broker_api=api, observed_at=now), "new-order-456")
+        self.assertEqual(api.cancel_order.call_count, 1)
+        self.assertEqual(api.place_sltp_order.call_count, 1)
+        self.assertEqual(rows["r070_protect3:" + k]["state"], "PROTECTED")
 
         # Missing cancel proof must NEVER permit a replacement POST.
         rows, journal, reader, api = environment((before, before))

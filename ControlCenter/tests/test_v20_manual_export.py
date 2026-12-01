@@ -64,6 +64,17 @@ def test_execution_failure_never_turns_into_success(tmp_path, monkeypatch):
                         lambda *a, **kw: SimpleNamespace(returncode=1, stdout=b""))
     assert source.refresh_once() == "READONLY_EXPORT_FAILED"
 
+    monkeypatch.setattr(source.subprocess, "run",
+                        lambda *a, **kw: SimpleNamespace(
+                            returncode=1,
+                            stdout=b"cc02_error=CC02_CYCLE_CODE_INVALID\n"))
+    assert source.refresh_once() == "READONLY_EXPORT_FAILED_CC02_CYCLE_CODE_INVALID"
+    monkeypatch.setattr(source.subprocess, "run",
+                        lambda *a, **kw: SimpleNamespace(
+                            returncode=1,
+                            stdout=b"cc02_error=CC02_CYCLE_CODE_INVALID secret\n"))
+    assert source.refresh_once() == "READONLY_EXPORT_FAILED"
+
 
 def test_source_has_no_live_controls():
     source_code = (Path(__file__).resolve().parents[1] /

@@ -65,3 +65,18 @@
 ## PG10.2 candidate addendum — 28.11.2026
 
 Merge #617 принят на MAIN `568b339a1bb3ebc3f025d74762ae66c344278be9`; PG10.1 принят владельцем в выполненном scope и не повторяется. PR #618 готовит, но НЕ устанавливает единый V20/CC package: BASE+11 включает #601 и F3 margin fix, #602 входит в CC files. DERIVED/SHA/ordered patches, launcher/deps, backup и code-only rollback проверяются по [manifest](pg10-2-release-manifest.json) и [architecture addendum](../R088_ARCHITECTURE_AND_SAFETY_20261122.md). Историческое installed состояние 20.11 выше не переписано; candidate INSTALLED=NO, текущие Tasks/FINAM/SLTP/LIVE=UNKNOWN, ARM не выполнялся.
+
+
+## PG10.3 candidate addendum — 01.12.2026
+
+Подготавливается единый V20+CC SOURCE candidate по доказанному инциденту 01.12: узкий post-cancel ACK `DISABLED` verifier, durable-only HALT reconciliation/adopt точной ручной защиты и публикация 49-символьного Inside FAULT в CC. Торговая модель R088 и H1 не изменяются. Новый ordered patch №12 и обновлённый R070 module включены в [release manifest](pg10-2-release-manifest.json); DERIVED identities и технические границы — [architecture addendum](../R088_ARCHITECTURE_AND_SAFETY_20261122.md).
+
+Контрольный ручной SLTP Inside `96977563` на историческом срезе 19:11 МСК не является состоянием будущей установки. Перед любым reconcile требуется новый FINAM GET-only срез. Боевой SQLite/restart/ARM/reconcile в подготовке не выполняются. Процедуры открытых защищённых позиций, остановка при UNKNOWN и текущий FLAT-only installer gate описаны в [CC-08](../../ControlCenter/docs/V20_CC08_OPERATIONS.md). Merge/install требуют отдельного решения владельца; LIVE PASS не заявляется.
+
+Финальная самопроверка PR дополнительно устранила блокировку no-active cleanup при HALT, ownership для непустого operator client ID, незавершённое освобождение резерва после crash между marker и `_close_flat()`, а также cancel в гонке, когда активный SLTP появлялся в повторном snapshot. DERIVED regressions 7/7 PASS покрывают empty/nonempty client ID, VALUE/PERCENT adopt, идемпотентные повторные циклы, естественный FLAT не-adopted IMOEXF и запрет broker writes. Это mock/offline результат, не LIVE PASS.
+
+Повторное независимое review HEAD `24b9623521c9c7e6909bc7bd18e159fe2cebdbb4` подтвердило ещё два дефекта. P1: общий guard перехватывал ожидаемый `UNKNOWN_POST_REQUIRE_BROKER_RECONCILIATION` штатного ENTRY до initial SLTP. Теперь исключение действует только для текущего ACK/PARTIAL_FILL/FILL entry с broker ID и account-bound submission checkpoint; строгие order/fill/position/quantity проверки и последующий активный 100% read-back обязательны. P2: frozen-exit cleanup игнорировал активную REGULAR в повторном snapshot. Теперь любая активная non-SLTP заявка инструмента даёт WAIT без marker/cancel/reserve release; SLTP-race guard сохранён.
+
+Обязательный DERIVED release harness исполняет **14/14 PASS**, включая полный ENTRY→ACK→FILL→один initial SLTP→active 100% read-back→checkpoint clear, reopen SQLite после ACK/FILL без повторного ENTRY, настоящий HALT, missing-stop read-back, REGULAR active→WAIT→CANCELLED/FLAT→однократный cleanup, FILLED-position и GET-failure отказы. R088 и BASE version не изменены; это не LIVE PASS.
+
+Выбранный будущий маршрут — CC-first, естественное закрытие существующими брокерскими SLTP, свежий FINAM FLAT/0 active 3/3, затем существующий installer без ослабления gates. Сохранённые Inside ledger mismatch и durable HALT не требуют ручной правки SQLite: установленный BASE+12 выполняет штатный cleanup и однократное освобождение резервов. Ретроактивный adopt закрытой позиции и переписывание R070 истории не производятся. Установка с открытыми позициями остаётся невозможной для этого package; protected-position installer не создаётся.

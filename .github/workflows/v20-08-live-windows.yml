@@ -7,6 +7,7 @@ on:
       - 'V20_TradingSystem_M15/V20-08/v20-08-live-*.ps1'
       - 'V20_TradingSystem_M15/V20-08/r088-protect3-diagnostic-cause-20261126.patch'
       - 'V20_TradingSystem_M15/V20-08/pg10-2-*'
+      - 'V20_TradingSystem_M15/V20-08/pg10-3-*'
       - 'V20_TradingSystem_M15/V20-08/v20-08-weekend-entry-update.ps1'
       - 'V20_TradingSystem_M15/V20-08/v20-08-open-witness-recovery.ps1'
       - 'V20_TradingSystem_M15/V20-08/v20-08-friday-flat-recovery.py'

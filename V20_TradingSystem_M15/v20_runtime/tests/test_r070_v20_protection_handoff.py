@@ -1182,5 +1182,121 @@ class R070V20HandoffTests(TestCase):
             d.store.put.assert_not_called()
 
 
+class R070OperatorAdoptionTests(TestCase):
+    def manual_case(self):
+        from contextlib import nullcontext
+        from V20_TradingSystem_M15.v20_runtime.tp6_protect3 import levels_from_finam_fills
+        helper = R070V20HandoffTests()
+        d, old, proof, wire = helper.prepared_restart()
+        levels = levels_from_finam_fills(
+            direction="LONG", fills=[(2, "100")],
+            initial_stop=proof["installed_stop"], tick="0.1")
+        automatic = {
+            **wire, "sl_price": {"value": str(levels.locked_stop_1r)},
+            "comment": d.entry_key + ":protect3:1r",
+            "client_order_id": compact_client_order_id(
+                d.entry_key + ":protect3:1r"),
+        }
+        rec = {
+            "schema": "r070.protect3.cancel_first.candidate.v1",
+            "state": "CANCEL_ACK_UNVERIFIED", "account_sha256": d.reader.account_hash,
+            "robot": d.reader.robot_id, "symbol": "USDRUBF@FUT",
+            "entry_key": d.entry_key, "old_broker_id": old.order_id,
+            "position_quantity": 2, "new_client_order_id": automatic["client_order_id"],
+            "new_wire": automatic, "new_broker_id": None,
+        }
+        manual_wire = {
+            **automatic, "client_order_id": "", "comment": "operator-restored",
+            "quantity_sl": {"value": "2"}, "quantity_tp": {"value": "2"},
+            "sl_qty_measure": "SLTP_QTY_MEASURE_VALUE",
+            "tp_qty_measure": "SLTP_QTY_MEASURE_VALUE",
+        }
+        manual = BrokerOrderView(
+            "operator-999", "WATCHING", True, "SLTP", "USDRUBF@FUT",
+            "", "operator-restored", "SIDE_SELL", manual_wire)
+        disabled = replace(old, active=False, status="DISABLED")
+        d.snapshot = replace(d.snapshot, orders=(d.entry, disabled, manual))
+        d.reader.snapshot = Mock(return_value=d.snapshot)
+        data = {"rec": rec, "halt": "PROTECT3_UNPROTECTED_OR_UNKNOWN"}
+        previous_get = d.store.get.side_effect
+        d.store.get = Mock(side_effect=lambda key, default=None:
+            data["rec"] if key == "r070_protect3:" + d.entry_key else
+            data["halt"] if key == "execution_halt" else previous_get(key, default))
+        d.store.put = Mock(side_effect=lambda key, value:
+            data.__setitem__("rec", value)
+            if key == "r070_protect3:" + d.entry_key else None)
+        d.store.transaction = Mock(return_value=nullcontext())
+        return d, data, disabled, manual
+
+    def call(self, d, function):
+        with patch("TradingSystemLab.stage8_robot.production_runtime._load_registry",
+                   return_value=d.registry):
+            return function()
+
+    def test_exact_manual_sltp_adopts_without_broker_write_or_halt_clear(self):
+        from V20_TradingSystem_M15.v20_runtime.r070_linked_sltp import (
+            adopt_r070_protect3_operator_sltp,
+            examine_r070_protect3_after_restart,
+            verify_r070_protect3_effective_stop,
+        )
+        d, data, _, manual = self.manual_case()
+        self.assertEqual(self.call(d, lambda: examine_r070_protect3_after_restart(
+            journal=d.journal, reader=d.reader, entry_key=d.entry_key,
+            observed_at=d.now)), "OPERATOR_SLTP_READY_FOR_ADOPT")
+        self.assertEqual(self.call(d, lambda: adopt_r070_protect3_operator_sltp(
+            journal=d.journal, reader=d.reader, snapshot=d.snapshot,
+            entry_key=d.entry_key, now=d.now)), manual.order_id)
+        self.assertEqual(data["rec"]["state"], "PROTECTED")
+        self.assertTrue(data["rec"]["operator_adopted"])
+        self.assertEqual(data["halt"], "PROTECT3_UNPROTECTED_OR_UNKNOWN")
+        self.assertEqual(self.call(d, lambda: verify_r070_protect3_effective_stop(
+            journal=d.journal, reader=d.reader, snapshot=d.snapshot,
+            entry_key=d.entry_key, now=d.now)), manual)
+        self.assertEqual(self.call(d, lambda: examine_r070_protect3_after_restart(
+            journal=d.journal, reader=d.reader, entry_key=d.entry_key,
+            observed_at=d.now)), "CANDIDATE_PROTECTED_BROKER_SNAPSHOT_ONLY")
+        with self.assertRaises(TP6Protect3Unsafe):
+            self.call(d, lambda: adopt_r070_protect3_operator_sltp(
+                journal=d.journal, reader=d.reader, snapshot=d.snapshot,
+                entry_key=d.entry_key, now=d.now))
+        d.store.put.assert_called_once()
+
+    def test_bad_manual_protection_never_adopts(self):
+        from V20_TradingSystem_M15.v20_runtime.r070_linked_sltp import (
+            adopt_r070_protect3_operator_sltp,
+        )
+        for kind in ("missing", "partial", "wrong_level", "inactive", "conflict", "old_live", "wrong_side"):
+            with self.subTest(kind=kind):
+                d, data, disabled, manual = self.manual_case()
+                changed = manual
+                orders = [d.entry, disabled, manual]
+                if kind == "missing":
+                    orders = [d.entry, disabled]
+                elif kind == "partial":
+                    request = {**manual.request, "quantity_sl": {"value": "1"}}
+                    changed = replace(manual, request=request)
+                elif kind == "wrong_level":
+                    request = {**manual.request, "tp_price": {"value": "999"}}
+                    changed = replace(manual, request=request)
+                elif kind == "inactive":
+                    changed = replace(manual, active=False, status="CANCELLED")
+                elif kind == "conflict":
+                    orders.append(replace(manual, order_id="conflict"))
+                elif kind == "old_live":
+                    orders[1] = replace(disabled, active=True, status="WATCHING")
+                elif kind == "wrong_side":
+                    changed = replace(manual, side="SIDE_BUY")
+                if kind not in {"missing", "old_live"}:
+                    orders[-2 if kind == "conflict" else -1] = changed
+                d.snapshot = replace(d.snapshot, orders=tuple(orders))
+                d.reader.snapshot = Mock(return_value=d.snapshot)
+                with self.assertRaises(TP6Protect3Unsafe):
+                    self.call(d, lambda: adopt_r070_protect3_operator_sltp(
+                        journal=d.journal, reader=d.reader, snapshot=d.snapshot,
+                        entry_key=d.entry_key, now=d.now))
+                d.store.put.assert_not_called()
+                self.assertEqual(data["rec"]["state"], "CANCEL_ACK_UNVERIFIED")
+
+
 if __name__ == "__main__":
     main()
