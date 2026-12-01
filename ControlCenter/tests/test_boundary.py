@@ -29,7 +29,7 @@ def test_no_trade_or_system_capabilities_in_runtime(path):
         'v20_contract.py': {'hashlib', 'json', 're'},
         'v20_receiver.py': {'json', 'pathlib'},
         # CC-02 sole opt-in V20 publisher: guarded by an exact AST executor test below.
-        'v20_manual_export.py': {'hashlib', 'os', 'pathlib', 'subprocess', 'sys'},
+        'v20_manual_export.py': {'hashlib', 'os', 'pathlib', 're', 'subprocess', 'sys'},
         'v20_staging.py': {'hashlib', 'os', 'pathlib', 'subprocess'},
         'v20_finam.py': {'json', 're'},
         'h1_windows_os.py': {'json', 'pathlib', 're', 'observer'},

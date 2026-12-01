@@ -6,12 +6,13 @@ ControlCenter V20 check-only exporter; Streamlit never has arbitrary commands.
 from hashlib import sha1
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 PUBLISHER = Path(r"C:\Control Center\v20-preview-d80f2446\deployment\v20_live_export.py")
-BLOB = "7e5a10e75cc1fc9a970b7b996b59f40aa7b89203"
-HISTORY_BLOB = "a4357a44c950db61ab889fe996e35982a4c62e2d"
+BLOB = "cb2fabea9f2e90d3198e9c306268db0df7d8251e"
+HISTORY_BLOB = "f4d67dca701e476b121b9b0bad8c14f221de3668"
 PYTHON = Path(r"C:\Control Center\runtime\python312\python.exe")
 EXPECTED = ("cc02_export=PUBLISHED_CC_OWNED",
             "cc02_no_finam_no_task_mutation_no_arm=YES")
@@ -46,6 +47,10 @@ def refresh_once():
         if result.returncode != 0 or len(output) > 4096 or any(
             marker not in output for marker in EXPECTED
         ):
+            reasons = [line for line in output.splitlines()
+                       if re.fullmatch(r"cc02_error=CC02_[A-Z0-9_]{2,80}", line)]
+            if len(reasons) == 1:
+                return "READONLY_EXPORT_FAILED_" + reasons[0].split("=", 1)[1]
             return "READONLY_EXPORT_FAILED"
         for robot in ("v20-shallow", "v20-obv", "v20-inside"):
             if "cc02_" + robot + "=" not in output:

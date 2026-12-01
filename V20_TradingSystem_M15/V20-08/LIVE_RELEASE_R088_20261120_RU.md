@@ -65,3 +65,10 @@
 ## PG10.2 candidate addendum — 28.11.2026
 
 Merge #617 принят на MAIN `568b339a1bb3ebc3f025d74762ae66c344278be9`; PG10.1 принят владельцем в выполненном scope и не повторяется. PR #618 готовит, но НЕ устанавливает единый V20/CC package: BASE+11 включает #601 и F3 margin fix, #602 входит в CC files. DERIVED/SHA/ordered patches, launcher/deps, backup и code-only rollback проверяются по [manifest](pg10-2-release-manifest.json) и [architecture addendum](../R088_ARCHITECTURE_AND_SAFETY_20261122.md). Историческое installed состояние 20.11 выше не переписано; candidate INSTALLED=NO, текущие Tasks/FINAM/SLTP/LIVE=UNKNOWN, ARM не выполнялся.
+
+
+## PG10.3 candidate addendum — 01.12.2026
+
+Подготавливается единый V20+CC SOURCE candidate по доказанному инциденту 01.12: узкий post-cancel ACK `DISABLED` verifier, durable-only HALT reconciliation/adopt точной ручной защиты и публикация 49-символьного Inside FAULT в CC. Торговая модель R088 и H1 не изменяются. Новый ordered patch №12 и обновлённый R070 module включены в [release manifest](pg10-2-release-manifest.json); DERIVED identities и технические границы — [architecture addendum](../R088_ARCHITECTURE_AND_SAFETY_20261122.md).
+
+Контрольный ручной SLTP Inside `96977563` на историческом срезе 19:11 МСК не является состоянием будущей установки. Перед любым reconcile требуется новый FINAM GET-only срез. Боевой SQLite/restart/ARM/reconcile в подготовке не выполняются. Процедуры открытых защищённых позиций, остановка при UNKNOWN и текущий FLAT-only installer gate описаны в [CC-08](../../ControlCenter/docs/V20_CC08_OPERATIONS.md). Merge/install требуют отдельного решения владельца; LIVE PASS не заявляется.

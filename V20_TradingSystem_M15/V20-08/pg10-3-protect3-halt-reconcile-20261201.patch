@@ -1,0 +1,84 @@
+--- a/V20_TradingSystem_M15/v20_runtime/finam_live.py
++++ b/V20_TradingSystem_M15/v20_runtime/finam_live.py
+@@ -456,8 +456,44 @@
+     return True
+ 
+ 
++def _close_executed_flat_entries(journal, snapshot):
++    for row in _entries(journal):
++        key, payload = row["idempotency_key"], row["payload"]
++        if journal.store.get("flat_cleanup:" + key):
++            continue
++        symbol = payload["finam_symbol"]
++        if snapshot.positions.get(symbol, 0):
++            continue
++        proof = journal.store.get("protected_fill:" + key)
++        stop = next((o for o in snapshot.orders
++                     if isinstance(proof, dict)
++                     and o.order_id == proof.get("broker_stop_id")
++                     and o.kind == "SLTP" and o.symbol == symbol), None)
++        if (stop is not None and stop.status in {"FILLED", "EXECUTED", "SL_EXECUTED"}
++                and not any(o.active and o.symbol == symbol for o in snapshot.orders)):
++            journal.store.put("flat_cleanup:" + key, {
++                "status": "STOP_EXECUTED_FINAM_FLAT",
++                "account_sha256": journal.account_hash})
++            _close_flat(journal, key)
++
++
+ def _follow_existing(sender: V20LiveTransport, now: datetime, snapshot) -> str:
+     journal, reader = sender.journal, sender.reader
++    _close_executed_flat_entries(journal, snapshot)
++    from .r070_linked_sltp import adopt_r070_protect3_operator_sltp
++    from .tp6_protect3 import TP6Protect3Unsafe
++    for row in _entries(journal):
++        key = row["idempotency_key"]
++        replacement = journal.store.get("r070_protect3:" + key)
++        if (isinstance(replacement, dict)
++                and replacement.get("state") == "CANCEL_ACK_UNVERIFIED"
++                and snapshot.positions.get(row["payload"]["finam_symbol"], 0)):
++            try:
++                adopt_r070_protect3_operator_sltp(
++                    journal=journal, reader=reader, snapshot=snapshot,
++                    entry_key=key, now=now)
++            except TP6Protect3Unsafe:
++                pass
+     entries = _ownership(journal, snapshot, reader=reader, now=now)
+     # Unsettled entries need protection before already RECONCILED positions.
+     # 2026-11-06: this prevents the earlier protected CNY entry from blocking
+@@ -501,6 +537,8 @@
+                 ):
+                     # One acknowledged or uncertain cancel is already durable.
+                     # Do not retransmit; FINAM must prove stop inactive.
++                    return "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT"
++                if journal.store.get("execution_halt"):
+                     return "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT"
+                 status = sender.cancel_stop_after_flat_once(
+                     key=key, snapshot=snapshot, now=now)
+@@ -566,6 +604,8 @@
+             price = project_stop(
+                 payload["direction"], exact - side * 2 * Fraction(payload["atr14"]),
+                 Decimal(_load_registry()[payload["symbol"]]["price_step"]))
++            if journal.store.get("execution_halt"):
++                raise V20FinamBlocked("V20_LIVE_POST_FILL_RISK_HALTED")
+             sender.submit_protection_once(
+                 key=key, snapshot=snapshot, stop_price=price, now=now)
+             return "STOP_ACK_NEEDS_BROKER_PROOF"
+--- a/V20_TradingSystem_M15/v20_runtime/finam_execution.py
++++ b/V20_TradingSystem_M15/v20_runtime/finam_execution.py
+@@ -103,6 +103,16 @@
+                 validated = order_views([shape])[0]
+                 _validate_production_sltp(validated)
+                 # Never report a synthetic identifier as broker data.
++                kept.append(replace(validated, client_order_id="", request=request))
++                continue
++            if (status == "WATCHING" and not (isinstance(regular, dict) and regular)
++                    and isinstance(request, dict) and bool(request)
++                    and request.get("client_order_id") == ""):
++                shape = dict(row)
++                check_request = dict(request)
++                check_request["client_order_id"] = compact_client_order_id(
++                    comment if isinstance(comment, str) and comment else "operator:" + oid)
++                validated = order_views([dict(shape, sltp_order=check_request)])[0]
+                 kept.append(replace(validated, client_order_id="", request=request))
+                 continue
+             if status not in TERMINAL_ORDER_STATUSES:

@@ -81,7 +81,7 @@ function verify-package{
         need ((filtered-blob $path ([string]$item.source_path)) -ceq $item.filtered_git_blob) ('PG10_2_FILTERED_GIT_BLOB_MISMATCH_'+$relative)
     }
     $orders=@($release.ordered_patches|ForEach-Object {[int]$_.order})
-    need (($orders -join ',') -ceq '1,2,3,4,5,6,7,8,9,10,11') 'PG10_2_PATCH_ORDER_INVALID'
+    need (($orders -join ',') -ceq '1,2,3,4,5,6,7,8,9,10,11,12') 'PG10_2_PATCH_ORDER_INVALID'
 }
 function switch-state([string]$name){
     $path=Join-Path $v20 ('robots\'+$name.Substring(4)+'\safety\stage8-trading-kill-switch.json')
@@ -233,7 +233,7 @@ function identity-state{
     $launcherState=installed-identity $launcherItem[0] $currentLauncher
     if($launcherState -notin @('OLD','NEW')){return 'MIXED'}
     $old=$launcherState -ceq 'OLD';$new=$launcherState -ceq 'NEW'
-    foreach($item in @($release.files|Where-Object {$_.role -ceq 'DERIVED_BASE_PLUS_11'})){
+    foreach($item in @($release.files|Where-Object {$_.role -ceq 'DERIVED_BASE_PLUS_12'})){
         $path=target 'v20_runtime' ([string]$item.source_path)
         if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
         $actual=installed-identity $item $path

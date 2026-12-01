@@ -4,7 +4,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -59,9 +61,9 @@ def old_launcher_bytes():
         (b"# PG10.2 shared isolated DPAPI launcher",
          b"# V20-08.4 shared isolated DPAPI launcher"),
         (b"# Existing owner authorization remains bound to its original approved source.\n", b""),
-        (b"7f963423aa0e957d4eb5408aa1b77143c270b688",
+        (b"c99a193e8c5ab8c846dd1c752dec5d0ebc572914",
          b"0fc4c454d55f37e4e87fd74e3370cbc1ad83b53f"),
-        (b"98037310ee5238f035ae174285a2f244cc1aeffd",
+        (b"1770e243424373e7e23be5bc2ab47b409bb11259",
          b"5d30270d3936fb52f58a61aa3abbf070d7df6b57"),
         (b"    $relative='V20_TradingSystem_M15/v20_runtime/'+$spec[0]\n"
          b"    $actual=(& git.exe -c core.autocrlf=false hash-object --path=$relative -- $item).Trim().ToLowerInvariant()\n"
@@ -89,7 +91,7 @@ def historical_installed_bytes(manifest, work):
     for row in manifest["files"]:
         if row["install"] == "none" or row["allow_absent"]:
             continue
-        if row["role"] == "DERIVED_BASE_PLUS_11":
+        if row["role"] == "DERIVED_BASE_PLUS_12":
             data = derived[row["package_path"]]
         elif row["role"] == "LAUNCHER":
             data = old_launcher_bytes()
@@ -103,7 +105,7 @@ def materialize_package(manifest, package, work):
     derived = build_derived(manifest, work)
     package = Path(package)
     for row in manifest["files"]:
-        data = (derived[row["package_path"]] if row["role"] == "DERIVED_BASE_PLUS_11"
+        data = (derived[row["package_path"]] if row["role"] == "DERIVED_BASE_PLUS_12"
                 else canonical(ROOT / row["package_path"]))
         path = package / row["package_path"]
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -132,12 +134,12 @@ def installed_target(root, row):
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_manifest_base_plus_eleven_and_deterministic_package(self):
+    def test_manifest_base_plus_twelve_and_deterministic_package(self):
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         self.assertEqual(manifest["baseline_commit"],
                          "568b339a1bb3ebc3f025d74762ae66c344278be9")
         self.assertEqual([row["order"] for row in manifest["ordered_patches"]],
-                         list(range(1, 12)))
+                         list(range(1, 13)))
         for row in manifest["ordered_patches"]:
             data = canonical(ROOT / row["source_path"])
             raw, blob = identities(data)
@@ -148,7 +150,7 @@ class ReleaseTests(unittest.TestCase):
             derived = build_derived(manifest, work)
             package = {}
             for row in manifest["files"]:
-                if row["role"] == "DERIVED_BASE_PLUS_11":
+                if row["role"] == "DERIVED_BASE_PLUS_12":
                     data = derived[row["package_path"]]
                 else:
                     data = canonical(ROOT / row["package_path"])
@@ -162,9 +164,9 @@ class ReleaseTests(unittest.TestCase):
             package[MANIFEST_PATH.name] = canonical(MANIFEST_PATH)
             self.assertIn("ControlCenter/cc/v20_contract.py", package)
             self.assertEqual(manifest["files"][0]["raw_git_blob"],
-                             "98037310ee5238f035ae174285a2f244cc1aeffd")
+                             "1770e243424373e7e23be5bc2ab47b409bb11259")
             self.assertEqual(manifest["files"][1]["raw_git_blob"],
-                             "7f963423aa0e957d4eb5408aa1b77143c270b688")
+                             "c99a193e8c5ab8c846dd1c752dec5d0ebc572914")
 
             def archive():
                 output = io.BytesIO()
@@ -196,9 +198,9 @@ class ReleaseTests(unittest.TestCase):
         admin = canonical(ROOT / "ControlCenter/v20_admin_control.py").decode()
         manual = canonical(ROOT / "ControlCenter/cc/v20_manual_export.py").decode()
         installer = canonical(RELEASE / "pg10-2-all3-cc-install.ps1").decode()
-        self.assertIn(by_role["DERIVED_BASE_PLUS_11"]["filtered_git_blob"], launcher)
-        self.assertIn("98037310ee5238f035ae174285a2f244cc1aeffd", launcher)
-        self.assertIn("7f963423aa0e957d4eb5408aa1b77143c270b688", launcher)
+        self.assertIn(by_role["DERIVED_BASE_PLUS_12"]["filtered_git_blob"], launcher)
+        self.assertIn("1770e243424373e7e23be5bc2ab47b409bb11259", launcher)
+        self.assertIn("c99a193e8c5ab8c846dd1c752dec5d0ebc572914", launcher)
         self.assertIn("dd55f201b3e9a92ce5fa3f927289f5a5ef89366d", launcher)
         self.assertIn(by_role["LAUNCHER"]["filtered_git_blob"], controller)
         self.assertIn(by_role["CC_CONTROLLER"]["filtered_git_blob"], admin)
@@ -224,6 +226,25 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotEqual(control["crlf_raw_sha256"],
                             identities(canonical(ROOT / control["path"]))[0])
 
+    def test_incident_regressions_run_against_derived_worker(self):
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="pg10-3-derived-") as temporary:
+            runtime = Path(temporary) / "V20_TradingSystem_M15/v20_runtime"
+            runtime.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(ROOT / "V20_TradingSystem_M15/v20_runtime", runtime,
+                            dirs_exist_ok=True)
+            build_derived(manifest, temporary)
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(temporary) + os.pathsep + str(ROOT)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["V20_DERIVED_INCIDENT_TEST"] = "1"
+            result = subprocess.run(
+                [sys.executable, "-B", "-m", "unittest",
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.Incident20261201DerivedWorkerTests"],
+                cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Ran 3 tests", result.stderr)
+
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":
             self.skipTest("native Windows synthetic installer functions")
@@ -234,7 +255,7 @@ class ReleaseTests(unittest.TestCase):
             package = root / "package"
             derived = build_derived(manifest, build)
             for row in manifest["files"]:
-                data = derived[row["package_path"]] if row["role"] == "DERIVED_BASE_PLUS_11" else canonical(ROOT / row["package_path"])
+                data = derived[row["package_path"]] if row["role"] == "DERIVED_BASE_PLUS_12" else canonical(ROOT / row["package_path"])
                 path = package / row["package_path"]
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
@@ -632,9 +653,9 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
                 "old-execution-crlf": (old[execution].replace(b"\n", b"\r\n"),
                                        "36fc779e3a41e3cbe992d88de9802b2b237e17e6"),
                 "new-live": (derived[live],
-                             "98037310ee5238f035ae174285a2f244cc1aeffd"),
+                             "1770e243424373e7e23be5bc2ab47b409bb11259"),
                 "new-execution": (derived[execution],
-                                  "7f963423aa0e957d4eb5408aa1b77143c270b688"),
+                                  "c99a193e8c5ab8c846dd1c752dec5d0ebc572914"),
             }
             hashes = root / "real-git-hashes"
             hashes.mkdir()

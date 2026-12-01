@@ -9,7 +9,7 @@ import time
 import pytest
 
 from deployment.v20_jsonl_history import (
-    MAX_ACTIVE, archives, read_events, rotate,
+    MAX_ACTIVE, archives, read_events, rotate, valid_cycle_code,
 )
 from deployment.v20_live_export import events_from_log
 
@@ -176,3 +176,22 @@ def test_archive_change_during_snapshot_is_not_published(tmp_path, monkeypatch):
     monkeypatch.setattr(history, "archives", changing)
     with pytest.raises(ValueError, match="ROTATION_DURING_READ"):
         read_events(active, "live-m15", ROBOT, 12, START + timedelta(seconds=11))
+
+
+def test_cycle_code_48_49_100_boundaries_and_invalid_101(tmp_path):
+    incident = "HALT_R070_PROTECT3_REPLACEMENT_UNCERTAIN_OPERATOR"
+    assert len(incident) == 49
+    for code in ("A" * 48, incident, "A" * 100):
+        assert valid_cycle_code(code)
+    for code in ("A" * 101, "bad", "BAD-DASH", "", "A B"):
+        assert not valid_cycle_code(code)
+    active = tmp_path / "logs" / "live-m15.jsonl"
+    active.parent.mkdir(parents=True)
+    active.write_text(row(0) + row(1, incident), encoding="utf-8")
+    events = read_events(active, "live-m15", ROBOT, 2,
+                         START + timedelta(seconds=1))
+    assert events[-1]["code"] == incident
+    active.write_text(row(0) + row(1, "A" * 101), encoding="utf-8")
+    with pytest.raises(ValueError, match="CYCLE_CODE_INVALID"):
+        read_events(active, "live-m15", ROBOT, 2,
+                    START + timedelta(seconds=1))

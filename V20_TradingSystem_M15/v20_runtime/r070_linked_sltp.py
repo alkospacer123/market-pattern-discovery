@@ -903,15 +903,27 @@ def prepare_r070_protect3_from_v20_readonly(
     return review, plan
 
 
+def _verify_r070_protect3_old_terminal(
+        *, plan: R070Protect3CancelFirstPlan,
+        orders: tuple[BrokerOrderView, ...], cancel_ack_proven: bool):
+    old = [o for o in orders if o.order_id == plan.old_order_id]
+    if (len(old) != 1 or old[0].symbol != plan.symbol
+            or old[0].kind != "SLTP" or old[0].active
+            or old[0].side != plan.old_wire.get("side")
+            or old[0].status not in {"CANCELLED", "CANCELED", "DISABLED"}
+            or (old[0].status == "DISABLED" and cancel_ack_proven is not True)):
+        raise TP6Protect3Unsafe("R070_PROTECT3_CANCEL_NOT_BROKER_PROVEN")
+    return old[0]
+
+
 def verify_r070_protect3_cancelled_before_post(
     *, plan: R070Protect3CancelFirstPlan, observed_position: int,
-    orders: tuple[BrokerOrderView, ...],
+    orders: tuple[BrokerOrderView, ...], cancel_ack_proven: bool = False,
 ) -> None:
-    """Broker GET must show EXACT old ID CANCELLED and no active child/order.
+    """Require the exact inactive old SLTP and no active child/order.
 
-    Cancel ACK alone or missing old order cannot prove this. No second POST
-    until the uncertain cancellation has been reconciled. If the position is
-    open without SLTP, operator escalation is required immediately.
+    DISABLED is a documented terminal FINAM status, but is accepted only after
+    this transition's cancel ACK. Missing old orders and active=true stay HALT.
     """
     if not isinstance(plan, R070Protect3CancelFirstPlan):
         raise TP6Protect3Unsafe("R070_PROTECT3_PLAN_REQUIRED")
@@ -920,11 +932,8 @@ def verify_r070_protect3_cancelled_before_post(
     if not isinstance(orders, tuple) or any(
             not isinstance(o, BrokerOrderView) for o in orders):
         raise TP6Protect3Unsafe("R070_PROTECT3_ORDERS_UNVERIFIED")
-    old = [o for o in orders if o.order_id == plan.old_order_id]
-    if (len(old) != 1 or old[0].symbol != plan.symbol
-            or old[0].kind != "SLTP" or old[0].active
-            or old[0].status not in {"CANCELLED", "CANCELED"}):
-        raise TP6Protect3Unsafe("R070_PROTECT3_CANCEL_NOT_BROKER_PROVEN")
+    _verify_r070_protect3_old_terminal(
+        plan=plan, orders=orders, cancel_ack_proven=cancel_ack_proven)
     if any(o.active and o.symbol == plan.symbol for o in orders):
         raise TP6Protect3Unsafe("R070_PROTECT3_CONFLICTING_ACTIVE_ORDER_AFTER_CANCEL")
 
@@ -968,6 +977,51 @@ def verify_r070_protect3_new_sltp(
             ProductionBrokerStateError) as exc:
         raise TP6Protect3Unsafe("R070_PROTECT3_NEW_BROKER_FIELDS_UNVERIFIED") from exc
     return order
+
+
+def verify_r070_protect3_operator_sltp(
+        *, plan: R070Protect3CancelFirstPlan,
+        orders: tuple[BrokerOrderView, ...], new_order_id: str,
+        operator_wire: dict) -> BrokerOrderView:
+    """Validate exact operator-restored Protect3 SLTP without broker writes."""
+    if (not isinstance(operator_wire, dict)
+            or not isinstance(new_order_id, str) or not new_order_id
+            or new_order_id == plan.old_order_id):
+        raise TP6Protect3Unsafe("R070_OPERATOR_SLTP_IDENTITY_INVALID")
+    active = [o for o in orders if o.active and o.symbol == plan.symbol]
+    if len(active) != 1:
+        raise TP6Protect3Unsafe("R070_OPERATOR_SLTP_CONFLICTING_ACTIVE_ORDER")
+    order = active[0]
+    expected_side = "SIDE_SELL" if plan.direction == "LONG" else "SIDE_BUY"
+    if (order.order_id != new_order_id or order.kind != "SLTP"
+            or order.status != "WATCHING" or order.side != expected_side
+            or order.side != plan.new_wire.get("side")
+            or order.request != operator_wire
+            or operator_wire.get("symbol") != plan.symbol
+            or operator_wire.get("side") != expected_side
+            or operator_wire.get("valid_before") != "VALID_BEFORE_GOOD_TILL_CANCEL"):
+        raise TP6Protect3Unsafe("R070_OPERATOR_SLTP_BROKER_IDENTITY_INVALID")
+    try:
+        if (Decimal(str(operator_wire["sl_price"]["value"])) != plan.stop_1r
+                or Decimal(str(operator_wire["tp_price"]["value"])) != plan.tp_6r):
+            raise TP6Protect3Unsafe("R070_OPERATOR_SLTP_LEVELS_INVALID")
+        quantity = abs(plan.position_quantity)
+        percent = (
+            operator_wire.get("sl_qty_measure") == "SLTP_QTY_MEASURE_PERCENT"
+            and operator_wire.get("tp_qty_measure") == "SLTP_QTY_MEASURE_PERCENT"
+            and Decimal(str(operator_wire["quantity_sl"]["value"])) == 100
+            and Decimal(str(operator_wire["quantity_tp"]["value"])) == 100)
+        exact_value = (
+            operator_wire.get("sl_qty_measure") == "SLTP_QTY_MEASURE_VALUE"
+            and operator_wire.get("tp_qty_measure") == "SLTP_QTY_MEASURE_VALUE"
+            and Decimal(str(operator_wire["quantity_sl"]["value"])) == quantity
+            and Decimal(str(operator_wire["quantity_tp"]["value"])) == quantity)
+        if not (percent or exact_value):
+            raise TP6Protect3Unsafe("R070_OPERATOR_SLTP_COVERAGE_INVALID")
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        raise TP6Protect3Unsafe("R070_OPERATOR_SLTP_FIELDS_INVALID") from exc
+    return order
+
 
 def stage_r070_protect3_cancel_first_once(
     *, journal, reader, entry_key: str, plan: R070Protect3CancelFirstPlan,
@@ -1093,7 +1147,7 @@ def stage_r070_protect3_cancel_first_once(
         after_cancel = reader.snapshot(now=observed_at)
         verify_r070_protect3_cancelled_before_post(
             plan=plan, observed_position=after_cancel.positions.get(plan.symbol, 0),
-            orders=after_cancel.orders,
+            orders=after_cancel.orders, cancel_ack_proven=True,
         )
         progress("CANCEL_PROVED_UNPROTECTED")
         # Persist the unique new POST key BEFORE dispatch. No second attempt.
@@ -1149,22 +1203,37 @@ def examine_r070_protect3_after_restart(
     if (type(rec.get("position_quantity")) is not int
             or current.positions.get(symbol) != rec["position_quantity"]):
         return "CRITICAL_UNKNOWN_OR_UNPROTECTED_OPERATOR_REQUIRED"
+    if rec["state"] == "CANCEL_ACK_UNVERIFIED":
+        try:
+            _prepare_r070_protect3_operator_adoption(
+                journal=journal, reader=reader, snapshot=current,
+                entry_key=entry_key, now=observed_at)
+            return "OPERATOR_SLTP_READY_FOR_ADOPT"
+        except TP6Protect3Unsafe:
+            return "CRITICAL_UNKNOWN_OR_UNPROTECTED_OPERATOR_REQUIRED"
     if rec["state"] != "PROTECTED":
         return "CRITICAL_UNKNOWN_OR_UNPROTECTED_OPERATOR_REQUIRED"
-    new = [o for o in current.orders
-           if o.order_id == rec.get("new_broker_id") and o.active
-           and o.kind == "SLTP" and o.status == "WATCHING"
-           and o.symbol == symbol
-           and o.request == rec["new_wire"]]
-    if (len(new) != 1
-            or len([o for o in current.orders if o.active and o.symbol == symbol]) != 1):
-        return "CRITICAL_UNKNOWN_OR_UNPROTECTED_OPERATOR_REQUIRED"
-    # This is an OFFLINE diagnostic, not authority for new entries.
+    if rec.get("operator_adopted") is True:
+        try:
+            verify_r070_protect3_effective_stop(
+                journal=journal, reader=reader, snapshot=current,
+                entry_key=entry_key, now=observed_at)
+        except TP6Protect3Unsafe:
+            return "CRITICAL_UNKNOWN_OR_UNPROTECTED_OPERATOR_REQUIRED"
+    else:
+        new = [o for o in current.orders
+               if o.order_id == rec.get("new_broker_id") and o.active
+               and o.kind == "SLTP" and o.status == "WATCHING"
+               and o.symbol == symbol and o.request == rec["new_wire"]]
+        if (len(new) != 1
+                or len([o for o in current.orders if o.active and o.symbol == symbol]) != 1):
+            return "CRITICAL_UNKNOWN_OR_UNPROTECTED_OPERATOR_REQUIRED"
+    # Read-only recognition never clears execution_halt or authorizes entries.
     return "CANDIDATE_PROTECTED_BROKER_SNAPSHOT_ONLY"
 
 
 def verify_r070_protect3_effective_stop(
-    *, journal, reader, snapshot, entry_key: str, now,
+    *, journal, reader, snapshot, entry_key: str, now, _rec_override=None,
 ) -> BrokerOrderView:
     """Read-only reconciliation of an already replaced SLTP after reboot.
 
@@ -1194,7 +1263,8 @@ def verify_r070_protect3_effective_stop(
     entry = journal.store.intent(entry_key)
     initial = journal.store.intent(entry_key + ":stop")
     proof = journal.store.get("protected_fill:" + entry_key)
-    rec = journal.store.get("r070_protect3:" + entry_key)
+    rec = (_rec_override if _rec_override is not None else
+           journal.store.get("r070_protect3:" + entry_key))
     if (not isinstance(entry, dict) or entry.get("status") != "RECONCILED"
             or not isinstance(entry.get("broker_order_id"), str)
             or not isinstance(initial, dict)
@@ -1299,10 +1369,68 @@ def verify_r070_protect3_effective_stop(
         new_wire=expected_wire, stop_1r=levels.locked_stop_1r,
         tp_6r=levels.take_profit,
     )
+    if rec.get("operator_adopted") is True:
+        return verify_r070_protect3_operator_sltp(
+            plan=plan, orders=snapshot.orders,
+            new_order_id=rec["new_broker_id"],
+            operator_wire=rec.get("operator_wire"))
     return verify_r070_protect3_new_sltp(
         plan=plan, observed_position=qty,
         orders=snapshot.orders, new_order_id=rec["new_broker_id"],
     )
+
+
+def _prepare_r070_protect3_operator_adoption(
+        *, journal, reader, snapshot, entry_key: str, now):
+    rec = journal.store.get("r070_protect3:" + entry_key)
+    initial = journal.store.intent(entry_key + ":stop")
+    if (not isinstance(rec, dict)
+            or rec.get("state") != "CANCEL_ACK_UNVERIFIED"
+            or journal.store.get("execution_halt") is None
+            or not isinstance(initial, dict)
+            or not isinstance(initial.get("payload"), dict)
+            or not isinstance(initial["payload"].get("wire"), dict)):
+        raise TP6Protect3Unsafe("R070_OPERATOR_ADOPT_DURABLE_STATE_INVALID")
+    old_wire = initial["payload"]["wire"]
+    try:
+        plan = R070Protect3CancelFirstPlan(
+            old_order_id=rec["old_broker_id"], symbol=rec["symbol"],
+            direction=("LONG" if rec["new_wire"]["side"] == "SIDE_SELL" else "SHORT"),
+            position_quantity=rec["position_quantity"], old_wire=old_wire,
+            new_wire=rec["new_wire"],
+            stop_1r=Decimal(str(rec["new_wire"]["sl_price"]["value"])),
+            tp_6r=Decimal(str(rec["new_wire"]["tp_price"]["value"])))
+    except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+        raise TP6Protect3Unsafe("R070_OPERATOR_ADOPT_PLAN_INVALID") from exc
+    _verify_r070_protect3_old_terminal(
+        plan=plan, orders=snapshot.orders, cancel_ack_proven=True)
+    active = [o for o in snapshot.orders if o.active and o.symbol == plan.symbol]
+    if len(active) != 1:
+        raise TP6Protect3Unsafe("R070_OPERATOR_ADOPT_ACTIVE_SLTP_INVALID")
+    from copy import deepcopy
+    candidate = {
+        **rec, "state": "PROTECTED", "new_broker_id": active[0].order_id,
+        "operator_adopted": True, "operator_wire": deepcopy(active[0].request),
+    }
+    order = verify_r070_protect3_effective_stop(
+        journal=journal, reader=reader, snapshot=snapshot,
+        entry_key=entry_key, now=now, _rec_override=candidate)
+    return rec, candidate, order
+
+
+def adopt_r070_protect3_operator_sltp(
+        *, journal, reader, snapshot, entry_key: str, now) -> str:
+    """Adopt exact operator-restored SLTP in durable state; never clear HALT."""
+    original, candidate, order = _prepare_r070_protect3_operator_adoption(
+        journal=journal, reader=reader, snapshot=snapshot,
+        entry_key=entry_key, now=now)
+    key = "r070_protect3:" + entry_key
+    with journal.store.transaction():
+        if (journal.store.get(key) != original
+                or journal.store.get("execution_halt") is None):
+            raise TP6Protect3Unsafe("R070_OPERATOR_ADOPT_STATE_CHANGED")
+        journal.store.put(key, candidate)
+    return order.order_id
 
 
 def verify_r070_protect3_flat_successor(
@@ -1356,9 +1484,6 @@ def verify_r070_protect3_flat_successor(
     if (new.get("comment") != entry_key + ":protect3:1r"
             or new.get("client_order_id") != expected_client
             or replacement.get("new_client_order_id") != expected_client
-            or broker_order.comment != new["comment"]
-            or not (broker_order.client_order_id == expected_client
-                    or broker_order.client_order_id == "")
             or broker_order.side != new.get("side")
             or broker_order.symbol != new.get("symbol")
             or new.get("symbol") != old.get("symbol")
@@ -1371,6 +1496,25 @@ def verify_r070_protect3_flat_successor(
             or new.get("sl_qty_measure") != "SLTP_QTY_MEASURE_PERCENT"
             or new.get("tp_qty_measure") != "SLTP_QTY_MEASURE_PERCENT"):
         raise TP6Protect3Unsafe("R070_FLAT_CLEANUP_SUCCESSOR_CONTRACT_INVALID")
+    operator_adopted = replacement.get("operator_adopted") is True
+    if (operator_adopted and replacement.get("operator_wire") != broker_order.request
+            or not operator_adopted and (
+                broker_order.comment != new["comment"]
+                or not (broker_order.client_order_id == expected_client
+                        or broker_order.client_order_id == ""))):
+        raise TP6Protect3Unsafe("R070_FLAT_CLEANUP_SUCCESSOR_IDENTITY_INVALID")
+    if operator_adopted:
+        plan = R070Protect3CancelFirstPlan(
+            old_order_id=initial["broker_order_id"], symbol=new["symbol"],
+            direction=("LONG" if new["side"] == "SIDE_SELL" else "SHORT"),
+            position_quantity=replacement["position_quantity"],
+            old_wire=old, new_wire=new,
+            stop_1r=Decimal(str(new["sl_price"]["value"])),
+            tp_6r=Decimal(str(new["tp_price"]["value"])))
+        return verify_r070_protect3_operator_sltp(
+            plan=plan, orders=(broker_order,),
+            new_order_id=broker_order.order_id,
+            operator_wire=replacement["operator_wire"])
     try:
         _validate_production_sltp(broker_order)
         for name in ("sl_price", "tp_price", "quantity_sl", "quantity_tp"):

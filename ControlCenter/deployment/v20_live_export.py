@@ -17,12 +17,14 @@ import subprocess
 import tempfile
 
 try:
-    from deployment.v20_jsonl_history import read_events
+    from deployment.v20_jsonl_history import read_events, valid_cycle_code
 except ModuleNotFoundError as error:
     if error.name != "deployment":
         raise
     import runpy
-    read_events = runpy.run_path(str(Path(__file__).with_name("v20_jsonl_history.py")))["read_events"]
+    history = runpy.run_path(str(Path(__file__).with_name("v20_jsonl_history.py")))
+    read_events = history["read_events"]
+    valid_cycle_code = history["valid_cycle_code"]
 
 ROBOTS = ("v20-shallow", "v20-obv", "v20-inside")
 IDS = {name: name.replace("v20-", "V20_").upper() for name in ROBOTS}
@@ -32,7 +34,6 @@ DEST = Path("C:/Control Center/data/v20-readonly")
 OPERATOR = ROOT / "pretrade-08/live-08/v20-08-live-operator.ps1"
 PIN = "83cc20df33abadf0895bb42bf9508de8ab45c08e"
 BANNER = "NO_ORDER_NO_CANCEL_NO_FINAM_API_NO_SQLITE_OPEN_NO_TASK_MUTATION_NO_REARM=YES"
-CODE = re.compile(r"[A-Z][A-Z0-9_]{0,47}\Z")
 PASS = {"WAIT_NEXT_M15_OPEN", "NO_FROZEN_SIGNAL", "SESSION_ENTRY_LIMIT_REACHED",
         "BROKER_RECONCILED_PROTECTION_PASS", "BROKER_FLAT_NO_ACTIVE_STOP",
         "STOP_EXECUTED_FLAT", "WEEKEND_NO_NEW_ENTRIES",
@@ -243,4 +244,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except ValueError as error:
+        reason = str(error)
+        if re.fullmatch(r"CC02_[A-Z0-9_]{2,80}", reason):
+            print("cc02_error=" + reason, flush=True)
+            raise SystemExit(1) from None
+        raise
