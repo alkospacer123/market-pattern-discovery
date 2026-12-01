@@ -61,9 +61,9 @@ def old_launcher_bytes():
         (b"# PG10.2 shared isolated DPAPI launcher",
          b"# V20-08.4 shared isolated DPAPI launcher"),
         (b"# Existing owner authorization remains bound to its original approved source.\n", b""),
-        (b"c99a193e8c5ab8c846dd1c752dec5d0ebc572914",
+        (b"6d81c17eb0f802e239e46388feda4c3f43fd1d57",
          b"0fc4c454d55f37e4e87fd74e3370cbc1ad83b53f"),
-        (b"1770e243424373e7e23be5bc2ab47b409bb11259",
+        (b"28571cda0bbb2d272339393abe5af68769d0c506",
          b"5d30270d3936fb52f58a61aa3abbf070d7df6b57"),
         (b"    $relative='V20_TradingSystem_M15/v20_runtime/'+$spec[0]\n"
          b"    $actual=(& git.exe -c core.autocrlf=false hash-object --path=$relative -- $item).Trim().ToLowerInvariant()\n"
@@ -164,9 +164,9 @@ class ReleaseTests(unittest.TestCase):
             package[MANIFEST_PATH.name] = canonical(MANIFEST_PATH)
             self.assertIn("ControlCenter/cc/v20_contract.py", package)
             self.assertEqual(manifest["files"][0]["raw_git_blob"],
-                             "1770e243424373e7e23be5bc2ab47b409bb11259")
+                             "28571cda0bbb2d272339393abe5af68769d0c506")
             self.assertEqual(manifest["files"][1]["raw_git_blob"],
-                             "c99a193e8c5ab8c846dd1c752dec5d0ebc572914")
+                             "6d81c17eb0f802e239e46388feda4c3f43fd1d57")
 
             def archive():
                 output = io.BytesIO()
@@ -199,8 +199,8 @@ class ReleaseTests(unittest.TestCase):
         manual = canonical(ROOT / "ControlCenter/cc/v20_manual_export.py").decode()
         installer = canonical(RELEASE / "pg10-2-all3-cc-install.ps1").decode()
         self.assertIn(by_role["DERIVED_BASE_PLUS_12"]["filtered_git_blob"], launcher)
-        self.assertIn("1770e243424373e7e23be5bc2ab47b409bb11259", launcher)
-        self.assertIn("c99a193e8c5ab8c846dd1c752dec5d0ebc572914", launcher)
+        self.assertIn("28571cda0bbb2d272339393abe5af68769d0c506", launcher)
+        self.assertIn("6d81c17eb0f802e239e46388feda4c3f43fd1d57", launcher)
         self.assertIn("dd55f201b3e9a92ce5fa3f927289f5a5ef89366d", launcher)
         self.assertIn(by_role["LAUNCHER"]["filtered_git_blob"], controller)
         self.assertIn(by_role["CC_CONTROLLER"]["filtered_git_blob"], admin)
@@ -243,7 +243,7 @@ class ReleaseTests(unittest.TestCase):
                  "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.Incident20261201DerivedWorkerTests"],
                 cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 3 tests", result.stderr)
+            self.assertIn("Ran 7 tests", result.stderr)
 
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":
@@ -653,9 +653,9 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
                 "old-execution-crlf": (old[execution].replace(b"\n", b"\r\n"),
                                        "36fc779e3a41e3cbe992d88de9802b2b237e17e6"),
                 "new-live": (derived[live],
-                             "1770e243424373e7e23be5bc2ab47b409bb11259"),
+                             "28571cda0bbb2d272339393abe5af68769d0c506"),
                 "new-execution": (derived[execution],
-                                  "c99a193e8c5ab8c846dd1c752dec5d0ebc572914"),
+                                  "6d81c17eb0f802e239e46388feda4c3f43fd1d57"),
             }
             hashes = root / "real-git-hashes"
             hashes.mkdir()

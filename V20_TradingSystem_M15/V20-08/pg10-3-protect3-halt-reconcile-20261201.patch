@@ -1,6 +1,27 @@
 --- a/V20_TradingSystem_M15/v20_runtime/finam_live.py
 +++ b/V20_TradingSystem_M15/v20_runtime/finam_live.py
-@@ -456,8 +456,44 @@
+@@ -256,7 +256,7 @@
+         if not order.active:
+             continue
+         client = order.client_order_id
+-        if client == "" and order.order_id in successor_by_broker_id:
++        if order.order_id in successor_by_broker_id:
+             client = successor_by_broker_id[order.order_id]
+         if client == "":
+             # FINAM 2026-11-03: live WATCHING stop may omit client_order_id.
+@@ -358,8 +358,9 @@
+         if journal.store.get("flat_cleanup:" + key) is None:
+             raise V20FinamBlocked("V20_LIVE_CLOSURE_NOT_BROKER_PROVEN")
+         reserved = journal.store.get("risk_reservations", {})
+-        reserved.pop(key, None)
+-        journal.store.put("risk_reservations", reserved)
++        if key in reserved:
++            del reserved[key]
++            journal.store.put("risk_reservations", reserved)
+ 
+ 
+ def _verify_sealed_protection(journal, reader, snapshot, now, row):
+@@ -456,8 +457,54 @@
      return True
  
  
@@ -8,6 +29,8 @@
 +    for row in _entries(journal):
 +        key, payload = row["idempotency_key"], row["payload"]
 +        if journal.store.get("flat_cleanup:" + key):
++            if not snapshot.positions.get(payload["finam_symbol"], 0):
++                _close_flat(journal, key)
 +            continue
 +        symbol = payload["finam_symbol"]
 +        if snapshot.positions.get(symbol, 0):
@@ -33,28 +56,38 @@
 +    for row in _entries(journal):
 +        key = row["idempotency_key"]
 +        replacement = journal.store.get("r070_protect3:" + key)
-+        if (isinstance(replacement, dict)
-+                and replacement.get("state") == "CANCEL_ACK_UNVERIFIED"
-+                and snapshot.positions.get(row["payload"]["finam_symbol"], 0)):
++        if (not isinstance(replacement, dict)
++                or replacement.get("state") != "CANCEL_ACK_UNVERIFIED"
++                or journal.store.get("flat_cleanup:" + key)):
++            continue
++        symbol = row["payload"]["finam_symbol"]
++        if snapshot.positions.get(symbol, 0):
 +            try:
 +                adopt_r070_protect3_operator_sltp(
 +                    journal=journal, reader=reader, snapshot=snapshot,
 +                    entry_key=key, now=now)
 +            except TP6Protect3Unsafe:
 +                pass
++        elif not any(o.active and o.symbol == symbol for o in snapshot.orders):
++            status = sender.cancel_stop_after_flat_once(
++                key=key, snapshot=snapshot, now=now)
++            if status == "BROKER_FLAT_NO_ACTIVE_STOP":
++                _close_flat(journal, key)
      entries = _ownership(journal, snapshot, reader=reader, now=now)
      # Unsettled entries need protection before already RECONCILED positions.
      # 2026-11-06: this prevents the earlier protected CNY entry from blocking
-@@ -501,6 +537,8 @@
+@@ -501,6 +548,10 @@
                  ):
                      # One acknowledged or uncertain cancel is already durable.
                      # Do not retransmit; FINAM must prove stop inactive.
 +                    return "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT"
-+                if journal.store.get("execution_halt"):
++                if (journal.store.get("execution_halt")
++                        and any(o.active and o.symbol == finam_symbol
++                                for o in snapshot.orders)):
                      return "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT"
                  status = sender.cancel_stop_after_flat_once(
                      key=key, snapshot=snapshot, now=now)
-@@ -566,6 +604,8 @@
+@@ -566,6 +617,8 @@
              price = project_stop(
                  payload["direction"], exact - side * 2 * Fraction(payload["atr14"]),
                  Decimal(_load_registry()[payload["symbol"]]["price_step"]))
@@ -82,3 +115,12 @@
                  kept.append(replace(validated, client_order_id="", request=request))
                  continue
              if status not in TERMINAL_ORDER_STATUSES:
+@@ -1292,6 +1302,8 @@
+             raise V20FinamBlocked("FLAT_CLEANUP_ACTIVE_ENTRY_REQUIRES_RECONCILIATION")
+         active = [o for o in current.orders if o.active and o.kind == "SLTP"
+                   and o.symbol == symbol]
++        if active and self.journal.store.get("execution_halt"):
++            return "STOP_CANCEL_WAIT_BROKER_NO_RETRANSMIT"
+         if not active:
+             self.journal.store.put("flat_cleanup:" + key, {
+                 "status": "BROKER_FLAT_NO_ACTIVE_STOP",
