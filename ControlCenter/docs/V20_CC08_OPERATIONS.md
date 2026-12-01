@@ -59,6 +59,28 @@ PR #618 содержит единый offline package для трёх V20 и CC;
 4. Сверить active+archive JSONL, request IDs, release/audit evidence и монотонные счётчики; не удалять, не объединять и не ротировать журналы ради проверки.
 5. Убедиться, что ни один робот не был самовольно ARM. Только затем отдельно разрешённая FINAM READONLY-сверка positions/orders/fills/SLTP; несогласованные/unknown данные остаются UNKNOWN и эскалируются без повторных writes.
 
+## PG10.3.1 — CC-only snapshot ownership: подготовленный install/rollback (не выполняется)
+
+Этот маршрут относится только к [PR #629](https://github.com/alkospacer123/market-pattern-discovery/pull/629). До отдельных разрешений владельца на merge/install/restart он **NOT_RUN**. CC acceptance остаётся PARTIAL; фактический V20 install PASS не меняется. All-three installer не использовать: для CC-only обновления не требуются и не разрешаются V20/FINAM/SQLite/Task operations.
+
+Изменяемая пара под `C:\Control Center\v20-preview-d80f2446`:
+
+| Target | OLD installed Git blob / raw SHA256 | NEW candidate Git blob / raw SHA256 |
+|---|---|---|
+| `deployment/v20_live_export.py` | `cb2fabea9f2e90d3198e9c306268db0df7d8251e` / `84f4b037a2eac79be85e40d5cf12af39a735d455c6e51833f534151fa3d0ad97` | `acdd3749848decf1abc9f1dd6690f05b8d69cfa8` / `def541fbee6387c20b210f555b29d3ed1131371483e6edc04e6fce2e935cdd08` |
+| `cc/v20_manual_export.py` | `9aeb2238191c07ede2790cf43d5dc4bc6ec38c1b` / `695f356c21a8ceda5a0881bd473cc05071184be6eb650ebd7ff4cbc170033a54` | `0a19b6ea840edeb2664ff3e67011d0ea3e1a3f07` / `1d71c3899f64b27adcd5646e89f6571d7b3b5367d03f163e00da6383daa15073` |
+
+Release manifest candidate SHA256: `2f6ee5009b41348bf73fc551ae1e3a2fae43fc41b89694a02eb2615f12dc5bb0`. Baseline, ordered patches и installer identity не изменены.
+
+1. До любых записей получить отдельные merge/install/restart разрешения. Использовать только exact-head CI artifact, чьи run ID и SHA256 фактически записаны в описании #629; при их отсутствии/несовпадении — STOP. Проверить обе NEW source identities и обе фактические OLD installed identities по raw bytes, admin, отсутствие reparse и сохранность ACL. UNKNOWN/mismatch не исправлять догадкой.
+2. Создать новый admin-owned, ранее не существовавший `C:\Control Center\cc-snapshot-owner-backup-<UTC>`; не перезаписывать прежние backups. Сохранить точную OLD-пару, OLD/NEW identities, manifest/package SHA256, точный PR HEAD и исходное CC process state. Проверить backup побайтово до target writes. Snapshots, `data/`, CC-07 requests/releases/audits и V20 журналы в backup/restore не включать.
+3. Остановить только identity-verified CC parent/child по существующему process contract; не останавливать и не запускать robot Tasks. Установить ровно две NEW files через temp+fsync+atomic replace с сохранением trusted target DACL/owner. После записи проверить обе NEW raw identities до запуска. Не менять launcher, venv/dependencies, policy/receiver/ACL и другие CC files.
+4. При ошибке, неизвестном результате или mixed OLD/NEW паре панель не запускать и запись не повторять вслепую. Проверить backup, атомарно восстановить обе OLD files, повторно проверить OLD raw identities и только затем использовать разрешённый CC start. Любая неизвестная целевая версия — STOP для независимого сравнения, а не повторная установка.
+5. Если панель исходно работала, запустить только её существующим `C:\Control Center\cc-panel-launch.ps1`. Проверить venv parent→runtime child, новый PID loopback listener 8502, HTTP health и NEW source pins. HTTP 200 сам по себе не является acceptance.
+6. Нажать «Обновить данные» один раз: Shallow/OBV/Inside должны быть приняты существующим receiver и корректно отображены со свежими heartbeat; snapshots должны иметь owner `BUILTIN\Administrators` при неизменном DACL. Выполнить второй Refresh для repeat-publication и повторного receiver acceptance 3/3. Только после этого CC PARTIAL можно закрыть фактическим PASS. Не выполнять START/STOP/RESTART/RECOVER, ARM или durable-HALT-clear для приёмки.
+7. Откат разрешён только отдельно: остановить только CC, проверить точный backup и текущие NEW bytes, атомарно восстановить обе OLD files, проверить OLD identities и запустить CC только если она исходно работала. Проверить process/health/OLD pins; snapshots и журналы не откатывать. Rollback восстанавливает прежний код **вместе с известным ownership defect** и не является CC acceptance PASS; устранение требует forward install исправленной пары.
+8. Если после установки возникли новые неизвестные CC recovery journals/release history или смешанное состояние, не удалять их и не откатывать автоматически. Сначала независимая READONLY-сверка; V20 durable state/SQLite/intents не входят в CC-only rollback никогда.
+
 ## PG10.3 — будущий LIVE reconcile Inside после инцидента 01.12.2026 (не выполнять без отдельного разрешения)
 
 Этот раздел — процедура для отдельно разрешённого будущего запуска обновлённого worker. Подготовка PR, merge, установка и наличие ручной защиты не разрешают боевой reconcile. Нельзя редактировать SQLite или удалять durable keys вручную.

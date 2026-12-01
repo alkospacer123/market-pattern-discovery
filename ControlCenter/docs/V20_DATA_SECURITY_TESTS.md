@@ -23,6 +23,14 @@
 
 Candidate согласует history и receiver до 100 символов, сохраняя отказ 101+ и malformed codes. Точный HALT публикуется как `FAULT` с полным `last_error_code`; Shallow/OBV/Inside остаются в одном свежем snapshot. Известный `CC02_*` передаётся как `cc02_error=...` и возвращается wrapper только по полному безопасному regex; произвольный stderr/secrets не выводятся. TTL/heartbeat тестируются отдельно от engine FAULT. Новый scheduler не добавляется, принцип fail-closed сохраняется. Это offline/mock evidence, не установка CC и не текущий LIVE Refresh PASS.
 
+## 02.12.2026 — PG10.3.1 NTFS snapshot ownership regression
+
+Фактический UI Refresh 01.12 выявил разрыв publication→receipt: корректный JSON создавался через `NamedTemporaryFile` с owner `alkos`, а существующий `read_windows(..., admin_policy=True)` отклонял его как `POLICY_OWNER_OR_DACL_INVALID`. `READONLY_EXPORT_PASS` проверяет markers/publish, но не secure receiver или render. Прежняя CC acceptance скорректирована как PARTIAL; V20 installation PASS не затронут.
+
+[PR #629](https://github.com/alkospacer123/market-pattern-discovery/pull/629) назначает временному файлу owner `BUILTIN\Administrators` до `os.replace` тем же owner-only механизмом, что CC-07 release: DACL не передаётся на изменение, прежние token privileges восстанавливаются в `finally`. Ошибка преобразуется в `CC02_SNAPSHOT_OWNER_NOT_ASSIGNED`; temp удаляется, прежний destination и его file identity сохраняются. Receiver, ACL и policy не ослаблены.
+
+Один native elevated Windows regression исполняет реальные `publish()` и `receiver.acquire()` на disposable admin-only NTFS root: первая и повторная публикации 3/3, owner `O:BA`, побайтовое совпадение DACL SDDL и token privileges до/после, `LOCAL_REPORT`/`HALTED`/heartbeat `HEALTHY` 3/3. Fault injection owner assignment подтверждает sanitized ValueError, отсутствие `.cc02-*.tmp` и неизменность bytes/file identity всех destinations. Локально regression и связанные tests **19 PASS**; полный exact-head hosted Windows CI — в описании #629. Это disposable SOURCE evidence, не install или фактический UI PASS.
+
 **CURRENT CODE SOURCE, 22.11.2026:** `main=0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`. Это не доказательство физического Intel/LIVE. [START HERE](V20_START_HERE_SOURCE_MAP.md), [CC-07](V20_CC07_COMMAND_CONTRACT.md).
 
 ## Источник каждого наблюдения
