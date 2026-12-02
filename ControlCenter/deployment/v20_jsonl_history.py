@@ -19,6 +19,7 @@ import stat
 MAX_ACTIVE = 64 * 1024 * 1024
 MAX_CYCLE_CODE_LENGTH = 100
 CYCLE_CODE = re.compile(r"[A-Z][A-Z0-9_]{0,99}\Z")
+MIXED_CASE_CYCLE_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}\Z")
 STEMS = {"live-m15", "v20-control"}
 STAMP = "%Y%m%dT%H%M%S.%fZ"
 
@@ -125,6 +126,17 @@ def valid_cycle_code(value):
     return type(value) is str and CYCLE_CODE.fullmatch(value) is not None
 
 
+def normalize_cycle_code(value):
+    if valid_cycle_code(value):
+        return value
+    if (type(value) is str and value.startswith(("FAULT_", "HALT_"))
+            and MIXED_CASE_CYCLE_CODE.fullmatch(value) is not None):
+        normalized = value.upper()
+        if valid_cycle_code(normalized):
+            return normalized
+    return None
+
+
 def read_events(active, stem, robot, count_at_check, last_at_check):
     if stem not in STEMS or not _safe_file(active):
         raise ValueError("JSONL_SOURCE_INVALID")
@@ -148,8 +160,8 @@ def read_events(active, stem, robot, count_at_check, last_at_check):
     for raw in recent:
         row = json.loads(raw)
         stamp = _utc(row["utc"])
-        state = row.get("state")
-        if not valid_cycle_code(state):
+        state = normalize_cycle_code(row.get("state"))
+        if state is None:
             raise ValueError("JSONL_CYCLE_CODE_INVALID")
         events.append(dict(at=stamp.isoformat(), cycle=0, result=state, code=state))
     first_cycle = total - len(events) + 1

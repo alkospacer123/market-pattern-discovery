@@ -9,7 +9,7 @@ import time
 import pytest
 
 from deployment.v20_jsonl_history import (
-    MAX_ACTIVE, archives, read_events, rotate, valid_cycle_code,
+    MAX_ACTIVE, archives, normalize_cycle_code, read_events, rotate, valid_cycle_code,
 )
 from deployment.v20_live_export import events_from_log
 
@@ -195,3 +195,48 @@ def test_cycle_code_48_49_100_boundaries_and_invalid_101(tmp_path):
     with pytest.raises(ValueError, match="CYCLE_CODE_INVALID"):
         read_events(active, "live-m15", ROBOT, 2,
                     START + timedelta(seconds=1))
+
+
+def test_mixed_case_fault_and_halt_codes_normalize_before_strict_validation(tmp_path):
+    active = tmp_path / "logs" / "live-m15.jsonl"
+    active.parent.mkdir(parents=True)
+    cases = {
+        "FAULT_FinamServerError": "FAULT_FINAMSERVERERROR",
+        "FAULT_FinamTimeout": "FAULT_FINAMTIMEOUT",
+        "FAULT_FinamRateLimit": "FAULT_FINAMRATELIMIT",
+        "FAULT_V20FinamSnapshotReadRetry": "FAULT_V20FINAMSNAPSHOTREADRETRY",
+        "FAULT_V20M15SignalReadRetry": "FAULT_V20M15SIGNALREADRETRY",
+        "HALT_FinamAuthenticationError": "HALT_FINAMAUTHENTICATIONERROR",
+        "HALT_FinamNotFound": "HALT_FINAMNOTFOUND",
+        "HALT_FinamUncertainSubmission": "HALT_FINAMUNCERTAINSUBMISSION",
+        "HALT_FinamOrderRejected": "HALT_FINAMORDERREJECTED",
+        "HALT_V20FinamBlocked": "HALT_V20FINAMBLOCKED",
+        "HALT_V20StateBoundaryError": "HALT_V20STATEBOUNDARYERROR",
+        "HALT_ProductionRuntimeError": "HALT_PRODUCTIONRUNTIMEERROR",
+        "HALT_RiskBlocked": "HALT_RISKBLOCKED",
+        "HALT_ExecutionBlocked": "HALT_EXECUTIONBLOCKED",
+        "HALT_TP6Protect3Unsafe": "HALT_TP6PROTECT3UNSAFE",
+        "HALT_HOLD5Unverified": "HALT_HOLD5UNVERIFIED",
+        "HALT_ValueError": "HALT_VALUEERROR",
+        "HALT_OSError": "HALT_OSERROR",
+        "HALT_ParserError": "HALT_PARSERERROR",
+        "HALT_RemoteDisconnected": "HALT_REMOTEDISCONNECTED",
+    }
+    for raw, expected in cases.items():
+        assert not valid_cycle_code(raw)
+        assert normalize_cycle_code(raw) == expected
+        active.write_text(row(0) + row(1, raw), encoding="utf-8")
+        events = read_events(active, "live-m15", ROBOT, 2,
+                             START + timedelta(seconds=1))
+        assert events[-1]["code"] == expected
+    for valid in ("NO_FROZEN_SIGNAL", "WAIT_NEXT_M15_OPEN",
+                  "FAULT_FINAMTIMEOUT", "HALT_V20_LIVE_POST_FILL_RISK_HALTED"):
+        assert normalize_cycle_code(valid) == valid
+    for invalid in (None, "fault_FinamTimeout", "NO_FROZEN_signal",
+                    "FAULT_FinamTimeout-ERROR", "FAULT_FinamTimeouté",
+                    "A" * 101, ""):
+        assert normalize_cycle_code(invalid) is None
+        active.write_text(row(0) + row(1, invalid), encoding="utf-8")
+        with pytest.raises(ValueError, match="CYCLE_CODE_INVALID"):
+            read_events(active, "live-m15", ROBOT, 2,
+                        START + timedelta(seconds=1))

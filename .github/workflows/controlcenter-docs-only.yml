@@ -124,10 +124,13 @@ jobs:
               'recovery/JOURNAL.md',
               'recovery/STATUS.md',
           }|active_source
-          pg10_3_snapshot_owner_paths={
+          pg10_3_5_cycle_code_paths={
               '.github/workflows/controlcenter-docs-only.yml',
+              'ControlCenter/JOURNAL.md',
+              'ControlCenter/STATUS.md',
               'ControlCenter/cc/v20_manual_export.py',
-              'ControlCenter/deployment/v20_live_export.py',
+              'ControlCenter/deployment/v20_jsonl_history.py',
+              'ControlCenter/tests/test_pg10_2_jsonl_history.py',
               'ControlCenter/tests/test_v20_live_export.py',
               'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
           }
@@ -323,10 +326,10 @@ jobs:
                   assert cc_changed==cc_pr_delta and cc_changed, 'PG10_6_1_CC_DIFF_NOT_EXACT'
                   assert all(p in active_source or doc_allowed(p) for p in cc_changed), 'PG10_6_1_CC_SOURCE_OUTSIDE_ACTIVE_SET'
                   return 'PG10_6_1_RELEASE_OWNER'
-              if paths==pg10_3_snapshot_owner_paths:
-                  assert cc_changed==cc_pr_delta and cc_changed, 'PG10_3_SNAPSHOT_OWNER_CC_DIFF_NOT_EXACT'
-                  assert all(p in active_source or doc_allowed(p) for p in cc_changed), 'PG10_3_SNAPSHOT_OWNER_CC_SOURCE_OUTSIDE_ACTIVE_SET'
-                  return 'PG10_3_SNAPSHOT_OWNER'
+              if paths==pg10_3_5_cycle_code_paths:
+                  assert cc_changed==cc_pr_delta and cc_changed, 'PG10_3_5_CYCLE_CODE_NORMALIZATION_CC_DIFF_NOT_EXACT'
+                  assert all(p in active_source or doc_allowed(p) for p in cc_changed), 'PG10_3_5_CYCLE_CODE_NORMALIZATION_CC_SOURCE_OUTSIDE_ACTIVE_SET'
+                  return 'PG10_3_5_CYCLE_CODE_NORMALIZATION'
               if pg10_2_trigger in paths:
                   assert paths<=pg10_2_paths, ('PG10_2_UNREVIEWED_PATH',sorted(paths-pg10_2_paths))
                   assert {pg10_2_trigger,'.github/workflows/controlcenter-docs-only.yml'}<=paths, 'PG10_2_NATIVE_CI_PAIR_REQUIRED'
@@ -384,7 +387,7 @@ jobs:
           scope_fixture(ci_pair,set(),'CI_ONLY')
           scope_fixture(workflows,set(),'CI_ONLY')
           scope_fixture(pg10_2_paths,{p for p in pg10_2_paths if p.startswith('ControlCenter/')},'PG10_2_COORDINATED')
-          scope_fixture(pg10_3_snapshot_owner_paths,{p for p in pg10_3_snapshot_owner_paths if p.startswith('ControlCenter/')},'PG10_3_SNAPSHOT_OWNER')
+          scope_fixture(pg10_3_5_cycle_code_paths,{p for p in pg10_3_5_cycle_code_paths if p.startswith('ControlCenter/')},'PG10_3_5_CYCLE_CODE_NORMALIZATION')
           scope_fixture(pg10_6_1_paths,{p for p in pg10_6_1_paths if p.startswith('ControlCenter/')},'PG10_6_1_RELEASE_OWNER')
           must_reject(lambda: validate_scope({p:'M' for p in pg10_2_paths|{'recovery/unreviewed.md'}},{p for p in pg10_2_paths if p.startswith('ControlCenter/')},{p:normal for p in pg10_2_paths|{'recovery/unreviewed.md'}}),'PG10_2_UNREVIEWED_PATH')
           scope_fixture(active_source|{cc_doc},active_source|{cc_doc},'CC_ACTIVE_SOURCE')
@@ -490,7 +493,7 @@ jobs:
   cc-active-source-native:
     name: CC current SOURCE Windows native tests (no release or LIVE)
     needs: cc-documents-no-live
-    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED' || needs.cc-documents-no-live.outputs.scope == 'PG10_3_SNAPSHOT_OWNER' || needs.cc-documents-no-live.outputs.scope == 'PG10_6_1_RELEASE_OWNER'
+    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED' || needs.cc-documents-no-live.outputs.scope == 'PG10_3_5_CYCLE_CODE_NORMALIZATION' || needs.cc-documents-no-live.outputs.scope == 'PG10_6_1_RELEASE_OWNER'
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
