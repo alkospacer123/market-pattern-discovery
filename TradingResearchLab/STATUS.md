@@ -1,5 +1,14 @@
 # TRL — фактический статус roadmap
 
+## 02.12.2026 — постоянная исследовательская среда на Intel
+
+**WORKSPACE_READY / PARTIAL_RECOVERY / P0_ORIGINALS_AVAILABLE / NO_NEW_REPLAY / LIVE_UNCHANGED.** Владелец принял организацию среды, независимое ревью GPT поддержало результат. Постоянный рабочий корень — `C:\TradingResearchLab`; первоисточники фактического состояния — локальные `README.md` и `HANDOFF.md` в этом каталоге. Структура, роли GitHub/локальной среды/внешнего SSD и порядок работы Kimi Code закреплены в [Start Here](reports/TRL-NOV-2026-KIMI-START-HERE.md); результат зафиксирован в [журнале](journal/2026-12-02-permanent-workspace.md).
+
+- Созданы `Data`, `Research`, `Evolution`, `Archive`, `Tools`, `Temp`; завершённые исследования сохраняются в `Archive/Completed`. Канонический неизменный Bundle — `C:\TradingResearchLab\Archive\Recovery_20261202\Bundle`.
+- Восстановлены **32 отдельных ZIP, 7 других оригинальных файлов и 69 текстовых отчётов**; штатная проверка дала **123/123, `BUNDLE_PASS`**. Внешний ZIP: `C:\TradingResearchLab\Archive\Recovery_20261202\TRL_Artifact_Recovery_20261202.zip`, SHA256 `01f9a8fceb4d4a0cf49a81060eb3c58e6a136711b6f86d3e3aa69a9751be4ea3`.
+- R060, R086, R087 и R097 физически доступны на Intel и совпали с историческими SHA256. R060 хранится внутри R097 как `source_R060.zip`, без отдельной копии.
+- Сохраняются `PARTIAL_RECOVERY`, пустой `Data`, невыполненные SSD backup и GitHub snapshot. Новый replay не проводился; V20, Control Center, LIVE, FINAM, Windows и исторические каталоги не изменялись. Готовность среды не отменяет `PENDING_GATE` и условия запуска новых исследований из раздела 30.11 ниже.
+
 ## 30.11.2026 — решение владельца TRL Program 2.0
 
 **PROGRAM_APPROVED / PENDING_GATE / NO_NEW_CALCULATIONS.** Месячный TRL-01: Research R1–R5 (обзор, 1–2 трендовые + 1–2 импульсные + 1–2 волатильные стратегии, ориентир 3–6 при качественных идеях/данных, сравнение), Evolution E1–E5, Journal J1–J5. TRL-02: январь/апрель/июль/октябрь, углублённая проверка лучших, Evolution и Journal; годовой итог в декабре. Каждый этап отдельная задача, результат и контрольная точка. Отдельная программа трёх направлений отменена как отдельный организационный блок, не как направления поиска.
