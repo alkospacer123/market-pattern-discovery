@@ -200,6 +200,74 @@ def collect(root, proofs, now):
     return result
 
 
+def _set_snapshot_owner(path):
+    import ctypes
+    from ctypes import wintypes
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    class LUID(ctypes.Structure):
+        _fields_ = (("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG))
+    class LUID_AND_ATTRIBUTES(ctypes.Structure):
+        _fields_ = (("Luid", LUID), ("Attributes", wintypes.DWORD))
+    class TOKEN_PRIVILEGES(ctypes.Structure):
+        _fields_ = (("PrivilegeCount", wintypes.DWORD), ("Privileges", LUID_AND_ATTRIBUTES * 1))
+    kernel.GetCurrentProcess.argtypes = []
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.LocalFree.argtypes = [wintypes.LPVOID]
+    kernel.LocalFree.restype = wintypes.LPVOID
+    advapi.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.LPVOID)]
+    advapi.ConvertStringSidToSidW.restype = wintypes.BOOL
+    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi.OpenProcessToken.restype = wintypes.BOOL
+    advapi.LookupPrivilegeValueW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.POINTER(LUID)]
+    advapi.LookupPrivilegeValueW.restype = wintypes.BOOL
+    advapi.AdjustTokenPrivileges.argtypes = [wintypes.HANDLE, wintypes.BOOL, ctypes.POINTER(TOKEN_PRIVILEGES), wintypes.DWORD, ctypes.POINTER(TOKEN_PRIVILEGES), ctypes.POINTER(wintypes.DWORD)]
+    advapi.AdjustTokenPrivileges.restype = wintypes.BOOL
+    advapi.SetNamedSecurityInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID, wintypes.LPVOID]
+    advapi.SetNamedSecurityInfoW.restype = wintypes.DWORD
+    token = wintypes.HANDLE()
+    sid = wintypes.LPVOID()
+    opened = False
+    try:
+        if not advapi.ConvertStringSidToSidW("S-1-5-32-544", ctypes.byref(sid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0028, ctypes.byref(token)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        opened = True
+        luid = LUID()
+        if not advapi.LookupPrivilegeValueW(None, "SeRestorePrivilege", ctypes.byref(luid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        enabled = TOKEN_PRIVILEGES(1, (LUID_AND_ATTRIBUTES * 1)((luid, 0x2)))
+        previous = TOKEN_PRIVILEGES()
+        returned = wintypes.DWORD()
+        ctypes.set_last_error(0)
+        if not advapi.AdjustTokenPrivileges(token, False, ctypes.byref(enabled), ctypes.sizeof(previous), ctypes.byref(previous), ctypes.byref(returned)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        if ctypes.get_last_error() == 1300:
+            raise OSError("CC02_RESTORE_PRIVILEGE_UNAVAILABLE")
+        try:
+            result = advapi.SetNamedSecurityInfoW(str(path), 1, 0x1, sid, None, None, None)
+            if result != 0:
+                raise ctypes.WinError(result)
+        finally:
+            if not advapi.AdjustTokenPrivileges(token, False, ctypes.byref(previous), 0, None, None):
+                raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        if opened:
+            kernel.CloseHandle(token)
+        if sid:
+            kernel.LocalFree(sid)
+
+
+def _assign_snapshot_owner(path):
+    try:
+        _set_snapshot_owner(path)
+    except OSError as error:
+        raise ValueError("CC02_SNAPSHOT_OWNER_NOT_ASSIGNED") from error
+
+
 def publish(reports, root):
     if not safe(root, True):
         raise ValueError("CC02_CC_FOLDER_NOT_PROVISIONED")
@@ -218,6 +286,7 @@ def publish(reports, root):
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
+            _assign_snapshot_owner(temporary)
             os.replace(temporary, destination)
         finally:
             if temporary is not None and temporary.exists():
