@@ -111,11 +111,13 @@ jobs:
               'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
               'V20_TradingSystem_M15/V20-08/pg10-2-v20-08-live-launch.ps1',
               'V20_TradingSystem_M15/V20-08/pg10-3-protect3-halt-reconcile-20261201.patch',
+              'V20_TradingSystem_M15/V20-08/v20-08-protect3-flat-recovery.py',
               'V20_TradingSystem_M15/V20-08/v20-08-live-operator.ps1',
               'V20_TradingSystem_M15/v20_runtime/r070_linked_sltp.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_finam_live.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_margin_after_protect3.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_release.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_3_flat_recovery.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_linked_sltp.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_v20_protection_handoff.py',
               'recovery/JOURNAL.md',
@@ -135,7 +137,7 @@ jobs:
               'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
           }
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
-          assert len(pg10_2_paths)==42
+          assert len(pg10_2_paths)==44
           workflows={
               '.github/workflows/controlcenter-cc03-windows-native.yml',
               '.github/workflows/controlcenter-docs-only.yml',

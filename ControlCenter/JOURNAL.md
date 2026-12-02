@@ -137,3 +137,9 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 - **Наблюдение:** CC health `200 ok` на `2026-12-02T05:42:21Z`. Shallow/OBV/Inside Tasks Running/HALTED, последние циклы `HALTED_NO_NEW_ENTRIES`; отдельный FINAM read-back FLAT/0 active 3/3. Это независимые V20/FINAM facts, не вывод из CC snapshots.
 - **STOP граница:** текущий Inside `execution_halt=PROTECT3_UNPROTECTED_OR_UNKNOWN` не имеет подтверждённого штатного recovery-механизма; SQLite не записывался, ARM всех трёх не выполнялся. Поскольку запрошенный post-ARM сценарий не наступил, фактический Refresh в этой задаче **NOT_RUN**; текущая полная CC freshness не заявляется. Существующее PG10.3.1 UI PASS остаётся датированным evidence, не постоянной телеметрией.
 - **Документация/следующий шаг:** изменены только профильные STATUS/JOURNAL в одном PR. Новая семисуточная начальная точка не установлена. До отдельного подтверждённого recovery и разрешения владельца никакого ARM, scheduler или обхода receiver/gates.
+
+
+### 02.12.2026 — PG10.3.3 координация V20 FLAT recovery candidate без CC изменений (Kimi Code)
+
+- PR #630 дополнен V20-only отдельным recovery script и offline tests после исторического PG10.3.2 STOP; дубликат прежней записи не создан. Candidate требует exact Protect3 marker, installed/account/local/FINAM gates, controlled worker exclusion, штатный backup, транзакционное изменение только marker и сохранение всей истории. V20 worker после recovery остаётся HALTED; ARM gates не изменены.
+- **CC boundary:** Control Center runtime, receiver, identities, scheduler и установленный PG10.3.1 UI PASS не менялись. Production recovery/ARM/Merge и новый Refresh не выполнялись. После отдельной независимой приёмки будущая эксплуатационная задача может выполнить V20 recovery, штатный ARM и фактический CC Refresh без повторной установки V20/CC. Новая семисуточная точка не установлена.

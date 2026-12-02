@@ -8,6 +8,7 @@ on:
       - 'V20_TradingSystem_M15/V20-08/r088-protect3-diagnostic-cause-20261126.patch'
       - 'V20_TradingSystem_M15/V20-08/pg10-2-*'
       - 'V20_TradingSystem_M15/V20-08/pg10-3-*'
+      - 'V20_TradingSystem_M15/V20-08/v20-08-protect3-flat-recovery.py'
       - 'V20_TradingSystem_M15/V20-08/v20-08-weekend-entry-update.ps1'
       - 'V20_TradingSystem_M15/V20-08/v20-08-open-witness-recovery.ps1'
       - 'V20_TradingSystem_M15/V20-08/v20-08-friday-flat-recovery.py'
@@ -397,6 +398,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'V20_R070_OFFLINE_CONTRACT_FAIL' }
           Write-Output 'V20_R070_EXT2_TP6_PROTECT3_OFFLINE_CONTRACT=PASS'
           exit 0
+      - name: PG10.3.3 closed Protect3 recovery offline candidate (no FINAM)
+        shell: pwsh
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -B -m unittest -v V20_TradingSystem_M15.v20_runtime.tests.test_pg10_3_flat_recovery
+          if($LASTEXITCODE -ne 0){throw 'V20_PG10_3_FLAT_RECOVERY_OFFLINE_FAILED'}
+          Write-Output 'V20_PG10_3_FLAT_RECOVERY_OFFLINE=PASS_NO_FINAM_NO_TASKS'
       - name: R070 EXT2 pre-intent candidate (ephemeral Windows only)
         shell: pwsh
         env:
