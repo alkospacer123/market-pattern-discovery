@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import pytest
 from cc.manual_gate import export_gate
 from cc.providers import h1_export
@@ -29,7 +30,17 @@ def test_cross_process_manual_read_gate_and_owner_exit(terminate, monkeypatch):
         if terminate: child.terminate()
         else: child.stdin.write('\n'); child.stdin.flush()
         child.wait(10)
-        with export_gate() as acquired: assert acquired
+        # Windows may still be tearing down the owner's named pipe after process
+        # wait. Require recovery within a bound; do not turn ERROR_PIPE_BUSY
+        # during that short teardown into a false permanent runtime failure.
+        deadline = time.monotonic() + 2
+        while True:
+            with export_gate() as acquired:
+                if acquired:
+                    break
+            if time.monotonic() >= deadline:
+                pytest.fail('manual gate did not recover after owner exit')
+            time.sleep(0.01)
     finally:
         if child.poll() is None: child.kill(); child.wait(10)
         child.stdin.close();child.stdout.close();child.stderr.close()
