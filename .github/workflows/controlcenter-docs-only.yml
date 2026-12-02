@@ -89,6 +89,7 @@ jobs:
               'ControlCenter/tests/test_v20_control_center.py',
               'ControlCenter/tests/test_v20_live_export.py',
               'ControlCenter/tests/test_v20_manual_export.py',
+              'ControlCenter/tests/test_manual_gate.py',
               'ControlCenter/v20_admin_control.py',
               'ControlCenter/v20_app.py',
           }
@@ -137,7 +138,7 @@ jobs:
               'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
           }
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
-          assert len(pg10_2_paths)==44
+          assert len(pg10_2_paths)==45
           workflows={
               '.github/workflows/controlcenter-cc03-windows-native.yml',
               '.github/workflows/controlcenter-docs-only.yml',
