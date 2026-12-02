@@ -181,7 +181,7 @@ def payload(robot, proof, events, observed):
     return result
 
 
-def collect(root, proofs, now):
+def collect(root, proofs, now=None):
     result = {}
     for robot in ROBOTS:
         home = root / "robots" / robot[4:]
@@ -196,8 +196,10 @@ def collect(root, proofs, now):
             raise ValueError("CC02_SWITCH_CHANGED")
         events = events_from_log(logs / "live-m15.jsonl", robot,
                                  proofs[robot]["count"], proofs[robot]["last"])
-        result[robot] = payload(robot, proofs[robot], events, now)
-    return result
+        result[robot] = (proofs[robot], events)
+    observed = now or datetime.now(timezone.utc)
+    return {robot: payload(robot, proof, events, observed)
+            for robot, (proof, events) in result.items()}
 
 
 def _set_snapshot_owner(path):
@@ -300,7 +302,7 @@ def main(argv=None):
     if os.name != "nt":
         raise SystemExit("CC02_INTEL_WINDOWS_ONLY")
     proof = parse_check(check_operator())
-    reports = collect(ROOT, proof, datetime.now(timezone.utc))
+    reports = collect(ROOT, proof)
     if args.publish:
         publish(reports, DEST)
     for robot, report in reports.items():
