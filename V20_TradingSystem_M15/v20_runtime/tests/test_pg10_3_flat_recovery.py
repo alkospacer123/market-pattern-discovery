@@ -30,6 +30,7 @@ class FakeHost:
         self.stop_calls = self.start_calls = self.backup_calls = 0
         self.flat_positions = self.flat_active = self.processes = 0
         self.fail_stop = self.fail_backup = self.fail_start = False
+        self.stop_partial_ready = False
         self.start_marker = None
 
     def result(self, stdout="", code=0):
@@ -49,6 +50,8 @@ class FakeHost:
             if self.fail_stop:
                 return self.result(code=1)
             self.state = "Ready"
+            if self.stop_partial_ready:
+                return self.result(code=1)
             return self.result()
         if "Start-ScheduledTask" in args[-1]:
             self.start_calls += 1
@@ -140,7 +143,7 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                 ("synthetic-never", "USDRUBF", "SHORT", "PREPOST_ABORT_NO_FINAM_ORDER", "CANCELLED", None),
             ):
                 payload = {"kind": "ENTRY", "robot_id": recovery.ROBOT, "account_sha256": account,
-                           "mode": recovery.MODE, "symbol": symbol, "finam_symbol": symbol + "@RTSX",
+                           "mode": recovery.ENTRY_MODE, "symbol": symbol, "finam_symbol": symbol + "@RTSX",
                            "direction": direction, "quantity": 2, "entry_at": "2026-12-01T10:00:00"}
                 db.execute("INSERT INTO intents(idempotency_key,payload,status,broker_order_id) VALUES(?,?,?,?)",
                            (key, json.dumps(payload), status, broker))
@@ -202,7 +205,7 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
     def test_every_mismatch_fails_without_marker_or_history_write(self):
         cases = ("wrong_marker", "position", "active_order", "risk", "missing_cleanup",
                  "unsettled", "wrong_scope", "armed", "task_ready", "stale", "installed",
-                 "writer_alive", "backup_failure", "stop_failure", "r070", "fill")
+                 "writer_alive", "backup_failure", "stop_failure", "stop_partial_ready", "r070", "fill")
         for kind in cases:
             with self.subTest(kind=kind):
                 root, host = self.case()
@@ -246,13 +249,73 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                 elif kind == "writer_alive": host.processes = 1
                 elif kind == "backup_failure": host.fail_backup = True
                 elif kind == "stop_failure": host.fail_stop = True
+                elif kind == "stop_partial_ready": host.stop_partial_ready = True
                 marker_before = host.marker()
                 with self.assertRaises((recovery.RecoveryBlocked, RuntimeError)):
                     self.run_case(host)
                 self.assertEqual(host.marker(), marker_before)
                 self.assertEqual(host.backup_calls, 1 if kind == "backup_failure" else 0)
-                if kind not in {"writer_alive", "backup_failure"}:
-                    self.assertEqual(host.start_calls, 0)
+                expected_starts = 1 if kind in {"backup_failure", "stop_partial_ready"} else 0
+                self.assertEqual(host.start_calls, expected_starts)
+
+    def test_derived_entry_modes_match_actual_prepare_entry(self):
+        from V20_TradingSystem_M15.v20_runtime.finam_live import V20LiveJournal
+        from V20_TradingSystem_M15.v20_runtime.tests import test_finam_trial_transport as fixture
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary) / "v20lab"
+            root.mkdir()
+            reader = fixture.V20FinamReadAdapter(
+                api=fixture.FakeFinam(), robot_id=fixture.ROBOT,
+                account_id=fixture.ACCOUNT, expected_account_hash=fixture.HASH)
+            reader.authenticate()
+            with patch("V20_TradingSystem_M15.v20_runtime.finam_execution.datetime",
+                       fixture.OfflineTestClock):
+                with V20LiveJournal(root, fixture.ROBOT, fixture.ACCOUNT) as journal:
+                    key, _ = fixture.TrialBoundaryTests.entry(
+                        SimpleNamespace(reader=reader), journal)
+                    payload = journal.store.intent(key)["payload"]
+                    identity = dict(journal.identity)
+        self.assertEqual(payload["mode"], "PRETRADE_NOT_AUTHORIZED")
+        self.assertEqual(identity["mode"], "V20_PRETRADE_UNAUTHORIZED")
+        self.assertEqual(recovery.ENTRY_MODE, payload["mode"])
+        self.assertEqual(recovery.MODE, identity["mode"])
+
+    def test_real_windows_process_detection_has_no_self_match(self):
+        if os.name != "nt":
+            self.skipTest("native Windows disposable process only")
+        import subprocess
+        import sys
+        import time
+        robot = "pg1033-disposable-" + str(os.getpid())
+        module = "V20_TradingSystem_M15.v20_runtime.finam_live"
+        with TemporaryDirectory(prefix="pg10-3-process-") as temporary:
+            root = Path(temporary)
+            package = root / "V20_TradingSystem_M15" / "v20_runtime"
+            package.mkdir(parents=True)
+            for parent in (root / "V20_TradingSystem_M15", package):
+                (parent / "__init__.py").write_bytes(b"")
+            (package / "finam_live.py").write_text("import time\ntime.sleep(30)\n",
+                                                   encoding="utf-8")
+            env = dict(os.environ, PYTHONPATH=str(root), PYTHONDONTWRITEBYTECODE="1")
+            process = subprocess.Popen(
+                [sys.executable, "-B", "-m", module, "--robot", robot],
+                cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 10
+                while True:
+                    try:
+                        recovery.no_worker_process(subprocess.run, robot=robot,
+                                                   python_path=sys.executable)
+                    except recovery.RecoveryBlocked:
+                        break
+                    if time.monotonic() >= deadline:
+                        self.fail("DISPOSABLE_PROCESS_NOT_DETECTED")
+                    time.sleep(0.05)
+            finally:
+                process.terminate()
+                process.wait(10)
+            recovery.no_worker_process(subprocess.run, robot=robot,
+                                       python_path=sys.executable)
 
     def test_start_failure_is_not_retried_and_history_remains_intact(self):
         root, host = self.case()

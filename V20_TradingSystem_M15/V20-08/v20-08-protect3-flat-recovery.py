@@ -26,6 +26,7 @@ ROBOT = "v20-inside"
 STRATEGY = "INSIDE_DAY_RELEASE"
 SCHEMA = "v20.h1_state_store.real_intents.v1"
 MODE = "V20_PRETRADE_UNAUTHORIZED"
+ENTRY_MODE = "PRETRADE_NOT_AUTHORIZED"
 MARKER = "PROTECT3_UNPROTECTED_OR_UNKNOWN"
 EXPECTED_SOURCE = "dd55f201b3e9a92ce5fa3f927289f5a5ef89366d"
 UNSETTLED = {"INTENT_PERSISTED", "SUBMITTED", "UNCERTAIN"}
@@ -181,7 +182,7 @@ def inspect_state(conn, prepared_hash, expected_marker):
                 {"ENTRY", "STOP", "FROZEN_EXIT", "STOP_CANCEL"}, "INTENT_KIND_INVALID")
         if payload["kind"] == "ENTRY":
             require(payload.get("account_sha256") == prepared_hash
-                    and payload.get("robot_id") == ROBOT and payload.get("mode") == MODE
+                    and payload.get("robot_id") == ROBOT and payload.get("mode") == ENTRY_MODE
                     and status in {"RECONCILED", "CANCELLED"}, "ENTRY_STATE_INVALID")
             marker = state.get("flat_cleanup:" + key)
             require(isinstance(marker, dict) and marker.get("account_sha256") == prepared_hash
@@ -242,10 +243,18 @@ def recover_database(path, prepared_hash, expected_history):
             "READBACK_HISTORY_MISMATCH")
 
 
-def no_worker_process(runner):
-    script = ("$rows=@(Get-CimInstance Win32_Process|Where-Object {"
-              "$_.CommandLine -and $_.CommandLine.Contains('V20_TradingSystem_M15.v20_runtime.finam_live')"
-              " -and $_.CommandLine.Contains('--robot v20-inside')});$rows.Count")
+def no_worker_process(runner, *, robot=ROBOT, python_path=None):
+    require(re.fullmatch(r"[a-z0-9-]+", robot) is not None, "PROCESS_SCOPE_INVALID")
+    expected = python_path or str(ROOT / ".venv-raw" / "scripts" / "python.exe")
+    expected = expected.replace("'", "''")
+    # Executable identity excludes the querying PowerShell itself. CommandLine
+    # matching alone would see the query text and could report a false worker.
+    script = ("$expected='" + expected + "';$rows=@(Get-CimInstance Win32_Process|Where-Object {"
+              "$_.ExecutablePath -and $_.ExecutablePath -ieq $expected"
+              " -and $_.CommandLine -and $_.CommandLine.Contains('V20_TradingSystem_M15.v20_runtime.finam_live')"
+              " -and $_.CommandLine -match '(?i)(?:^|\\s)-m(?:\\s|$)'"
+              " -and $_.CommandLine -match '(?i)--robot(?:=|\\s+)" + robot + "(?:\\s|$)'"
+              "});$rows.Count")
     require(command(runner, ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]).strip() == "0",
             "WORKER_PROCESS_STILL_ACTIVE")
 
@@ -290,11 +299,11 @@ def run(mode, *, root=ROOT, runner=subprocess.run, now=lambda: datetime.now(time
     if mode == "verify":
         print("v20_protect3_flat_recovery_verify=PASS_READONLY_NO_STATE_CHANGES", flush=True)
         return
-    stopped = False
+    stop_initiated = False
     start_attempted = False
     try:
+        stop_initiated = True
         stop_worker(root, runner)
-        stopped = True
         # The existing worker lock is held for its whole lifecycle. Acquire the
         # same lock only after Task/process proof and retain it through the write.
         from TradingSystemLab.stage8_robot.operations import InstanceLock
@@ -319,7 +328,10 @@ def run(mode, *, root=ROOT, runner=subprocess.run, now=lambda: datetime.now(time
         require(verify_database(paths(root)["db"], scope, None) == history, "POSTFLIGHT_HISTORY_CHANGED")
         print("v20_protect3_flat_recovery=PASS_ONE_MARKER_ONLY_WORKER_RUNNING_HALTED_NO_ARM", flush=True)
     finally:
-        if stopped and not start_attempted and task_state(runner) != "Running":
+        # Stop can take effect before a later readiness proof fails. Restore
+        # only from proved Ready/no-process state, never blindly or twice.
+        if stop_initiated and not start_attempted and task_state(runner) == "Ready":
+            no_worker_process(runner)
             start_attempted = True
             start_worker(runner)
 
