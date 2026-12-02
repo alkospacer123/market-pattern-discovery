@@ -84,6 +84,43 @@ def test_new_cycle_append_during_check_is_allowed(tmp_path):
     assert reports[robot]["cycle"] == 3
 
 
+def test_main_observes_after_all_log_reads_and_rejects_future_events(tmp_path, monkeypatch):
+    prepare(tmp_path)
+    robot = "v20-obv"
+    log = tmp_path / "robots" / robot[4:] / "logs" / "live-m15.jsonl"
+    with log.open("a", encoding="utf-8") as out:
+        out.write(json.dumps({"robot": robot, "utc": "2026-10-27T12:30:01+00:00",
+                              "state": "NO_FROZEN_SIGNAL"}) + "\n")
+    proof = parse_check(official_check())
+    with pytest.raises(ValueError, match="CC02_INVALID_OBSERVATION"):
+        collect(tmp_path, proof, NOW)
+
+    later = NOW + timedelta(seconds=2)
+
+    class LaterDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return later
+
+    reports = {}
+    original_collect = exporter.collect
+
+    def checked_collect(root, proofs, now=None):
+        assert now is None
+        reports.update(original_collect(root, proofs, now))
+        return reports
+
+    monkeypatch.setattr(exporter, "datetime", LaterDateTime)
+    monkeypatch.setattr(exporter, "collect", checked_collect)
+    monkeypatch.setattr(exporter, "ROOT", tmp_path)
+    monkeypatch.setattr(exporter, "check_operator", lambda: official_check())
+    assert exporter.main([]) == 0
+    assert set(reports) == set(ROBOTS)
+    for data in reports.values():
+        assert data["observed_at"] == later.isoformat()
+    assert reports[robot]["heartbeat_at"] == "2026-10-27T12:30:01+00:00"
+
+
 def test_source_switch_changed_fail_closed(tmp_path):
     prepare(tmp_path)
     p = tmp_path / "robots" / "obv" / "safety" / "stage8-trading-kill-switch.json"
