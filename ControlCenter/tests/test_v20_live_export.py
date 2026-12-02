@@ -211,7 +211,7 @@ def test_receiver_uses_same_100_character_cycle_code_boundary():
     assert not CODE.fullmatch("A" * 101)
 
 
-def test_windows_snapshot_owner_dacl_secure_receiver_repeat_and_fail_closed(tmp_path, monkeypatch):
+def test_windows_snapshot_owner_dacl_receiver_repeat_fail_closed_and_code_normalization(tmp_path, monkeypatch):
     if os.name != "nt":
         pytest.skip("native Windows snapshot ownership")
     import ctypes
@@ -354,5 +354,40 @@ def test_windows_snapshot_owner_dacl_secure_receiver_repeat_and_fail_closed(tmp_
             path = snapshots / receiver.NAMES[robot]
             assert path.read_bytes() == before[robot]
             assert identity(path) == identities[robot]
+
+        states = {
+            "v20-shallow": ("NO_FROZEN_SIGNAL", "HALT_V20FinamBlocked"),
+            "v20-obv": ("FAULT_FinamTimeout", "NO_FROZEN_SIGNAL"),
+            "v20-inside": ("NO_FROZEN_SIGNAL", "HALTED_NO_NEW_ENTRIES"),
+        }
+        for robot, robot_states in states.items():
+            log = tmp_path / "robots" / robot[4:] / "logs" / "live-m15.jsonl"
+            rows = []
+            for index, state in enumerate(robot_states):
+                rows.append(json.dumps({
+                    "robot": robot, "state": state,
+                    "utc": f"2026-10-27T12:29:{55 + index * 3:02d}+00:00",
+                }, sort_keys=True))
+            log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+        normalized_reports = collect(tmp_path, parse_check(official_check()), NOW)
+        assert normalized_reports["v20-obv"]["events"][0]["code"] == "FAULT_FINAMTIMEOUT"
+        assert normalized_reports["v20-obv"]["events"][0]["result"] == "FAULT"
+        assert normalized_reports["v20-obv"]["events"][1]["result"] == "PASS"
+        assert normalized_reports["v20-obv"]["last_error_code"] == "NONE"
+        assert normalized_reports["v20-shallow"]["events"][-1]["code"] == "HALT_V20FINAMBLOCKED"
+        assert normalized_reports["v20-shallow"]["last_error_code"] == "HALT_V20FINAMBLOCKED"
+        monkeypatch.setattr(exporter, "_set_snapshot_owner", checked_owner)
+        exporter.publish(normalized_reports, snapshots)
+        accepted = receiver.acquire(NOW)
+        expected = {"V20_SHALLOW": "FAULT", "V20_OBV": "HALTED", "V20_INSIDE": "HALTED"}
+        for robot in receiver.ROBOTS:
+            report = accepted[robot]
+            assert report["status"] == expected[robot]
+            assert report["reason"] == "LOCAL_REPORT"
+            assert heartbeat_health(report, NOW) == "HEALTHY"
+            assert security(snapshots / receiver.NAMES[robot], "Owner") == "O:BA"
+        assert accepted["V20_OBV"]["events"][0]["code"] == "FAULT_FINAMTIMEOUT"
+        assert accepted["V20_OBV"]["events"][1]["result"] == "PASS"
+        assert accepted["V20_SHALLOW"]["last_error_code"] == "HALT_V20FINAMBLOCKED"
     finally:
         shutil.rmtree(root)
