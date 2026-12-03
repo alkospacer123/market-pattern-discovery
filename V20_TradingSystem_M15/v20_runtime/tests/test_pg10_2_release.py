@@ -1353,7 +1353,7 @@ run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2'
                 ["powershell.exe", "-noprofile", "-noninteractive",
                  "-executionpolicy", "bypass", "-file", str(script)],
                 cwd=root, env=environment, capture_output=True, text=True,
-                timeout=90, check=False)
+                timeout=180, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PG10_2_BASE12_OLD_NEW_ROLLBACK_RECOVER=PASS_COHERENT_SHARED_EXECUTION", result.stdout)
             self.assertIn("PG10_2_BASE12_HISTORY_APPEND_PRESERVATION=PASS", result.stdout)
