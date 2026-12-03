@@ -271,24 +271,57 @@ function assert-targets-known($backup){
         need ($old -or $new) ('PG10_2_UNKNOWN_TARGET_BYTES_'+$item.source_path)
     }
 }
-function assert-restore-compatible{
+function assert-restore-compatible($backup){
+    $historyPresent=$false
+    $archivesPresent=$false
     $private=Join-Path $cc 'data\private'
-    foreach($name in @('cc07-requests','cc07-release-history')){
-        $folder=Join-Path $private $name
-        if((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -File).Count -gt 0){
-            throw 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'
-        }
+    foreach($folder in @((Join-Path $private 'cc07-requests'),(Join-Path $private 'cc07-release-history'))){
+        if((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -File).Count -gt 0){$historyPresent=$true}
     }
-    $auditArchive=Join-Path $cc 'data\control-audit\archive'
-    if((Test-Path -LiteralPath $auditArchive) -and @(Get-ChildItem -LiteralPath $auditArchive -File).Count -gt 0){
-        throw 'PG10_2_ROLLBACK_ROTATED_AUDIT_FORWARD_RECOVERY_REQUIRED'
+    if(Test-Path -LiteralPath (Join-Path $private 'cc07-v20-release.json')){$historyPresent=$true}
+    $archiveFolders=@((Join-Path $cc 'data\control-audit\archive'))
+    foreach($name in $robots){$archiveFolders+=Join-Path $v20 ('robots\'+$name.Substring(4)+'\logs\archive')}
+    foreach($folder in $archiveFolders){
+        if((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -File).Count -gt 0){$historyPresent=$true;$archivesPresent=$true}
     }
-    foreach($name in $robots){
-        $archive=Join-Path $v20 ('robots\'+$name.Substring(4)+'\logs\archive')
-        if((Test-Path -LiteralPath $archive) -and @(Get-ChildItem -LiteralPath $archive -File).Count -gt 0){
-            throw 'PG10_2_ROLLBACK_ROTATED_LIVE_LOG_FORWARD_RECOVERY_REQUIRED'
-        }
+    $proven=$true
+    foreach($item in @($release.files|Where-Object {$_.role -in @('CC_ADMIN','CC_EXPORTER','CC_HISTORY')})){
+        $record=backup-record $backup ([string]$item.source_path)
+        if($record.existed){
+            if(@($item.restore_history_compatible_raw) -cnotcontains [string]$record.raw_git_blob){$proven=$false}
+        }elseif($item.role -eq 'CC_HISTORY'){
+            if($archivesPresent){$proven=$false}
+        }else{$proven=$false}
     }
+    if(-not $proven){
+        if($historyPresent){throw 'PG10_2_RESTORE_HISTORY_IDENTITY_UNPROVEN_FORWARD_RECOVERY_REQUIRED'}
+        return
+    }
+    $code=@'
+import importlib.util, pathlib, sys
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+try:
+    admin = load('pg10_restore_admin', sys.argv[1])
+    admin.RELEASE = pathlib.Path(sys.argv[2])
+    if admin.recovery_status() != {'decision': 'RECOVERY_CLEAR'}:
+        raise ValueError('RECOVERY_REQUIRED')
+    cc = pathlib.Path(sys.argv[2]).parents[2]
+    v20 = pathlib.Path(sys.argv[3])
+    history = load('pg10_restore_history', sys.argv[4])
+    inputs = [(cc / 'data/control-audit/v20-control.jsonl', 'v20-control')]
+    inputs += [(v20 / 'robots' / slug / 'logs/live-m15.jsonl', 'live-m15') for slug in ('shallow', 'obv', 'inside')]
+    for active, stem in inputs:
+        history.archives(active, stem, verify=True)
+except Exception:
+    raise SystemExit(1) from None
+print('RECOVERY_CLEAR')
+'@
+    $status=@(& $pythonCC -I -B -c $code (Join-Path $panel 'v20_admin_control.py') (Join-Path $cc 'data\private\cc07-v20-release.json') $v20 (Join-Path $PackageRoot 'ControlCenter\deployment\v20_jsonl_history.py') 2>&1)
+    need ($LASTEXITCODE -eq 0 -and $status.Count -eq 1 -and $status[0] -ceq 'RECOVERY_CLEAR') 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'
 }
 function cc-process([int]$processId){
     $rows=@(Get-CimInstance Win32_Process -Filter ('ProcessId='+$processId))
@@ -488,11 +521,12 @@ assert-targets-known $backup
 all-halted
 $state=identity-state
 broker-flat-for-state $state $tx.id
-assert-restore-compatible
 try{
     enter-command-quiescence
+    assert-restore-compatible $backup
     [void](stop-cc)
     stop-all
+    assert-restore-compatible $backup
     broker-flat-for-state $state $tx.id
     restore-targets $BackupRoot $backup
     verify-backup-installed $backup

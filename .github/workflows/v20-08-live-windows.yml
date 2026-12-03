@@ -1199,15 +1199,18 @@ jobs:
           Require-Blob $live 'b80fb9eb135f7cdcb4c78337e2b808c4d7135195'
           Require-Blob $execution '6b600451178b42bd4f8b2037995e7db3a9ad27c8'
           Write-Output 'PG10_2_FROZEN_BASE_RESTORED=PASS'
-      - name: PG10.2 deterministic all-three and CC release artifact
+      - name: PG10.2 deterministic all-three and CC release artifact with compatible history recovery
         shell: pwsh
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           PG10_2_PACKAGE_OUT: ${{ runner.temp }}/pg10-2-release.zip
         run: |
           $ErrorActionPreference='Stop'
-          python -B -m unittest -v V20_TradingSystem_M15.v20_runtime.tests.test_pg10_2_release
+          $releaseOutput=@(python -B -m unittest -v V20_TradingSystem_M15.v20_runtime.tests.test_pg10_2_release 2>&1)
+          $releaseOutput|ForEach-Object {Write-Output $_}
           if($LASTEXITCODE -ne 0){throw 'PG10_2_RELEASE_REPRO_FAILED'}
+          if(($releaseOutput -join "`n") -notmatch 'Ran 8 tests'){throw 'PG10_2_RELEASE_TEST_COUNT_UNEXPECTED'}
+          if(($releaseOutput -join "`n") -notmatch 'test_windows_base12_shared_install_rollback_recover'){throw 'PG10_2_COMPATIBLE_HISTORY_RECOVERY_NOT_RUN'}
           $zip=Join-Path $env:RUNNER_TEMP 'pg10-2-release.zip'
           $evidence=Join-Path $env:RUNNER_TEMP 'pg10-2-release-evidence'
           New-Item -ItemType Directory -Path $evidence | Out-Null
