@@ -40,6 +40,10 @@ jobs:
             /ControlCenter/
             /V20_TradingSystem_M15/
             /.github/workflows/
+            /AGENTS.md
+            /ROADMAP.md
+            /TradingResearchLab/
+            /recovery/
 
       - name: Diff-safe docs and active source allowlist, immutable history, links, privacy
         id: scope
