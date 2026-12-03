@@ -233,6 +233,14 @@ class ReleaseTests(unittest.TestCase):
             runtime.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(ROOT / "V20_TradingSystem_M15/v20_runtime", runtime,
                             dirs_exist_ok=True)
+            frozen = ROOT / "V20_TradingSystem_M15/V20-03/offline/stress_v20_03.py"
+            frozen_target = Path(temporary) / "V20_TradingSystem_M15/V20-03/offline/stress_v20_03.py"
+            frozen_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(frozen, frozen_target)
+            shutil.copytree(
+                ROOT / "V20_TradingSystem_M15/research_original_v20",
+                Path(temporary) / "V20_TradingSystem_M15/research_original_v20",
+                dirs_exist_ok=True)
             build_derived(manifest, temporary)
             recovery_script = "V20_TradingSystem_M15/V20-08/v20-08-protect3-flat-recovery.py"
             target = Path(temporary) / recovery_script
@@ -246,10 +254,11 @@ class ReleaseTests(unittest.TestCase):
                 [sys.executable, "-B", "-m", "unittest",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.Incident20261201DerivedWorkerTests",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.LiveAdmissionTests.test_20261106_second_position_gets_stop_before_prior_protected_entry_halt",
-                 "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_3_flat_recovery"],
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_3_flat_recovery",
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_r070_overnight_session"],
                 cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 19 tests", result.stderr)
+            self.assertIn("Ran 24 tests", result.stderr)
 
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":

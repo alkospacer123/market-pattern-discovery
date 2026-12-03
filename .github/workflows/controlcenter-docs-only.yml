@@ -120,6 +120,7 @@ jobs:
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_release.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_3_flat_recovery.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_linked_sltp.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_r070_overnight_session.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_v20_protection_handoff.py',
               'recovery/JOURNAL.md',
               'recovery/STATUS.md',
@@ -140,7 +141,7 @@ jobs:
               'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
           }
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
-          assert len(pg10_2_paths)==45
+          assert len(pg10_2_paths)==46
           workflows={
               '.github/workflows/controlcenter-cc03-windows-native.yml',
               '.github/workflows/controlcenter-docs-only.yml',

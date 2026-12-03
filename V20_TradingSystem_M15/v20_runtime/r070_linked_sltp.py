@@ -613,6 +613,26 @@ class R070Protect3CancelFirstPlan:
     tp_6r: Decimal
 
 
+def _documented_session_gap(previous, current) -> bool:
+    """Accept only frozen session breaks, never an unexplained missing M15."""
+    from datetime import datetime
+    from .frozen_adapter import known_m15_gap
+
+    if (not isinstance(previous, datetime) or not isinstance(current, datetime)
+            or previous.tzinfo is not None or current.tzinfo is not None
+            or current <= previous or known_m15_gap(previous, current)):
+        return False
+    pair = previous.strftime("%H:%M"), current.strftime("%H:%M")
+    if previous.date() == current.date():
+        return pair in {("18:30", "19:00"), ("18:30", "19:15"),
+                        ("13:45", "14:15")}
+    if pair != ("23:45", "07:00"):
+        return False
+    days = (current.date() - previous.date()).days
+    return (days == 1 or
+            (days == 3 and previous.weekday() == 4 and current.weekday() == 0))
+
+
 def review_r070_protect3_m15_boundary(
     *, levels: TP6Levels, boundary, entry_open_msk, broker_stop_proved: bool,
     currently_proved_stop,
@@ -622,7 +642,8 @@ def review_r070_protect3_m15_boundary(
     A broker-verified stop AND the completed candle are prerequisites.
     Never use a forming M15 High/Low or a historical candle before entry.
     The witnessed next-bar Open is NOT a fresh executable quote and cannot
-    alone authorize cancellation of a real SLTP. Returns a pure review only.
+    alone authorize cancellation of a real SLTP. A documented session break
+    returns no change without evaluating stale OHLC. Returns a pure review only.
     """
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
@@ -650,8 +671,11 @@ def review_r070_protect3_m15_boundary(
     last = boundary.completed.iloc[-1]
     bar_open = last["Datetime"]
     if (not isinstance(bar_open, datetime)
-            or bar_open.tzinfo is not None
-            or bar_open + timedelta(minutes=15) != boundary.at_msk):
+            or bar_open.tzinfo is not None):
+        raise TP6Protect3Unsafe("R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT")
+    if bar_open + timedelta(minutes=15) != boundary.at_msk:
+        if _documented_session_gap(bar_open, boundary.at_msk):
+            return ProtectionReview("SESSION_BOUNDARY_NO_CHANGE", None, None)
         raise TP6Protect3Unsafe("R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT")
     if (bar_open < entry_open_msk
             or entry_open_msk > boundary.at_msk):

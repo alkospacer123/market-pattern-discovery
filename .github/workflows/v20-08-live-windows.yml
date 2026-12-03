@@ -1182,7 +1182,8 @@ jobs:
               V20_TradingSystem_M15.v20_runtime.tests.test_r088_hold5_offline `
               V20_TradingSystem_M15.v20_runtime.tests.test_r088_prepost_all3 `
               V20_TradingSystem_M15.v20_runtime.tests.test_r088_protect3_identity `
-              V20_TradingSystem_M15.v20_runtime.tests.test_r070_protect3_diagnostic_logging
+              V20_TradingSystem_M15.v20_runtime.tests.test_r070_protect3_diagnostic_logging `
+              V20_TradingSystem_M15.v20_runtime.tests.test_r070_overnight_session
             if($LASTEXITCODE -ne 0){throw 'PG10_2_DERIVED_TARGETED_REGRESSION_FAILED'}
             Write-Output 'PG10_2_F3_DERIVED11=PASS_4_OF_4_AND_PROTECT3_HOLD5_PREPOST_REGRESSIONS_NO_FINAM'
           } finally {
