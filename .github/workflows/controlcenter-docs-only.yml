@@ -147,6 +147,7 @@ jobs:
               '.github/workflows/controlcenter-docs-only.yml',
               '.github/workflows/v20-08-live-windows.yml',
               'ControlCenter/controller/cc07-v20-operator.ps1',
+              'ControlCenter/tests/test_cc07_admin_control.py',
               'ControlCenter/v20_admin_control.py',
               'V20_TradingSystem_M15/JOURNAL.md',
               'V20_TradingSystem_M15/R088_ARCHITECTURE_AND_SAFETY_20261122.md',
@@ -160,9 +161,9 @@ jobs:
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_4_derived_halt_recovery.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_overnight_session.py',
           }
-          pg10_4_cc_pins={'ControlCenter/controller/cc07-v20-operator.ps1','ControlCenter/v20_admin_control.py'}
-          assert len(pg10_4_overnight_paths)==15 and pg10_4_overnight_paths<=pg10_2_paths
-          assert len(pg10_4_cc_pins)==2 and pg10_4_cc_pins<=active_source
+          pg10_4_cc_pins={'ControlCenter/controller/cc07-v20-operator.ps1','ControlCenter/tests/test_cc07_admin_control.py','ControlCenter/v20_admin_control.py'}
+          assert len(pg10_4_overnight_paths)==16 and pg10_4_overnight_paths<=pg10_2_paths
+          assert len(pg10_4_cc_pins)==3 and pg10_4_cc_pins<=active_source
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
           assert len(pg10_2_paths)==48
           workflows={
