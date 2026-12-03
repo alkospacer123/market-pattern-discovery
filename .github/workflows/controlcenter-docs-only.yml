@@ -414,6 +414,19 @@ jobs:
           scope_fixture(ci_pair,set(),'CI_ONLY')
           scope_fixture(workflows,set(),'CI_ONLY')
           scope_fixture(pg10_2_paths,{p for p in pg10_2_paths if p.startswith('ControlCenter/')},'PG10_2_COORDINATED')
+          pg10_4_3_history_paths={
+              'ControlCenter/docs/V20_CC08_OPERATIONS.md',
+              'V20_TradingSystem_M15/JOURNAL.md',
+              'V20_TradingSystem_M15/R088_ARCHITECTURE_AND_SAFETY_20261122.md',
+              'V20_TradingSystem_M15/STATUS.md',
+              'V20_TradingSystem_M15/V20-08/pg10-2-all3-cc-install.ps1',
+              'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_release.py',
+          }
+          assert len(pg10_4_3_history_paths)==7 and pg10_4_3_history_paths<=pg10_2_paths
+          pg10_4_3_ci_pair=pg10_4_3_history_paths|{pg10_2_trigger,'.github/workflows/controlcenter-docs-only.yml'}
+          scope_fixture(pg10_4_3_ci_pair,{'ControlCenter/docs/V20_CC08_OPERATIONS.md'},'PG10_2_COORDINATED')
+          must_reject(lambda: validate_scope({p:'M' for p in pg10_4_3_history_paths},{'ControlCenter/docs/V20_CC08_OPERATIONS.md'},{p:normal for p in pg10_4_3_history_paths}),'CC_DOCS_WRONG_PATH')
           scope_fixture(pg10_4_overnight_paths,pg10_4_cc_pins,'PG10_4_V20_OVERNIGHT')
           scope_fixture(pg10_3_6_observation_paths,{p for p in pg10_3_6_observation_paths if p.startswith('ControlCenter/')},'PG10_3_6_COLLECT_OBSERVATION')
           scope_fixture(pg10_6_1_paths,{p for p in pg10_6_1_paths if p.startswith('ControlCenter/')},'PG10_6_1_RELEASE_OWNER')
