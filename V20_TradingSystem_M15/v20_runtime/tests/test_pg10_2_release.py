@@ -416,27 +416,6 @@ verify-backup-installed $backup
 transaction-write $tx 'RECOVERED'
 need ((transaction-read).status -ceq 'RECOVERED') 'RECOVERY_STATE_NOT_DURABLE'
 Write-Output 'PG10_2_FUNCTIONAL_INTERRUPTED_RECOVERY=PASS_ATOMIC_KNOWN_BYTES_ONLY'
-assert-restore-compatible
-foreach($name in @('cc07-requests','cc07-release-history')){
- $folder=Join-Path $cc ('data\private\'+$name)
- [IO.Directory]::CreateDirectory($folder)|Out-Null
- $marker=Join-Path $folder 'request-evidence.jsonl'
- [IO.File]::WriteAllText($marker,'request-id-preserved',[Text.UTF8Encoding]::new($false))
- $blocked=$false
- try{assert-restore-compatible}catch{$blocked=$_.Exception.Message -ceq 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'}
- need ($blocked -and [IO.File]::ReadAllText($marker) -ceq 'request-id-preserved') 'RECOVERY_JOURNAL_ROLLBACK_NOT_BLOCKED'
- [IO.File]::Delete($marker)
-}
-foreach($folder in @((Join-Path $cc 'data\control-audit\archive'),(Join-Path $v20 'robots\shallow\logs\archive'))){
- [IO.Directory]::CreateDirectory($folder)|Out-Null
- $marker=Join-Path $folder 'rotated-evidence.jsonl'
- [IO.File]::WriteAllText($marker,'archive-preserved',[Text.UTF8Encoding]::new($false))
- $blocked=$false
- try{assert-restore-compatible}catch{$blocked=$_.Exception.Message -match 'PG10_2_ROLLBACK_ROTATED_.*_FORWARD_RECOVERY_REQUIRED'}
- need ($blocked -and [IO.File]::ReadAllText($marker) -ceq 'archive-preserved') 'ARCHIVE_ROLLBACK_NOT_BLOCKED'
- [IO.File]::Delete($marker)
-}
-Write-Output 'PG10_2_FUNCTIONAL_JOURNAL_ARCHIVE_ROLLBACK_GATE=PASS_FORWARD_REQUIRED'
 $script:listenerUp=$true
 $script:listenerPid=1001
 $script:healthOk=$false
@@ -509,7 +488,6 @@ Write-Output 'PG10_2_FUNCTIONAL_VENV_PROCESS_TREE=PASS_OLD_BASE_AND_NEW_DIRECT_C
                 timeout=45, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             for marker in ("PG10_2_FUNCTIONAL_INTERRUPTED_RECOVERY=PASS",
-                           "PG10_2_FUNCTIONAL_JOURNAL_ARCHIVE_ROLLBACK_GATE=PASS",
                            "PG10_2_FUNCTIONAL_CC_RESTART=PASS",
                            "PG10_2_FUNCTIONAL_VENV_PROCESS_TREE=PASS"):
                 self.assertIn(marker, result.stdout)
@@ -539,6 +517,9 @@ Write-Output 'PG10_2_FUNCTIONAL_VENV_PROCESS_TREE=PASS_OLD_BASE_AND_NEW_DIRECT_C
             installer_text = MANIFEST_PATH.with_name("pg10-2-all3-cc-install.ps1").read_text(encoding="utf-8")
             installer_text = installer_text.replace("C:\\V20Lab", "@V20@").replace("C:\\Control Center", "@CC@")
             installer_text = installer_text.replace("@V20@", str(root / "V20Lab")).replace("@CC@", str(root / "Control Center"))
+            python_gate = "$pythonCC=Join-Path $cc 'venv\\Scripts\\python.exe'"
+            self.assertIn(python_gate, installer_text)
+            installer_text = installer_text.replace(python_gate, "$pythonCC=$env:PG_PYTHON", 1)
             self.assertNotIn("C:\\V20Lab", installer_text)
             self.assertNotIn("C:\\Control Center", installer_text)
             admin_gate = "need ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'PG10_2_ADMIN_REQUIRED'"
@@ -557,6 +538,7 @@ $script:tasks=@{}
 foreach($name in @('v20-shallow','v20-obv','v20-inside')){$script:tasks[$name]='Running'}
 $script:listenerUp=$true
 $script:listenerPid=1001
+$script:pythonCC=$env:PG_PYTHON
 $script:brokerCalls=0
 $script:backupCalls=0
 $script:forbiddenCalls=0
@@ -593,7 +575,7 @@ function powershell.exe{
 }
 function Get-CimInstance{
  param($ClassName,$Filter)
- return [pscustomobject]@{ProcessId=$script:listenerPid;ParentProcessId=0;ExecutablePath=(Join-Path $env:PG_ROOT 'Control Center\venv\Scripts\python.exe');CommandLine='python -I -B -m streamlit run v20_app.py --server.port=8502'}
+ return [pscustomobject]@{ProcessId=$script:listenerPid;ParentProcessId=0;ExecutablePath=$script:pythonCC;CommandLine='python -I -B -m streamlit run v20_app.py --server.port=8502'}
 }
 function Get-NetTCPConnection{
  param($LocalAddress,$LocalPort,$State,$ErrorAction)
@@ -701,7 +683,8 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
             environment = os.environ.copy()
             environment.update(PG_ROOT=str(root), PG_PACKAGE=str(package),
                                PG_FULL_INSTALLER=str(installer),
-                               PG_OLD_TARGETS=str(old_targets), PG_SYNTHETIC_ADMIN="1")
+                               PG_OLD_TARGETS=str(old_targets), PG_SYNTHETIC_ADMIN="1",
+                               PG_PYTHON=sys.executable)
             result = subprocess.run(
                 ["powershell.exe", "-noprofile", "-noninteractive",
                  "-executionpolicy", "bypass", "-file", str(script)],
@@ -725,9 +708,56 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
                 path = old_targets / source
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
+            from ControlCenter.deployment.v20_jsonl_history import archives, rotate
+            private = root / "Control Center/data/private"
+            requests = private / "cc07-requests"
+            releases = private / "cc07-release-history"
+            requests.mkdir(parents=True)
+            releases.mkdir(parents=True)
+            request_id = "a" * 32
+            events = (
+                {"schema": "cc.v20.command-journal.v1", "request_id": request_id,
+                 "utc": "2026-12-01T00:00:00+00:00", "phase": "prepared",
+                 "robot": "v20-shallow", "action": "pause"},
+                {"schema": "cc.v20.command-journal.v1", "request_id": request_id,
+                 "utc": "2026-12-01T00:00:01+00:00", "phase": "finished",
+                 "decision": "EXECUTED"},
+            )
+            (requests / (request_id + ".jsonl")).write_text(
+                "".join(json.dumps(row, separators=(",", ":")) + "\n" for row in events),
+                encoding="ascii")
+            release_id = "d" * 32
+            release = {"schema": "cc.v20.release.v1", "approved": True,
+                       "robot": "v20-shallow", "action": "pause", "request_id": release_id,
+                       "actor_sid": "S-1-5-18", "issued_utc": "2026-12-01T00:00:00+00:00",
+                       "expires_utc": "2026-12-01T00:01:30+00:00"}
+            (releases / (release_id + ".json")).write_text(
+                json.dumps(release, separators=(",", ":")) + "\n", encoding="ascii")
+            audit = root / "Control Center/data/control-audit/v20-control.jsonl"
+            audit.parent.mkdir(parents=True)
+            audit_row = {"schema": "cc.v20.audit.v1", "utc": "2026-12-01T00:00:00+00:00",
+                         "request_id": request_id, "robot": "v20-shallow", "action": "pause",
+                         "actor_sid": "S-1-5-18", "phase": "finished", "result": "verified_pause"}
+            audit.write_text(json.dumps(audit_row, separators=(",", ":")) + "\n", encoding="ascii")
+            rotate(audit)
+            self.assertEqual(len(archives(audit, "v20-control", verify=True)), 1)
+            for robot in ("shallow", "obv", "inside"):
+                state = root / "V20Lab/robots" / robot / "state/v20-real-intents.sqlite3"
+                state.parent.mkdir(parents=True, exist_ok=True)
+                state.write_bytes(b"synthetic durable SQLite\x00" + robot.encode("ascii"))
+                active = state.parent.parent / "logs/live-m15.jsonl"
+                active.parent.mkdir(parents=True, exist_ok=True)
+                row = {"robot": "v20-" + robot, "state": "HALTED_NO_NEW_ENTRIES",
+                       "utc": "2026-12-01T00:00:00+00:00"}
+                active.write_text(json.dumps(row, separators=(",", ":")) + "\n", encoding="ascii")
+                rotate(active, robot="v20-" + robot)
+                self.assertEqual(len(archives(active, "live-m15", verify=True)), 1)
             installer_text = MANIFEST_PATH.with_name("pg10-2-all3-cc-install.ps1").read_text(encoding="utf-8")
             installer_text = installer_text.replace("C:\\V20Lab", "@V20@").replace("C:\\Control Center", "@CC@")
             installer_text = installer_text.replace("@V20@", str(root / "V20Lab")).replace("@CC@", str(root / "Control Center"))
+            python_gate = "$pythonCC=Join-Path $cc 'venv\\Scripts\\python.exe'"
+            self.assertIn(python_gate, installer_text)
+            installer_text = installer_text.replace(python_gate, "$pythonCC=$env:PG_PYTHON", 1)
             admin_gate = "need ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'PG10_2_ADMIN_REQUIRED'"
             installer_text = installer_text.replace(
                 admin_gate, "need ($env:PG_SYNTHETIC_ADMIN -ceq '1') 'PG10_2_ADMIN_REQUIRED'", 1)
@@ -743,6 +773,7 @@ $script:tasks=@{}
 foreach($name in @('v20-shallow','v20-obv','v20-inside')){$script:tasks[$name]='Running'}
 $script:listenerUp=$true
 $script:listenerPid=1001
+$script:pythonCC=$env:PG_PYTHON
 $script:brokerCalls=0
 $script:backupCalls=0
 $script:forbiddenCalls=0
@@ -775,7 +806,7 @@ function powershell.exe{
 }
 function Get-CimInstance{
  param($ClassName,$Filter)
- return [pscustomobject]@{ProcessId=$script:listenerPid;ParentProcessId=0;ExecutablePath=(Join-Path $env:PG_ROOT 'Control Center\venv\Scripts\python.exe');CommandLine='python -I -B -m streamlit run v20_app.py --server.port=8502'}
+ return [pscustomobject]@{ProcessId=$script:listenerPid;ParentProcessId=0;ExecutablePath=$script:pythonCC;CommandLine='python -I -B -m streamlit run v20_app.py --server.port=8502'}
 }
 function Get-NetTCPConnection{
  param($LocalAddress,$LocalPort,$State,$ErrorAction)
@@ -819,18 +850,88 @@ foreach($name in @('v20-shallow','v20-obv','v20-inside')){
 }
 [IO.Directory]::CreateDirectory((Join-Path $cc 'venv\Scripts'))|Out-Null
 [IO.File]::WriteAllText((Join-Path $cc 'venv\Scripts\python.exe'),'synthetic-runtime',[Text.UTF8Encoding]::new($false))
-$durable=@{}
-foreach($path in @(
- (Join-Path $v20 'robots\shallow\state\v20-real-intents.sqlite3'),
- (Join-Path $cc 'data\control-audit\v20-control.jsonl'))){
- [IO.Directory]::CreateDirectory((Split-Path $path -Parent))|Out-Null
- [IO.File]::WriteAllText($path,'durable-original',[Text.UTF8Encoding]::new($false))
- $durable[$path]=[IO.File]::ReadAllBytes($path)
+$robots=@('v20-shallow','v20-obv','v20-inside')
+function snapshot-history{
+ $result=@{}
+ $folders=@((Join-Path $cc 'data\private'),(Join-Path $cc 'data\control-audit'))
+ foreach($name in $robots){
+  $slug=$name.Substring(4)
+  $folders+=(Join-Path $v20 ('robots\'+$slug+'\logs\archive'))
+  foreach($path in @((Join-Path $v20 ('robots\'+$slug+'\state\v20-real-intents.sqlite3')),(Join-Path $v20 ('robots\'+$slug+'\safety\stage8-trading-kill-switch.json')))){
+   $result[$path]=[IO.File]::ReadAllBytes($path)
+  }
+ }
+ foreach($folder in $folders){
+  if(Test-Path -LiteralPath $folder){foreach($file in @(Get-ChildItem -LiteralPath $folder -File -Recurse)){$result[$file.FullName]=[IO.File]::ReadAllBytes($file.FullName)}}
+ }
+ return $result
 }
+function assert-history-unchanged($snapshot){
+ $current=snapshot-history
+ need ($current.Count -eq $snapshot.Count) 'HISTORY_FILE_COUNT_CHANGED'
+ foreach($path in $snapshot.Keys){
+  need ($current.ContainsKey($path)) ('HISTORY_FILE_REMOVED_'+$path)
+  need (([Convert]::ToBase64String($current[$path])) -ceq ([Convert]::ToBase64String($snapshot[$path]))) ('HISTORY_BYTES_CHANGED_'+$path)
+ }
+}
+function write-known-request([string]$id,[string]$decision){
+ $path=Join-Path $cc ('data\private\cc07-requests\'+$id+'.jsonl')
+ $rows=@(
+  [ordered]@{schema='cc.v20.command-journal.v1';request_id=$id;utc='2026-12-01T00:00:00+00:00';phase='prepared';robot='v20-shallow';action='pause'},
+  [ordered]@{schema='cc.v20.command-journal.v1';request_id=$id;utc='2026-12-01T00:00:01+00:00';phase='finished';decision=$decision}
+ )
+ $text=(@($rows|ForEach-Object {$_|ConvertTo-Json -Compress}) -join "`n")+"`n"
+ [IO.File]::WriteAllText($path,$text,[Text.UTF8Encoding]::new($false))
+}
+function write-release-history([string]$id){
+ $row=[ordered]@{schema='cc.v20.release.v1';approved=$true;robot='v20-shallow';action='pause';request_id=$id;actor_sid='S-1-5-18';issued_utc='2026-12-01T00:00:00+00:00';expires_utc='2026-12-01T00:01:30+00:00'}
+ $path=Join-Path $cc ('data\private\cc07-release-history\'+$id+'.json')
+ [IO.File]::WriteAllText($path,(($row|ConvertTo-Json -Compress)+"`n"),[Text.UTF8Encoding]::new($false))
+}
+function rotate-jsonl([string]$active,[string]$robot){
+ $code="import runpy,sys;namespace=runpy.run_path(sys.argv[1]);namespace['rotate'](sys.argv[2],robot=(sys.argv[3] if len(sys.argv)>3 and sys.argv[3] else None))"
+ try{
+  $ErrorActionPreference='Continue'
+  $output=@(& $script:pythonCC -I -B -c $code (Join-Path $panel 'deployment\v20_jsonl_history.py') $active $robot 2>&1)
+  $exitCode=$LASTEXITCODE
+ }finally{$ErrorActionPreference='Stop'}
+ need ($exitCode -eq 0) ('FIXTURE_ROTATION_FAILED_'+($output -join '|'))
+}
+function append-compatible-history([string]$requestId,[string]$releaseId,[string]$decision){
+ write-known-request $requestId $decision
+ write-release-history $releaseId
+ $audit=Join-Path $cc 'data\control-audit\v20-control.jsonl'
+ $row=[ordered]@{schema='cc.v20.audit.v1';utc=[datetimeoffset]::UtcNow.ToString('o');request_id=$requestId;robot='v20-shallow';action='pause';actor_sid='S-1-5-18';phase='finished';result='verified_pause'}
+ [IO.File]::AppendAllText($audit,(($row|ConvertTo-Json -Compress)+"`n"),[Text.UTF8Encoding]::new($false))
+ rotate-jsonl $audit ''
+ foreach($name in $robots){
+  $active=Join-Path $v20 ('robots\'+$name.Substring(4)+'\logs\live-m15.jsonl')
+  $row=[ordered]@{utc=[datetimeoffset]::UtcNow.ToString('o');robot=$name;state='HALTED_NO_NEW_ENTRIES'}
+  [IO.File]::AppendAllText($active,(($row|ConvertTo-Json -Compress)+"`n"),[Text.UTF8Encoding]::new($false))
+  rotate-jsonl $active $name
+ }
+}
+function write-resolved-request([string]$id){
+ $path=Join-Path $cc ('data\private\cc07-requests\'+$id+'.jsonl')
+ $row=[ordered]@{schema='cc.v20.command-journal.v1';request_id=$id;utc=[datetimeoffset]::UtcNow.ToString('o');phase='resolved';robot='v20-shallow';action='pause';resolution='OPERATOR_TASK_SWITCH_AUDIT_AND_BROKER_RECONCILED_NO_RETRY'}
+ [IO.File]::AppendAllText($path,(($row|ConvertTo-Json -Compress)+"`n"),[Text.UTF8Encoding]::new($false))
+}
+function assert-command-history-refused([string]$path){
+ $snapshot=snapshot-history
+ $transactionBefore=[IO.File]::ReadAllBytes((Join-Path $backup 'transaction.json'))
+ $refused=$false
+ try{& $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $backup}catch{$refused=$_.Exception.Message -match 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'}
+ need $refused 'PENDING_UNKNOWN_OR_INVALID_COMMAND_HISTORY_ACCEPTED'
+ assert-history-unchanged $snapshot
+ need (([Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $backup 'transaction.json')))) -ceq ([Convert]::ToBase64String($transactionBefore))) 'REFUSAL_CHANGED_TRANSACTION'
+ need ($script:listenerUp -and @($script:tasks.Values|Where-Object {$_ -ne 'Running'}).Count -eq 0) 'REFUSAL_STOPPED_RUNTIME'
+ need ((identity-state) -ceq 'OLD') 'REFUSAL_CHANGED_CODE_STATE'
+}
+$durable=snapshot-history
 $release=$manifest
 $PackageRoot=$env:PG_PACKAGE
 $manifestPath=Join-Path $PackageRoot 'pg10-2-release-manifest.json'
-$pythonCC=Join-Path $cc 'venv\Scripts\python.exe'
+$pythonCC=$env:PG_PYTHON
 $pythonBaseCC=Join-Path $cc 'runtime\python312\python.exe'
 $ccMutex=$null
 $ccMutexHeld=$false
@@ -860,24 +961,50 @@ $tx=Get-Content -LiteralPath (Join-Path $backup 'transaction.json') -Raw|Convert
 need ($tx.status -ceq 'COMPLETED' -and $tx.coherent_before -eq $true) 'COHERENT_INSTALL_NOT_COMPLETED'
 $backupDoc=Get-Content -LiteralPath (Join-Path $backup 'backup.json') -Raw|ConvertFrom-Json
 need ($backupDoc.coherent_before -eq $true) 'BASE12_BACKUP_NOT_COHERENT'
+assert-history-unchanged $durable
+append-compatible-history 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee' 'REFUSED_PREFLIGHT'
+$durable=snapshot-history
 & $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $backup
 need ((identity-state) -ceq 'OLD') 'BASE12_NOT_OLD_AFTER_ROLLBACK'
 $rollbackTx=Get-Content -LiteralPath (Join-Path $backup 'transaction.json') -Raw|ConvertFrom-Json
 need ($rollbackTx.status -ceq 'ROLLED_BACK') 'ROLLBACK_NOT_COMPLETED'
+assert-history-unchanged $durable
+append-compatible-history 'cccccccccccccccccccccccccccccccc' 'ffffffffffffffffffffffffffffffff' 'EXECUTED'
+$durable=snapshot-history
 & $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $backup
 need ((identity-state) -ceq 'OLD') 'BASE12_NOT_OLD_AFTER_RECOVER'
 $recoverTx=Get-Content -LiteralPath (Join-Path $backup 'transaction.json') -Raw|ConvertFrom-Json
 need ($recoverTx.status -ceq 'RECOVERED') 'RECOVER_NOT_COMPLETED'
+assert-history-unchanged $durable
+Write-Output 'PG10_2_BASE12_HISTORY_APPEND_PRESERVATION=PASS'
 foreach($path in $oldBytes.Keys){
  need (([Convert]::ToBase64String([IO.File]::ReadAllBytes($path))) -ceq
        [Convert]::ToBase64String($oldBytes[$path])) ('BASE12_BYTES_NOT_RESTORED_'+$path)
 }
-foreach($path in $durable.Keys){
- need (([Convert]::ToBase64String([IO.File]::ReadAllBytes($path))) -ceq
-       [Convert]::ToBase64String($durable[$path])) ('DURABLE_DATA_CHANGED_'+$path)
-}
 need ($script:forbiddenCalls -eq 0) 'ARM_OR_HALT_OBSERVED'
 Write-Output 'PG10_2_BASE12_OLD_NEW_ROLLBACK_RECOVER=PASS_COHERENT_SHARED_EXECUTION'
+$unknownId='00000000000000000000000000000001'
+$unknownPath=Join-Path $cc ('data\private\cc07-requests\'+$unknownId+'.jsonl')
+write-known-request $unknownId 'FAILED_UNKNOWN'
+assert-command-history-refused $unknownPath
+write-resolved-request $unknownId
+assert-restore-compatible
+$interruptedId='00000000000000000000000000000002'
+$interruptedPath=Join-Path $cc ('data\private\cc07-requests\'+$interruptedId+'.jsonl')
+$interrupted=[ordered]@{schema='cc.v20.command-journal.v1';request_id=$interruptedId;utc=[datetimeoffset]::UtcNow.ToString('o');phase='prepared';robot='v20-shallow';action='pause'}
+[IO.File]::WriteAllText($interruptedPath,(($interrupted|ConvertTo-Json -Compress)+"`n"),[Text.UTF8Encoding]::new($false))
+assert-command-history-refused $interruptedPath
+write-resolved-request $interruptedId
+assert-restore-compatible
+$corruptId='00000000000000000000000000000003'
+$corruptPath=Join-Path $cc ('data\private\cc07-requests\'+$corruptId+'.jsonl')
+[IO.File]::WriteAllText($corruptPath,'{"schema":"incompatible"}'+"`n",[Text.UTF8Encoding]::new($false))
+assert-command-history-refused $corruptPath
+[IO.File]::Move($corruptPath,$corruptPath+'.rejected')
+$invalidArchive=Join-Path $v20 'robots\shallow\logs\archive\live-m15-incompatible.jsonl'
+[IO.File]::WriteAllText($invalidArchive,'incompatible-archive',[Text.UTF8Encoding]::new($false))
+assert-command-history-refused $invalidArchive
+Write-Output 'PG10_2_BASE12_PENDING_UNKNOWN_HISTORY_GUARDS=PASS'
 $liveItem=@($manifest.files|Where-Object {$_.source_path -ceq 'V20_TradingSystem_M15/v20_runtime/finam_live.py'})[0]
 $livePath=target 'v20_runtime' $liveItem.source_path
 $launcherItem=@($manifest.files|Where-Object {$_.role -ceq 'LAUNCHER'})[0]
@@ -915,7 +1042,8 @@ Write-Output 'PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS'
             environment = os.environ.copy()
             environment.update(PG_ROOT=str(root), PG_PACKAGE=str(package),
                                PG_FULL_INSTALLER=str(installer),
-                               PG_OLD_TARGETS=str(old_targets), PG_SYNTHETIC_ADMIN="1")
+                               PG_OLD_TARGETS=str(old_targets), PG_SYNTHETIC_ADMIN="1",
+                               PG_PYTHON=sys.executable)
             result = subprocess.run(
                 ["powershell.exe", "-noprofile", "-noninteractive",
                  "-executionpolicy", "bypass", "-file", str(script)],
@@ -923,6 +1051,8 @@ Write-Output 'PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS'
                 timeout=90, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PG10_2_BASE12_OLD_NEW_ROLLBACK_RECOVER=PASS_COHERENT_SHARED_EXECUTION", result.stdout)
+            self.assertIn("PG10_2_BASE12_HISTORY_APPEND_PRESERVATION=PASS", result.stdout)
+            self.assertIn("PG10_2_BASE12_PENDING_UNKNOWN_HISTORY_GUARDS=PASS", result.stdout)
             self.assertIn("PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS", result.stdout)
 
     def test_windows_real_git_lf_crlf_installed_identity_and_exact_restore(self):

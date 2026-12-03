@@ -272,23 +272,31 @@ function assert-targets-known($backup){
     }
 }
 function assert-restore-compatible{
-    $private=Join-Path $cc 'data\private'
-    foreach($name in @('cc07-requests','cc07-release-history')){
-        $folder=Join-Path $private $name
-        if((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -File).Count -gt 0){
-            throw 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'
-        }
-    }
-    $auditArchive=Join-Path $cc 'data\control-audit\archive'
-    if((Test-Path -LiteralPath $auditArchive) -and @(Get-ChildItem -LiteralPath $auditArchive -File).Count -gt 0){
-        throw 'PG10_2_ROLLBACK_ROTATED_AUDIT_FORWARD_RECOVERY_REQUIRED'
-    }
-    foreach($name in $robots){
-        $archive=Join-Path $v20 ('robots\'+$name.Substring(4)+'\logs\archive')
-        if((Test-Path -LiteralPath $archive) -and @(Get-ChildItem -LiteralPath $archive -File).Count -gt 0){
-            throw 'PG10_2_ROLLBACK_ROTATED_LIVE_LOG_FORWARD_RECOVERY_REQUIRED'
-        }
-    }
+    $code=@'
+import importlib.util, pathlib, sys
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+try:
+    admin = load('pg10_restore_admin', sys.argv[1])
+    admin.RELEASE = pathlib.Path(sys.argv[2])
+    if admin.recovery_status() != {'decision': 'RECOVERY_CLEAR'}:
+        raise ValueError('RECOVERY_REQUIRED')
+    cc = pathlib.Path(sys.argv[2]).parents[2]
+    v20 = pathlib.Path(sys.argv[3])
+    history = load('pg10_restore_history', str(cc / 'v20-preview-d80f2446/deployment/v20_jsonl_history.py'))
+    inputs = [(cc / 'data/control-audit/v20-control.jsonl', 'v20-control')]
+    inputs += [(v20 / 'robots' / slug / 'logs/live-m15.jsonl', 'live-m15') for slug in ('shallow', 'obv', 'inside')]
+    for active, stem in inputs:
+        history.archives(active, stem, verify=True)
+except Exception:
+    raise SystemExit(1) from None
+print('RECOVERY_CLEAR')
+'@
+    $status=@(& $pythonCC -I -B -c $code (Join-Path $panel 'v20_admin_control.py') (Join-Path $cc 'data\private\cc07-v20-release.json') $v20 2>&1)
+    need ($LASTEXITCODE -eq 0 -and $status.Count -eq 1 -and $status[0] -ceq 'RECOVERY_CLEAR') 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'
 }
 function cc-process([int]$processId){
     $rows=@(Get-CimInstance Win32_Process -Filter ('ProcessId='+$processId))
@@ -488,9 +496,9 @@ assert-targets-known $backup
 all-halted
 $state=identity-state
 broker-flat-for-state $state $tx.id
-assert-restore-compatible
 try{
     enter-command-quiescence
+    assert-restore-compatible
     [void](stop-cc)
     stop-all
     broker-flat-for-state $state $tx.id
