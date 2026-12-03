@@ -61,7 +61,7 @@ need ($ap.schema -eq 'v20.08.4.live_authorization.v1' -and
       $ap.owner_approved -eq $true -and $ap.risk_fraction -eq '0.015') 'V20_LIVE_APPROVAL_INVALID'
 foreach($spec in @(
     @('finam_execution.py','40ebb639cb012700e5d347ceb74fb6e2404c9607'),
-    @('finam_live.py','bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5')
+    @('finam_live.py','8dc980aa483846302dd5268672de33eb4d79a96c')
 )){
     $item=Join-Path $live ('V20_TradingSystem_M15\v20_runtime\'+$spec[0])
     need (Test-Path -LiteralPath $item -PathType Leaf) 'V20_LIVE_MODULE_MISSING'

@@ -233,11 +233,13 @@ class OvernightProtect3Tests(unittest.TestCase):
                 "Open": 9836.0, "High": 9896.9, "Low": 9831.8,
                 "Close": 9883.0, "Volume": 31995}]),
             Decimal("9883.0"), at0945)
-        with self.assertRaisesRegex(
-                TP6Protect3Unsafe, "PRECONDITIONS_UNVERIFIED"):
-            self.prepare(f, first_trigger, at0945, self.quote(at0945))
+        review, plan = self.prepare(f, first_trigger, at0945)
+        self.assertEqual(review.status, "PROTECT3_REPLACE_WINDOW_PENDING_NO_CHANGE")
+        self.assertIsNone(plan)
+        f.reader.api._request.assert_not_called()
         f.reader.api.cancel_order.assert_not_called()
         f.reader.api.place_sltp_order.assert_not_called()
+        f.store.put.assert_not_called()
 
         at1000 = datetime(2026, 12, 3, 7, 0, 15, tzinfo=timezone.utc)
         next_trigger = V20M15Boundary(

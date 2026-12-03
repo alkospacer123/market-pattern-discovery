@@ -19,7 +19,10 @@ from TradingSystemLab.stage8_robot.production_runtime import RuntimeAction
 from TradingSystemLab.stage8_robot.protective_stop_contract import (
     percent_position_stop_payload, ProtectiveStopContractError,
 )
-from .tp6_protect3 import TP6Levels, TP6Protect3Unsafe, sltp_tp6_fields, levels_from_finam_fills
+from .tp6_protect3 import (
+    TP6Levels, TP6Protect3Unsafe, ProtectionReview, sltp_tp6_fields,
+    levels_from_finam_fills,
+)
 
 
 def prepare_r070_linked_sltp_draft(
@@ -772,6 +775,13 @@ def read_r070_protect3_quote_from_finam(
         direction=direction, observed_utc=observed, tick=tick)
 
 
+def _replacement_window_open(at_msk) -> bool:
+    from datetime import datetime
+
+    return (isinstance(at_msk, datetime) and at_msk.tzinfo is None
+            and 10 <= at_msk.hour < 18)
+
+
 def plan_r070_protect3_cancel_first(
     *, levels: TP6Levels, review, observed_position: int,
     orders: tuple[BrokerOrderView, ...], old_wire: dict,
@@ -792,7 +802,7 @@ def plan_r070_protect3_cancel_first(
             or not isinstance(m15_boundary_msk, datetime)
             or m15_boundary_msk.tzinfo is not None
             or review.eligible_m15_open_msk != m15_boundary_msk
-            or not 10 <= m15_boundary_msk.hour < 18
+            or not _replacement_window_open(m15_boundary_msk)
             or not isinstance(old_wire, dict)):
         raise TP6Protect3Unsafe("R070_PROTECT3_PRECONDITIONS_UNVERIFIED")
     old = verify_r070_linked_sltp(
@@ -905,6 +915,8 @@ def prepare_r070_protect3_from_v20_readonly(
         currently_proved_stop=levels.initial_stop)
     if review.status != "LOCK_1R_DUE_NEXT_M15_BROKER_REPLACE_BLOCKED":
         return review, None
+    if not _replacement_window_open(boundary.at_msk):
+        return ProtectionReview("PROTECT3_REPLACE_WINDOW_PENDING_NO_CHANGE", None, None), None
     price = (
         read_r070_protect3_quote_from_finam(
             reader=reader, symbol=symbol, direction=levels.direction,

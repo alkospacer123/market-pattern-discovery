@@ -63,7 +63,7 @@ def old_launcher_bytes():
         (b"# Existing owner authorization remains bound to its original approved source.\n", b""),
         (b"40ebb639cb012700e5d347ceb74fb6e2404c9607",
          b"0fc4c454d55f37e4e87fd74e3370cbc1ad83b53f"),
-        (b"bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5",
+        (b"8dc980aa483846302dd5268672de33eb4d79a96c",
          b"5d30270d3936fb52f58a61aa3abbf070d7df6b57"),
         (b"    $relative='V20_TradingSystem_M15/v20_runtime/'+$spec[0]\n"
          b"    $actual=(& git.exe -c core.autocrlf=false hash-object --path=$relative -- $item).Trim().ToLowerInvariant()\n"
@@ -139,7 +139,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(manifest["baseline_commit"],
                          "568b339a1bb3ebc3f025d74762ae66c344278be9")
         self.assertEqual([row["order"] for row in manifest["ordered_patches"]],
-                         list(range(1, 13)))
+                         list(range(1, 14)))
         for row in manifest["ordered_patches"]:
             data = canonical(ROOT / row["source_path"])
             raw, blob = identities(data)
@@ -164,7 +164,7 @@ class ReleaseTests(unittest.TestCase):
             package[MANIFEST_PATH.name] = canonical(MANIFEST_PATH)
             self.assertIn("ControlCenter/cc/v20_contract.py", package)
             self.assertEqual(manifest["files"][0]["raw_git_blob"],
-                             "bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5")
+                             "8dc980aa483846302dd5268672de33eb4d79a96c")
             self.assertEqual(manifest["files"][1]["raw_git_blob"],
                              "40ebb639cb012700e5d347ceb74fb6e2404c9607")
 
@@ -199,7 +199,7 @@ class ReleaseTests(unittest.TestCase):
         manual = canonical(ROOT / "ControlCenter/cc/v20_manual_export.py").decode()
         installer = canonical(RELEASE / "pg10-2-all3-cc-install.ps1").decode()
         self.assertIn(by_role["DERIVED_BASE_PLUS_12"]["filtered_git_blob"], launcher)
-        self.assertIn("bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5", launcher)
+        self.assertIn("8dc980aa483846302dd5268672de33eb4d79a96c", launcher)
         self.assertIn("40ebb639cb012700e5d347ceb74fb6e2404c9607", launcher)
         self.assertIn("dd55f201b3e9a92ce5fa3f927289f5a5ef89366d", launcher)
         self.assertIn(by_role["LAUNCHER"]["filtered_git_blob"], controller)
@@ -255,10 +255,11 @@ class ReleaseTests(unittest.TestCase):
                  "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.Incident20261201DerivedWorkerTests",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.LiveAdmissionTests.test_20261106_second_position_gets_stop_before_prior_protected_entry_halt",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_3_flat_recovery",
-                 "V20_TradingSystem_M15.v20_runtime.tests.test_r070_overnight_session"],
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_r070_overnight_session",
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_4_derived_halt_recovery"],
                 cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 24 tests", result.stderr)
+            self.assertIn("Ran 38 tests", result.stderr)
 
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":
@@ -668,7 +669,7 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
                 "old-execution-crlf": (old[execution].replace(b"\n", b"\r\n"),
                                        "36fc779e3a41e3cbe992d88de9802b2b237e17e6"),
                 "new-live": (derived[live],
-                             "bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5"),
+                             "8dc980aa483846302dd5268672de33eb4d79a96c"),
                 "new-execution": (derived[execution],
                                   "40ebb639cb012700e5d347ceb74fb6e2404c9607"),
             }
