@@ -2,7 +2,7 @@
 
 # V20_TradingSystem_M15 — LIVE сопровождение и исследовательские ограничения
 
-**02.12.2026 — PG10.3.4 CURRENT:** принятый #630 recovery Inside выполнен штатно, `PROTECT3_UNPROTECTED_OR_UNKNOWN` снят только после FLAT/gates с сохранением истории; `LIVE_ARMED_3_OF_3` подтверждён фактическим stock ARM и свежими циклами/FINAM. Новая начальная точка PG10.7 — `2026-12-02T08:01:57.773551Z` / `02.12.2026 11:01:57.773551 МСК`; Independent Recovery не ранее 09.12.2026 11:01:57.773551 МСК при семи последовательных подтверждённых безаварийных сутках. Фактический CC Refresh 02.12 отклонён `CC02_CYCLE_CODE_INVALID` из-за transient `FAULT_FinamTimeout`, текущий CC UI PASS не заявляется; торговые facts получены отдельно. Текущие facts/backups — профильные STATUS/JOURNAL, CC SOURCE MAP. Ниже историческая запись 20.11 сохранена и не отменяет свежие сверки.
+**Актуальное INSTALLED/LIVE состояние и точка наблюдения PG10.7:** только [профильный STATUS](STATUS.md) и новые записи [JOURNAL](JOURNAL.md); фактические backups и CC identities — CC SOURCE MAP. Ниже исторические записи сохранены и не заменяют свежие сверки.
 
 **АКТУАЛЬНО с 20.11.2026 (исторический installed срез):** релиз V20 R088 без EXT2 физически установлен на Intel для Shallow/OBV/Inside; подтверждено `V20_ALL3_PREPOST_PROTECT3_FIX=PASS_3_RUNNING_HALTED_FRESH_CYCLES`. ARMED после установки через Control Center пока не подтверждён операторским выводом. Источник текущих параметров, кодовых SHA, наличия патчей, оговорок по Protect3 и процедуры: [V20-08/LIVE_RELEASE_R088_20261120_RU.md](V20-08/LIVE_RELEASE_R088_20261120_RU.md). **Эта запись имеет приоритет над историческими ниже формулировками TIME3, LIVE OFF и EXT2.** Не объявлять Control Center/ARMED PASS без факта. Никогда не использовать Git Merge как сигнал перезапускать торговлю.
 
@@ -17,7 +17,7 @@
 
 Перед анализом ENTRY, INITIAL_SLTP, Protect3, HOLD5, cancel-after-flat или reconciliation применяй [единый контракт](../recovery/CRITICAL_OPERATIONS_CONTRACT.md), особенно `COC-V20-*`. Восстанавливай фактический BASE→DERIVED path и собственные gates каждой операции. Не выводи разрешение или запрет из одного ARMED/HALTED, не смешивай switch HALTED с durable `execution_halt`; расхождение SOURCE и матрицы — `SOURCE_DRIFT`/STOP.
 
-**Решение владельца 26.11.2026:** сохранить сигналы и R088 60/30/45 + TP6 + Protect3 + HOLD5, EXT2 OFF, Market NEXT_OPEN. После 1–2 месяцев фактической торговой статистики рассмотреть лимитные входы, без автоматической смены. #601 — принятый SOURCE-кандидат диагностического журналирования Protect3, не установлен; подготовить единый пакет Shallow/OBV/Inside с installed identities, SHA/pins, offline regressions, backup/rollback и отдельным разрешением на установку, READONLY postflight. Историческая внутренняя причина 20.11 UNKNOWN. Не менять торговую логику или ARM ради квалификации.
+**Решение владельца 26.11.2026:** сохранить сигналы и R088 60/30/45 + TP6 + Protect3 + HOLD5, EXT2 OFF, Market NEXT_OPEN. После 1–2 месяцев фактической торговой статистики рассмотреть лимитные входы, без автоматической смены. Фактическая установка #601 и последующих пакетов — по [STATUS](STATUS.md) и [JOURNAL](JOURNAL.md); любые новые пакеты Shallow/OBV/Inside требуют installed identities, SHA/pins, offline regressions, backup/rollback и отдельного разрешения на установку, READONLY postflight. Историческая внутренняя причина 20.11 UNKNOWN. Не менять торговую логику или ARM ради квалификации.
 
 ## Действующие дополнительные инженерные инварианты (27.11.2026)
 
