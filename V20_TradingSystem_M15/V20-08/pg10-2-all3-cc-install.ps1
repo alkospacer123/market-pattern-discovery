@@ -132,14 +132,18 @@ function start-halted{
 function installed-identity($item,[string]$path){
     $bytes=[IO.File]::ReadAllBytes($path)
     $raw=raw-blob $path
+    $filtered=filtered-blob $path ([string]$item.source_path)
+    $old=@($item.accepted_installed_filtered|Where-Object {$_ -cne $item.filtered_git_blob})
+    $sharedOld=(($item.PSObject.Properties.Name -contains 'accepted_installed_old_raw' -and
+                @($item.accepted_installed_old_raw) -ccontains $raw) -or
+               $old -ccontains $filtered)
     if($raw -ceq $item.raw_git_blob){
         need ((sha256 $bytes) -ceq $item.raw_sha256) 'PG10_2_CANONICAL_PACKAGE_IDENTITY_CONTRADICTION'
+        if($sharedOld){return 'SHARED'}
         return 'NEW'
     }
     if(($item.PSObject.Properties.Name -contains 'accepted_installed_old_raw') -and
        @($item.accepted_installed_old_raw) -ccontains $raw){return 'OLD'}
-    $filtered=filtered-blob $path ([string]$item.source_path)
-    $old=@($item.accepted_installed_filtered|Where-Object {$_ -cne $item.filtered_git_blob})
     if($old -ccontains $filtered){return 'OLD'}
     return 'UNKNOWN'
 }
@@ -152,8 +156,8 @@ function verify-installed([bool]$requireNew){
         }
         plain $path
         $actual=installed-identity $item $path
-        if($requireNew){need ($actual -ceq 'NEW') ('PG10_2_NEW_IDENTITY_MISMATCH_'+$path)}
-        else{need ($actual -in @('OLD','NEW')) ('PG10_2_UNKNOWN_INSTALLED_IDENTITY_'+$path)}
+        if($requireNew){need ($actual -in @('NEW','SHARED')) ('PG10_2_NEW_IDENTITY_MISMATCH_'+$path)}
+        else{need ($actual -in @('OLD','NEW','SHARED')) ('PG10_2_UNKNOWN_INSTALLED_IDENTITY_'+$path)}
     }
 }
 function backup-record($backup,[string]$id){
@@ -237,8 +241,8 @@ function identity-state{
         $path=target 'v20_runtime' ([string]$item.source_path)
         if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
         $actual=installed-identity $item $path
-        $old=$old -and $actual -ceq 'OLD'
-        $new=$new -and $actual -ceq 'NEW'
+        $old=$old -and $actual -in @('OLD','SHARED')
+        $new=$new -and $actual -in @('NEW','SHARED')
     }
     if($new){return 'NEW'}
     if($old){return 'OLD'}
