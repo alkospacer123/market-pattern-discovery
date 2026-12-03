@@ -1,13 +1,10 @@
 # Kimi knowledge project — Control Center V20
 
-**Статус 27.11.2026: FULL_PARITY_OWNER_ADMITTED.** Действующий допуск и пределы — в Roadmap и Recovery STATUS; предыдущие датированные экзаменационные ограничения не действуют. Общие COC и разрешения на конкретные операции сохраняются.
+**Рабочий навигатор GPT/Kimi.** Это навигация, не техническая методика и не permission. Актуальные INSTALLED/LIVE facts находятся только в STATUS/JOURNAL и не копируются сюда.
 
-**Рабочий навигатор, 27.11.2026.** Навигатор GPT/Kimi, не новая методика и не permission.
+1. Начало: [общий AGENTS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/AGENTS.md), [CC STATUS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/STATUS.md), [JOURNAL](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/JOURNAL.md). Repository-relative paths: `AGENTS.md`, `ControlCenter/STATUS.md`, `ControlCenter/JOURNAL.md`.
+2. Профиль: [паспорт](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/PROJECT_PASSPORT_CONTROL_CENTER.md), [Start Here](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md), [CC-07](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_CC07_COMMAND_CONTRACT.md), [CC-08](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_CC08_OPERATIONS.md), [data/security/tests](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_DATA_SECURITY_TESTS.md). Paths: `recovery/PROJECT_PASSPORT_CONTROL_CENTER.md`, `ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md`, `ControlCenter/docs/V20_CC07_COMMAND_CONTRACT.md`, `ControlCenter/docs/V20_CC08_OPERATIONS.md`, `ControlCenter/docs/V20_DATA_SECURITY_TESTS.md`.
+3. Критические операции: [COC](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/CRITICAL_OPERATIONS_CONTRACT.md); передача: [HANDOFF](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/kimi/EXAM_AND_HANDOFF.md). Paths: `recovery/CRITICAL_OPERATIONS_CONTRACT.md`, `recovery/kimi/EXAM_AND_HANDOFF.md`.
+4. Программа и общий контекст: [Roadmap](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ROADMAP.md), [Recovery STATUS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/STATUS.md). Paths: `ROADMAP.md`, `recovery/STATUS.md`.
 
-1. [Общий AGENTS](../../AGENTS.md), [CC STATUS](../../ControlCenter/STATUS.md), [JOURNAL](../../ControlCenter/JOURNAL.md).
-2. [Паспорт](../PROJECT_PASSPORT_CONTROL_CENTER.md), [Start Here](../../ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md), [CC-07](../../ControlCenter/docs/V20_CC07_COMMAND_CONTRACT.md), [CC-08](../../ControlCenter/docs/V20_CC08_OPERATIONS.md), [data/security/tests](../../ControlCenter/docs/V20_DATA_SECURITY_TESTS.md) — по конкретной задаче.
-3. [COC](../CRITICAL_OPERATIONS_CONTRACT.md) и [контракт диагностики и тестов](../../ControlCenter/docs/V20_DATA_SECURITY_TESTS.md); [HANDOFF](EXAM_AND_HANDOFF.md) для передачи.
-
-READONLY ≠ operator; UNKNOWN не повторять, UI не broker truth, #602 SOURCE ≠ INSTALLED. [Текущая программа](../../ROADMAP.md), [резервный профиль](memory/ControlCenter/README.md). Kimi Code работает только в разрешённом scope.
-
-[Исторический полный профиль до C3](https://github.com/alkospacer123/market-pattern-discovery/blob/2ac85eb5bcdd8757144898b5a27369329f4d125c/recovery/kimi/CONTROL_CENTER.md) — датированные SHA/evidence и exam scope. Установленные Skills/backup не изменены.
+Kimi Chat — READONLY/routing; Kimi Code — техническое исполнение только в разрешённом scope. Merge, deploy, CC-07 actions, Tasks, ARM/HALT и FINAM writes требуют отдельных полномочий; COC и safety gates обязательны. READONLY ≠ operator, UI ≠ broker truth; UNKNOWN не повторять, SOURCE ≠ INSTALLED, HALTED ≠ FLAT.
