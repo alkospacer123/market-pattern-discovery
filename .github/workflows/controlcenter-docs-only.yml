@@ -38,6 +38,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /ControlCenter/
+            /V20_TradingSystem_M15/
             /.github/workflows/
 
       - name: Diff-safe docs and active source allowlist, immutable history, links, privacy
