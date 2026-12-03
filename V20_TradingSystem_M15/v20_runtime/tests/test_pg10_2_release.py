@@ -1,4 +1,5 @@
 """PG10.2 F4: reproducible all-three/CC package and paired rollback contract."""
+import base64
 from hashlib import sha1, sha256
 import io
 import json
@@ -10,11 +11,131 @@ import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE = ROOT / "V20_TradingSystem_M15" / "V20-08"
 MANIFEST_PATH = RELEASE / "pg10-2-release-manifest.json"
+HISTORICAL_CC_BLOBS = {
+    "ef2fa2cd6b0ddfefc920548995274f123c5884bf": (
+        b'c-oa&U3c5K5q;OMK$#cvL}Fz-n-'
+        b'8aMk0LXP&N`AS%gJVw93F}UEv_koB|zKSZT@@j0Hi3&vaRaDA;H05FqpY>2eB+`IPCRbu^?I|Sx;o?ihVxpvk#Xe3<bI3#akwo2('
+        b'OvQc@Zd4u!5@~$s|)n5GC0a3re*RMWR-'
+        b'2r{mq_X%Z$1YQlw(JYy0fDenbgD9TK+QKopxBA%yWwd9#{*=)htg(`TkOcTZOLWEpOwk)OU1Sy826`OMwWQ?c$CQv-'
+        b';vQ&gYiY4Yy85z?PskC)(Sti(*B#XqYWJ!b-'
+        b'U|6^Fel#9@VoF@|tgAODMOlQLVLP)xUb93p9wkuD<}0QacwLI9Ou5U({Dv2_N6{<F%<Wi~)rkwSWWFDlsw}wgvt*fzLczvNs6Ztm'
+        b'lbudA7RnnV9>H{#EO{+lzjqn^jd-'
+        b'd8^Z2L8xS6sD<RVSx^$fWP4r;Z3NRidgLK^WrP@CfCc&$YWUO!15;{4?LwVYQT?{ub<cazx#J7KnUbJ*`;xil5GR+s5lF~6xFarp'
+        b'48<#Yza*=RC0Q=|$CMG|>XN=^?5o1FeF`1)JHLjiYU>g3#;4rY@n=8~ayVGWPJ4@IU5k+LC<jThg;u>Y!8hn;!TmQ*8dE)O;|`R~'
+        b'pq@1V{)=tunM@RvF7A07Sj>gXsqeDOMbad7zN#Zi3pCVKJ9JbH5!zC5%#Q}4_hTzHS!fMW{2=S4!1*O*Ws76Zv$ItG~VVKDQ)48H'
+        b'p3le5wA>;I?j3QxDes+S8S&Z^e<(fbW*3hsttnI|cSvTs2z?)TpO`0MEK=l9<sb1^#ImbvJCBa!F!zmBUX=ed^cJfl35obkILRLt'
+        b'ajC?YOdP+)YKC<=a^|8pLTf--JZWj^H#W+AR!=rIYA26N;wva-ysGjW?C-'
+        b'IFw8agd}XO@>}3gP0?sd7LI!3kt%xltJpk?Ze4uZ|a{<z4vFM4<Bd#aB}MDFzPV;EOLxr#mdT;w}}cDK61-'
+        b'PNWx63yHkv8^}_|nUm#5Z0C`BX;QuKTgk`1A7lluT<0)K)Dc?OQxZ-}b+1&!<PJfw5LcHA)w44!p!a!{Xb`(5h3@-{8y^kt#TeV-'
+        b'3Kqzz~9^>q@I4PDIt?WX~h3Zyk>>O(~NzC*x@KmuRV--38FpXF}USWWlM86_P5NDr*wB#OHX`{lxAS36G#-'
+        b'9ggqf>;WmgPXu%$Uq9_Po~p953{$EvPK^d3KW&BBQEdH%1ESW&vRJZ^-'
+        b';iS!5uFDp~i6E37~HbbdMWrYHd(p^)XcWeyOr9X;!EI=bwg53P+Y7_;67spNW46|3fJjqGZbbJ>i>+9PJvy+s8|Q&%o{njRgxBY7'
+        b'!#F~|l~s%qmOTx~;L4Q_5C{g`sxp$%@1$`$HncD<L<IZ|vrmrAQYUnwqaXM5R$e!tKD!BU>ta|aJchp%3~-'
+        b'p^{PQuf@Mr(&*;5Ovu$dK{bzMXYTFGE5T7!PmL<y-!ke$6fHdD7iwdFvrq@^*xq;#!iK{9aWmCTR{=7kvCkRF7s4^i7ZQ0*^G-'
+        b')rXVZzOoO~|4PmdFiXf798_|ug6u(op-U1T*#41(Xdu=(+cGOfrt|KqVQC)A4cn&d)#$bLI@?0@{a-'
+        b'mbCyOAzkHc+Za=B29NXNaik@mIdmPtF6eYBEI=B41OdIxN6irg+x`ud7kI7pCB65hJlABg!RWFdy)fjBp2FSfPJI?}++rEZI)TI!'
+        b'lqkKqe4`dTHP++z$6PT*Ji~+25?&g$S03%kMN@_&aDrp&w#F|A0B^w`^hk=(f&(`xk<z5)l)n%1d=JD@tNjIIa2-'
+        b'tP0;w4*E~%q1thxJ?X45P+RYsEmQPTZ1(p-'
+        b'JB04#c<^~JIvcz@^J>5&T6)4#&{Z27)PV&cs#cLIf}O4ehgK;aitRXSODKtGy3URRf`NMETmOe1JfuOe0yi$x6wn?n>d)T}e&`4s'
+        b'gIn%tJM`=Z>qcdL<P{rgmys@`s)Ka)lSq%5sAzzja<w90ZVnQHUI1_wC56Gb`=53o-'
+        b'2*!~pN>8wfp_>H)f?`wxwnf~yXM?(slxRkLFljbDwafKECcJ93Y81~=hpo1=72(Uo#n?&2V65zdj!LkXDs6y4Aefd8Yhuh<FQ7^+'
+        b'I41{dB#i-'
+        b'jS`FnR^tOU0v8DoH=MieY)t2Oxu!Zs&L#&uZ(0r;{eZ|KdGe+Ye7>jQr~XT%mB^XK$EaN9lH#h19;#6OHDAdp&m_lT5i^%3w$&xi'
+        b'90MPzn12VS-A4b-'
+        b'xTX~x_D|HE!xvAUZWS4b(BJE0jnm+Y@(PuI;(wV=#%EvIf6d!)>J4V~i}%~`49~#k03d4%2^%N=J2Z#WudugYX^V_1G#Z&*t=2Vb'
+        b'Kt{amS8^>@0Ft_(NpYm7#dJisa{xc6Fp|1m!6?gbfvMc={NA@XE#<=A8i#JV%0gQUfD2^8uF#<>C+`rFo_<7ZH4E06RAxGTDu(Kd'
+        b'Ykh1^+uc=81FO*zY-coao2aQMlZ@9qQWp{(yl>gX<#6a-'
+        b'T$pAeh|%`2JV6PLs<vZ&k$|ibvD?w=#)3tO%n7tG5xwjcXH<&OfP3f_2z-ha^&7!*o?MkE;Z3iB-kgZ6z7ue3<LdAto6SBn0ut(g'
+        b'k`Th|pttwR>R(pG!$g{-wa~9zUU+L<^z|g`XKSg7L~pJ26ldONH8X2#IddditLZ_i2v4&7Cl?=1#_vbdPlNW-wAK!m@uarF>8H`y'
+        b'UsJpBWQJ@WoPMn|H~2?%!Q521`qIV+JG2j8I-3TdN8YS->$&?HGxh#`>0Qix6u5eMjp{zurF$mW&@i?-'
+        b'IJbt|jX_+WGqn}w9;BW3`;^K}2IXw=-fjCRf!hoiE@fDk^-${RuC1UYZuqgLc5xy8<k@x_*4;1*HdL9q(5>zZG<W<cq-sSJ)7MVu'
+        b'D=|A%nlOS&HpDt8G$?<wa&gNG-3!%Zua^mAKcSd@!)RENN<*G$Y`)3^DXsgA&FWRtsI#a;$ssLEloy(6wDFyDO-'
+        b'1gmD{`+Y$<0|n#+(K!?&it-'
+        b'SZiy=LhA?~;<_zE$SqyK0C825sq1#PiGNcx+dJ5xw7V&9&2wM(yPIUTtwl!<cB<>yNnHvXgW&;PGd-lI|7A2joqW-yvC-'
+        b'0M7w;3~lNLd)#OhlK5<a=%MG_|<FB>gCVDVuVe0=XDcV@Qtn>R$Ge`-'
+        b'BUtbT4ARsl9yU8U^K9wEr0_8zLc>G}#O6FxPXSKNAhC;M(?aHfIL|2R0?cS8;Q&|d1RR&DuHT@3wTEH4VgZXFV4lD^2LFXrZi%8O'
+        b'-fI}v76*O-'
+        b'OeHo`hPckC7PQeQjjlDqpF@OY>HlXyMPtZ@8bEB7equNSi(?*+|G8Uf0&UU;7a*tzg~G$2^_a{TLf@@4$wK|Xpjuz@NU>&FK!1Rk'
+        b'}5+_`~b93ZjFMaHB!$%t7Ux3j)girR<q4E17(;4=)63Qr}@>dHl7p#PV}l$Xj0ZX4}3OY0hXMcBTmsmbkLH#8d?fFg56vvC>@B~J'
+        b'6cJHocubX)l&r?(>+sK9mp2e=DXrv'
+    ),
+    "969d9cef2832b5b8ec243ef275de5e63c4e820a2": (
+        b'c-'
+        b'oy>ZF8GQ68^4VF~?S2p^JoN=gskkt0EFkxX7TDWM>nvi$Z8*vq7L^kZtW&{`+<J%pj1Q*g02XGt5kPPfx!*J%eEw{eHK1#4e6{Z0'
+        b'KFMtl-'
+        b'f+&(aOcGu{<9dCB<wDlbZ2SZut`SR`1!;zd;EMTcelmKSVN!lY%Ilvb;CF1TRj4QI)6xh|tw%87J*!{e`ANmtEgQ8p)TKoH-'
+        b'r*0VH;S-go;e(*I((^ftcyts|ZB+rD!eBvc13`Wk#>#$SLcg{L&^4l;eIRlb{XV6;~(LBknS)4DIz(iQBZkMQw8+KQ~PyuU-'
+        b')3r!$IWSJLG6!McT_Q@H2O7!mGCpUEJe|Y3TZUn@7Dc{fVYpbA>w<?NtPiyU^Rm2@BDVCa;(8Sog3Bp!o~Ase0ea4y|97o==TXVa'
+        b'WXY>8)$TC-{TJ+k9Cs6mn>3l}Vd5q_?BMUCm#;M2KSiGD=Um8XtEj9`8$nYKDY$+TAb<6|o~?>J=Av3n$(O4|lJZt-'
+        b'9J~vr6J|5hxIOBDZA59B-x(c7&3tyNACpWZb8fU--T;UHokdH2!tl3M@KqYcTvEXCU>u>*w$>}K3bPFwFK8fa3X}Z4wVa{nOx&kX'
+        b'>OMkg90XG!gK991{>cGM8AdY@bl^@J9sN8ji#%n0o`K;Xz^+6G$VWQ|ObJHr*qH`nm_}p|n6WB2njY`=jt^3>E&PkKddFRAYRk7)'
+        b';?QV~JRjy7v)-#WFJJTM_3`uP^N7!*S1*s=yyCOxuaA!3^xnKYJbu-Sd%a_$_0I8q7x@`}5C-'
+        b'FcI}YKY@A!Rph)?7VAvgv$z$d(^8-kQRHmA<yV|aExb*5fGFUGDjKC?f&6Qk7+1};!7xCIWgf~__S<I?GVxx!z)?wj!H?_TG{>u-'
+        b'O2fn|@J3GIaO$?>M4@BTgw&kkP_AKU~KV;p<|rW5bI?+o!B?A-*py8d+hIUIUtFcH}IKez*<(_-'
+        b'q!csC9{!ji^rKk)nB&>e)MaWHlJBr&o@T58bg(3#>Y9O%7p!^t!l)k$GHbbojI=TjhqgK_RB*Zt`F1Dxl(pGX`J)?b@<7P!BM{b4'
+        b'ZKGKZ(L!1rLIjc+Yj<iPXa)B5FVoc>23<_;#H{oyclfV>oj)do1ED=j*VtMMeZpg{L`81l)R`k<^(@c~@`iJif;wk=yl6{HPLi7V'
+        b'0>1rrp!$(OXyAf<MSrXa<St~(;}!*hS?4J*abD`jVOl4M5HvExr*OLu6i;YfDu{&wz--P$ZkFz`>k@flep=(g3G^92*pf}0q%IxG'
+        b'?4JSptcC>6YYLd45rb5e0hvPBL%frG6SW0={l`oIy_MaE2gZB0UNGVsPGPOwB7F7r8Wvt*$-Fb)h@HFE5}Z;otJqB85NV-WKtV;~'
+        b'_mkovN(rW}Vo<~0XuWkGa6e?SQ%Xo&BU*&6Z>Xtmd7|75-U7rkCv$_*)ruSy2SR}^`1vbz@2gVNHvjLq99U2DC-'
+        b'T99udAo7+`22qiEAw!f!8}nkyGc|$zo4q)$5swmB`~`LqTZn%B-'
+        b'ck6@8H7{s45FfQHZt1#$_F;f6=+}QD+|+2B65hjOV|nGwGGi<(2Ab*dMCY}(Om78GXe{~v+^ei$0*a$RILn>&H^pvi-'
+        b'q7|7@!*FLo$7ow(np(*<HHY0!cO!IyIa60a>-x-'
+        b'Vo9Wb*Lv>wso#(ZdYaNv_)i2(u~pcMDiDhy?TE1`qksxrRjs;Iv0*NblweJEqZjPodlCtINN~vDNmWD`3yP{Oqer+S_XTDMq{GEz'
+        b'|?lz;#mw{U>cE#lLWN=jLnQcdN>aIts8znPp-Mp-Un+VLjQnl>iJKX+z%jZd63`+mCnUFEm6D*l32w$+xp?9vC8jwA#Qk@TKt})j'
+        b'dime#-g*SR+eA_j{tw&%2zNjULzV?<$yLf^{8dcHmgVo8m35~DrkrB9YzD}q#dSFMLx?*d;%n7Ty06k(TY%FzAjhm(w-'
+        b'LRizUC;k7TUEHk5-H679ig`>@yRNE1?lk7)kFJXl7CVn-'
+        b'?a;0z(UvujwAU>{s)eSrKpo_fxZLJ;8Ck{w#?G~p?rVKCP;1sIx@5kMg@f|M;lA%Ke2eo0MR(#UbMWiWy839=kk@k0$0<s1ZUYum'
+        b'(L1x(be#<)if0D!<C@Q0tbmT>A|@^5-xgQjvc!q_3{%9M)!ZZwqL&2Xrue19Esz>}g8K$-'
+        b'r>UAz7J8?_OKlAUaU=$0lR#zk_EkPdKS*gFnihU8f^{uwhuqZ+!9yIIlIv?2HKt+<w0K^=zgz{yV<ISbT+?=i*{rMOD~>Pq%9aT&'
+        b'IOWQZKLQAgNlv$yOygzg3{{Q1f^9Y%p3gu;=RI7N{>xssBYKo*T?Z#GB+1dyX#*gpLq=zMTK8hU*P@a?JR4z;b+e<aaMU~vV~$#e'
+        b'v}pR8&i0XhX$Gi4;mpHV6C4Y@cLp_s3s_$fu0=GWJJUUf8~j*J~Cq=isUgJgh1Z@|;an@vqPSaXzZOkB6JF}10<k4hUT)Xv6zM+s'
+        b'*hz-'
+        b'j=AWPDN)lNvKz6s%4uLay;jS4Z1CPD`$hQ#!b+3r(bSOfbghz7KqHi34wfsb+xB=*XY(;oSe|2cLX{JWbKBCd=4`!=U^?FMrZfDd'
+        b'S@W1L0u;Ai4jcsZ}k!R{7PIAqHGzN73{r*r~V*5cqwK*DpHwiZWjbmhn3VVYx^k5Cg7Lp%yf}OiID9W;xI$1Ei%=9s|e|4i$biU{'
+        b'Tuufk0`9d~knVkXF@Fp0pB4jFKzB?TH6vfj_OSC(hSdS=;@G?Y?0Qs9Bl@*mut3WErJq6;!DMW9s1%zJlbdU%h3APu6|^bARZ9z~'
+        b'>EFWnjIe*oaO&PvX)<)3otdN9oX(e>ze|dn-Zb!2nbJp#R#4tF<b29Qx`p0&0(JbAQutTgeXF4<t1W8-brl7D-'
+        b'HJNmRJh&^<NLpwXuGN&|zc<NdMH^d1;4J9cJljc>O?-lw39v_YVrSfrze<ao}xexmaUP{KYv8f4U!Q-'
+        b'u+w9|ba3(I(BKxgs&o<Moo01^*3!^F*a16;5?_0#&GKRsx1C%(l)x=uN6Cl!s}?w+7&+cP5^!S@ZRBB}~l`%q=g<5Tmuibb<pQLC'
+        b'7y`)9B!OPmITGhGzm{B0+0KhR)Q&EXoxAtMK=_Ty&2?c@4xZb;EB#A`xO8gf6S<XL1zf2jJ2YDRs!utLD!aB(Gkuf3d^fk^b`}d^'
+        b'8N+SLi5~`$cD<<}$j6umPx7m6&-'
+        b'6=+tICYM~`bDWIClOrrp$k~Wg;+SdBOvJt`h$%CM%+0#Tp1P1nDhm_%&%?|gvr0`Y*IW(I~aHQb54~amAb#`|HJRxO%#gk+_2p3t'
+        b'jqI2}9;AoM_{8!kUG@V89*MkyD8tL*_qQWLrs9ehNc4z-'
+        b'^V{ogaD32;16d#U*;qaYP;ZtcWpyW##*3llIh1GF|SCeec?>m(ic?LEQw#`k+wx+elp#c8mvp<0vc?`OhsHy2kW&cm+hW|_gzgGD'
+        b'-z{+L?fPeO9TPc+C1gZ_*S=Ss8sjS-'
+        b'C=>7EgB;Ke=ZvYX|n|?;<b>=ith>D?GF7%=aQ%E!!*|l(BhI&i!7}i>>({vd@0&8S|M`Y9aa^QxZf8h+hK~pd~slnV<35OZ2-'
+        b'H?sUKnaDmK=?z>eM_A`AqgIz$OGz{9Lmm!<klR>7_~=HMvqEcp0jLElc4%0=dz_wbX7S@rU+HiA^evX`=e+pv#tGLp2a9R=eBHA='
+        b'NKgM+h)LglE=~dcic{86uIE4f~C}Bsz?nGF<*4lkPef#UtH%p-6R{6kKaFvss(lB?_gwT0kU=3J-'
+        b'oU!q7qOIgmg{r(X}b#3WIkOcYGlaZmS5G(;nbHVt}W$F!&e6<r?;kaz9(;BB7hG1Bsu>f73jM0kpyJe64_Sg|xvYBYA4Uvug}Uv`'
+        b'fD-svjsvK;_%u4VIB-F-BpSt6+pAswmjoLIkx$vTiG%1`5Zs;T@||U<GH^wJGgOO;<zcWO-'
+        b'W<HO~jg+P7{B=CzE%WNsUAY~3F9EPdBx-5we$n`5^(m?#XqHTNi1St3m$VXONxJ*wJYFk-thow|3mY8bXCXFNiCw|7mYqtqAD2H3'
+        b'LEY1EslODR;AoE?UDxuHVmJG!nNnURCndCF27=2un|lBw7jo;tDutG}s8tuxSZp5lrh>L!1t6S$DPzTp%22KMmDd+P_jTZegamRd'
+        b')B!!LJ%rYvCy$H@^ts14*5GQ^20OhA0d@;en8e(K2SCSRflAT7MJq;bN4M|!$^ak8!U&>K613d;>lp_woRUxP*JrtCL%PdOTZvcn'
+        b'MF%1c>nQ*ADnvm=P4+iCD_KP?U7Rr1Jzq8-cK>G&M)z>M9a4!ViKJS10z@|V#yKkllJ2D)giT{+f57-'
+        b'Q@fzqF_tvD!HYwf8aei{6`8Pg;RI+xVgUO>k9bOUL_o$ZYO`<Ofg)P29ssYTb1JgD^>&oC+vg@BNuI^*=cN`^I`IAi7(=;MS9!;h'
+        b'p*N@Fi_Ss$<|IC6zo?ZHP;;kpfBcJq7~EfZsh}cql!KDyr%<jc)i|&sATYfQRF^6hd1214Wl~1@e(cvv9v3o(4mC`#;5t-'
+        b'wO|~*DKvt-VfY}tvr+`0dxVpWisdZ&5Nu+s;FRA2hh?58unA0(YXG68bIualh0>E&;M8>il0|tQm)n6Qr`V4JE0VBA0h5D{s75#>'
+        b'*EHd1(=Am+xr)3KNfN1d>#f+Yy=nXc;bC=>&L1bKZ}WqO}%D%uo9y3RewEW`O%Wkr+V@!er198Nw#q}1IxyXZfOH^o^nW`RQx}|)'
+        b'SG6HNAI>_#c}TlKZz0Rg?v#iSF%zT^rhAVMQ?3Y^bw34XyFGm`-khQlRl-A3jW@ZMY;y--|x<awGf*u)_hP!S#GwQBVm-jLaqet)'
+        b'a|cbyB*1*G~Mjg`rC!=);3j-Mc;ji2hRekG3!hkx$^5}lw@X9T;CG5P&4U5ssIh@55O#^xTe#h5%riLd0Zqbl-v%(c^-'
+        b'#hyEfB`=77=E6w|1_S%aO7=;YXjn4A|pEa@zfX2Nhmp^6B|D=~aW!c}zuD3U&f!t*W&g}WhUvJtRS_a3in6wsgIryia^2tG|hyq;'
+        b'6+B&@d^cW*lv-qjf=1soWw(F=YhRTVkacLNYUo3%?NG%mwZDyZF<?M77mbnE{Ke5(S_h7I(U=AD~OEt+;|)FCfGwr9Jw0KwkIj4c'
+        b'kv@i0Om-'
+        b'};yuB7TslJW8_lWxSrI5HZC*jWin<_F8D_f`M(lYulyDk2z_YX^hU_4ZX<+cYr|;N)%NP)itkh?r7{@c<v`W8U8f(rmpb-'
+        b'=`0V?4VU;pTEGuL(QffYR4nOhvqrA$fja@eFhuJNLxR^~h|U#;%1ZYvlw1$E{|}<u!^r'
+    ),
+}
+
+
+def historical_cc_bytes(identity):
+    data = zlib.decompress(base64.b85decode(HISTORICAL_CC_BLOBS[identity]))
+    assert identities(data)[1] == identity
+    return data
 
 
 def canonical(path):
@@ -543,7 +664,19 @@ $script:brokerCalls=0
 $script:backupCalls=0
 $script:forbiddenCalls=0
 function Get-ScheduledTask{param($TaskName,$TaskPath,$ErrorAction);return [pscustomobject]@{State=$script:tasks[$TaskName]}}
-function Stop-ScheduledTask{param($TaskName,$TaskPath,$ErrorAction);$script:tasks[$TaskName]='Ready'}
+function Stop-ScheduledTask{
+ param($TaskName,$TaskPath,$ErrorAction)
+ if($env:PG_INJECT_PENDING -eq '1' -and -not $script:pendingInjected){
+  $script:pendingInjected=$true
+  $id='00000000000000000000000000000004'
+  $request='{"schema":"cc.v20.command-journal.v1","request_id":"'+$id+'","utc":"2026-12-03T00:00:00+00:00","phase":"prepared","robot":"v20-shallow","action":"pause"}'+"`n"
+  $release='{"schema":"cc.v20.release.v1","approved":true,"robot":"v20-shallow","action":"pause","request_id":"'+$id+'","actor_sid":"S-1-5-18","issued_utc":"2026-12-03T00:00:00+00:00","expires_utc":"2026-12-03T00:01:30+00:00"}'+"`n"
+  [IO.Directory]::CreateDirectory((Join-Path $env:PG_ROOT 'Control Center\data\private\cc07-requests'))|Out-Null
+  [IO.File]::WriteAllText((Join-Path $env:PG_ROOT ('Control Center\data\private\cc07-requests\'+$id+'.jsonl')),$request,[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText((Join-Path $env:PG_ROOT 'Control Center\data\private\cc07-v20-release.json'),$release,[Text.UTF8Encoding]::new($false))
+ }
+ $script:tasks[$TaskName]='Ready'
+}
 function Start-ScheduledTask{
  param($TaskName,$TaskPath,$ErrorAction)
  $script:tasks[$TaskName]='Running'
@@ -708,6 +841,15 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
                 path = old_targets / source
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
+            historical_targets = root / "historical-targets"
+            historical_sources = {
+                "ControlCenter/v20_admin_control.py": "ef2fa2cd6b0ddfefc920548995274f123c5884bf",
+                "ControlCenter/deployment/v20_live_export.py": "969d9cef2832b5b8ec243ef275de5e63c4e820a2",
+            }
+            for source, identity in historical_sources.items():
+                path = historical_targets / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(historical_cc_bytes(identity))
             from ControlCenter.deployment.v20_jsonl_history import archives, rotate
             private = root / "Control Center/data/private"
             requests = private / "cc07-requests"
@@ -761,6 +903,10 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
             admin_gate = "need ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'PG10_2_ADMIN_REQUIRED'"
             installer_text = installer_text.replace(
                 admin_gate, "need ($env:PG_SYNTHETIC_ADMIN -ceq '1') 'PG10_2_ADMIN_REQUIRED'", 1)
+            restore_gate = "    restore-targets $BackupRoot $backup"
+            self.assertIn(restore_gate, installer_text)
+            installer_text = installer_text.replace(
+                restore_gate, "    $global:restoreCalls++\n    restore-targets $BackupRoot $backup", 1)
             installer = root / "full-installer.ps1"
             installer.write_text(installer_text, encoding="utf-8-sig")
             harness = r'''
@@ -774,11 +920,25 @@ foreach($name in @('v20-shallow','v20-obv','v20-inside')){$script:tasks[$name]='
 $script:listenerUp=$true
 $script:listenerPid=1001
 $script:pythonCC=$env:PG_PYTHON
+$script:restoreCalls=0
+$script:pendingInjected=$false
 $script:brokerCalls=0
 $script:backupCalls=0
 $script:forbiddenCalls=0
 function Get-ScheduledTask{param($TaskName,$TaskPath,$ErrorAction);return [pscustomobject]@{State=$script:tasks[$TaskName]}}
-function Stop-ScheduledTask{param($TaskName,$TaskPath,$ErrorAction);$script:tasks[$TaskName]='Ready'}
+function Stop-ScheduledTask{
+ param($TaskName,$TaskPath,$ErrorAction)
+ if($env:PG_INJECT_PENDING -eq '1' -and -not $script:pendingInjected){
+  $script:pendingInjected=$true
+  $id='00000000000000000000000000000004'
+  $request='{"schema":"cc.v20.command-journal.v1","request_id":"'+$id+'","utc":"2026-12-03T00:00:00+00:00","phase":"prepared","robot":"v20-shallow","action":"pause"}'+"`n"
+  $release='{"schema":"cc.v20.release.v1","approved":true,"robot":"v20-shallow","action":"pause","request_id":"'+$id+'","actor_sid":"S-1-5-18","issued_utc":"2026-12-03T00:00:00+00:00","expires_utc":"2026-12-03T00:01:30+00:00"}'+"`n"
+  [IO.Directory]::CreateDirectory((Join-Path $env:PG_ROOT 'Control Center\data\private\cc07-requests'))|Out-Null
+  [IO.File]::WriteAllText((Join-Path $env:PG_ROOT ('Control Center\data\private\cc07-requests\'+$id+'.jsonl')),$request,[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText((Join-Path $env:PG_ROOT 'Control Center\data\private\cc07-v20-release.json'),$release,[Text.UTF8Encoding]::new($false))
+ }
+ $script:tasks[$TaskName]='Ready'
+}
 function Start-ScheduledTask{
  param($TaskName,$TaskPath,$ErrorAction)
  $script:tasks[$TaskName]='Running'
@@ -872,6 +1032,36 @@ function assert-history-unchanged($snapshot){
  foreach($path in $snapshot.Keys){
   need ($current.ContainsKey($path)) ('HISTORY_FILE_REMOVED_'+$path)
   need (([Convert]::ToBase64String($current[$path])) -ceq ([Convert]::ToBase64String($snapshot[$path]))) ('HISTORY_BYTES_CHANGED_'+$path)
+ }
+}
+function snapshot-code{
+ $result=@{}
+ foreach($item in $items){
+  $path=target ([string]$item.install) ([string]$item.source_path)
+  $result[$path]=if(Test-Path -LiteralPath $path){[IO.File]::ReadAllBytes($path)}else{$null}
+ }
+ return $result
+}
+function assert-code-unchanged($snapshot){
+ $current=snapshot-code
+ need ($current.Count -eq $snapshot.Count) 'CODE_FILE_COUNT_CHANGED'
+ foreach($path in $snapshot.Keys){
+  need ($current.ContainsKey($path)) ('CODE_FILE_REMOVED_'+$path)
+  if($null -eq $snapshot[$path]){need ($null -eq $current[$path]) ('CODE_FILE_CREATED_'+$path)}
+  else{need (([Convert]::ToBase64String($current[$path])) -ceq ([Convert]::ToBase64String($snapshot[$path]))) ('CODE_BYTES_CHANGED_'+$path)}
+ }
+}
+function snapshot-directory([string]$folder){
+ $result=@{}
+ if(Test-Path -LiteralPath $folder){foreach($file in @(Get-ChildItem -LiteralPath $folder -File -Recurse)){$result[$file.FullName]=[IO.File]::ReadAllBytes($file.FullName)}}
+ return $result
+}
+function assert-directory-unchanged([string]$folder,$snapshot){
+ $current=snapshot-directory $folder
+ need ($current.Count -eq $snapshot.Count) 'BACKUP_FILE_COUNT_CHANGED'
+ foreach($path in $snapshot.Keys){
+  need ($current.ContainsKey($path)) ('BACKUP_FILE_REMOVED_'+$path)
+  need (([Convert]::ToBase64String($current[$path])) -ceq ([Convert]::ToBase64String($snapshot[$path]))) ('BACKUP_BYTES_CHANGED_'+$path)
  }
 }
 function write-known-request([string]$id,[string]$decision){
@@ -988,14 +1178,14 @@ $unknownPath=Join-Path $cc ('data\private\cc07-requests\'+$unknownId+'.jsonl')
 write-known-request $unknownId 'FAILED_UNKNOWN'
 assert-command-history-refused $unknownPath
 write-resolved-request $unknownId
-assert-restore-compatible
+assert-restore-compatible (backup-verify $backup)
 $interruptedId='00000000000000000000000000000002'
 $interruptedPath=Join-Path $cc ('data\private\cc07-requests\'+$interruptedId+'.jsonl')
 $interrupted=[ordered]@{schema='cc.v20.command-journal.v1';request_id=$interruptedId;utc=[datetimeoffset]::UtcNow.ToString('o');phase='prepared';robot='v20-shallow';action='pause'}
 [IO.File]::WriteAllText($interruptedPath,(($interrupted|ConvertTo-Json -Compress)+"`n"),[Text.UTF8Encoding]::new($false))
 assert-command-history-refused $interruptedPath
 write-resolved-request $interruptedId
-assert-restore-compatible
+assert-restore-compatible (backup-verify $backup)
 $corruptId='00000000000000000000000000000003'
 $corruptPath=Join-Path $cc ('data\private\cc07-requests\'+$corruptId+'.jsonl')
 [IO.File]::WriteAllText($corruptPath,'{"schema":"incompatible"}'+"`n",[Text.UTF8Encoding]::new($false))
@@ -1035,7 +1225,54 @@ need $refused 'UNKNOWN_EXECUTION_ACCEPTED'
 [IO.File]::WriteAllBytes($executionPath,$oldBytes[$executionPath])
 need ((identity-state) -ceq 'OLD') 'BASE12_FINAL_OLD_NOT_RESTORED'
 Write-Output 'PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS'
+$historyDirectories=@(
+ (Join-Path $cc 'data\private\cc07-requests'),
+ (Join-Path $cc 'data\private\cc07-release-history'),
+ (Join-Path $cc 'data\control-audit\archive'),
+ (Join-Path $v20 'robots\shallow\logs\archive'),
+ (Join-Path $v20 'robots\obv\logs\archive'),
+ (Join-Path $v20 'robots\inside\logs\archive'))
+function move-history-out([string]$label){
+ foreach($source in $historyDirectories){
+  if(Test-Path -LiteralPath $source){
+   $destination=Join-Path $root ('history-quarantine\'+$label+'\'+$source.Substring($root.Length+1))
+   [IO.Directory]::CreateDirectory((Split-Path $destination -Parent))|Out-Null
+   [IO.Directory]::Move($source,$destination)
+  }
+ }
+}
+function move-history-back([string]$label){
+ foreach($source in $historyDirectories){
+  $saved=Join-Path $root ('history-quarantine\'+$label+'\'+$source.Substring($root.Length+1))
+  if(Test-Path -LiteralPath $saved){
+   if(Test-Path -LiteralPath $source){
+    need (@(Get-ChildItem -LiteralPath $source).Count -eq 0) 'HISTORY_RETURN_DESTINATION_NOT_EMPTY'
+    [IO.Directory]::Delete($source)
+   }
+   [IO.Directory]::CreateDirectory((Split-Path $source -Parent))|Out-Null
+   [IO.Directory]::Move($saved,$source)
+  }
+ }
+}
 [IO.File]::Move($invalidArchive,$invalidArchive+'.rejected')
+$raceCode=snapshot-code
+$raceBackup=snapshot-directory $backup
+$raceRestoreCalls=$script:restoreCalls
+$env:PG_INJECT_PENDING='1'
+$refused=$false
+try{& $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $backup}catch{$refused=$_.Exception.Message -match 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'}
+$env:PG_INJECT_PENDING='0'
+need $refused 'FINAL_PENDING_RACE_NOT_BLOCKED'
+assert-code-unchanged $raceCode
+assert-directory-unchanged $backup $raceBackup
+need ($script:restoreCalls -eq $raceRestoreCalls) 'FINAL_RACE_CALLED_RESTORE_TARGETS'
+need ((-not $script:listenerUp) -and @($script:tasks.Values|Where-Object {$_ -ne 'Ready'}).Count -eq 0) 'FINAL_RACE_DID_NOT_LEAVE_QUIESCENT_STATE'
+$injectedRequest=Join-Path $cc 'data\private\cc07-requests\00000000000000000000000000000004.jsonl'
+$injectedRelease=Join-Path $cc 'data\private\cc07-v20-release.json'
+[IO.File]::Move($injectedRequest,$injectedRequest+'.rejected')
+[IO.File]::Move($injectedRelease,$injectedRelease+'.rejected')
+& $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $backup
+Write-Output 'PG10_2_FINAL_RACE_PENDING_BLOCKED=PASS_NO_RESTORE_NO_TX_WRITE'
 $historyItem=@($manifest.files|Where-Object {$_.role -ceq 'CC_HISTORY'})[0]
 $historyPath=target ([string]$historyItem.install) ([string]$historyItem.source_path)
 need (Test-Path -LiteralPath $historyPath) 'OPTIONAL_HISTORY_BASELINE_MISSING'
@@ -1043,6 +1280,17 @@ need (Test-Path -LiteralPath $historyPath) 'OPTIONAL_HISTORY_BASELINE_MISSING'
 $optionalBackup=Join-Path $root 'optional-history-backup'
 & $env:PG_FULL_INSTALLER -mode install -PackageRoot $env:PG_PACKAGE -BackupRoot $optionalBackup
 need ((identity-state) -ceq 'NEW') 'OPTIONAL_HISTORY_NEW_INSTALL_FAILED'
+$optionalCode=snapshot-code
+$optionalBackupBytes=snapshot-directory $optionalBackup
+$optionalRestoreCalls=$script:restoreCalls
+$refused=$false
+try{& $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $optionalBackup}catch{$refused=$_.Exception.Message -match 'PG10_2_RESTORE_HISTORY_IDENTITY_UNPROVEN_FORWARD_RECOVERY_REQUIRED'}
+need $refused 'OPTIONAL_HISTORY_ABSENT_WITH_ARCHIVES_ACCEPTED'
+assert-code-unchanged $optionalCode
+assert-directory-unchanged $optionalBackup $optionalBackupBytes
+need ($script:restoreCalls -eq $optionalRestoreCalls) 'OPTIONAL_HISTORY_ARCHIVE_FAILURE_CALLED_RESTORE'
+need ((identity-state) -ceq 'NEW') 'OPTIONAL_HISTORY_ARCHIVE_FAILURE_CHANGED_CODE'
+move-history-out 'optional'
 & $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $optionalBackup
 need (-not (Test-Path -LiteralPath $historyPath)) 'OPTIONAL_HISTORY_NEW_FILE_NOT_REMOVED'
 need ((identity-state) -ceq 'OLD') 'OPTIONAL_HISTORY_ROLLBACK_NOT_OLD'
@@ -1051,6 +1299,46 @@ need (-not (Test-Path -LiteralPath $historyPath)) 'OPTIONAL_HISTORY_RECOVER_RECR
 need ((identity-state) -ceq 'OLD') 'OPTIONAL_HISTORY_RECOVER_NOT_OLD'
 verify-installed $false
 Write-Output 'PG10_2_OPTIONAL_HISTORY_ABSENT_ROLLBACK_RECOVER=PASS'
+Write-Output 'PG10_2_OPTIONAL_HISTORY_ARCHIVE_MATRIX=PASS'
+[IO.File]::WriteAllBytes($historyPath,[IO.File]::ReadAllBytes((Join-Path $env:PG_OLD_TARGETS ([string]$historyItem.source_path).Replace('/','\'))))
+move-history-back 'optional'
+function run-historical-identity([string]$role,[string]$identity,[string]$label){
+ foreach($baselineRole in @('CC_ADMIN','CC_EXPORTER')){
+  $baselineItem=@($manifest.files|Where-Object {$_.role -ceq $baselineRole})[0]
+  $baselinePath=target ([string]$baselineItem.install) ([string]$baselineItem.source_path)
+  $baselineBytes=Join-Path $env:PG_OLD_TARGETS ([string]$baselineItem.source_path).Replace('/','\')
+  [IO.File]::WriteAllBytes($baselinePath,[IO.File]::ReadAllBytes($baselineBytes))
+ }
+ $item=@($manifest.files|Where-Object {$_.role -ceq $role})[0]
+ $path=target ([string]$item.install) ([string]$item.source_path)
+ $historical=Join-Path $env:PG_HISTORICAL_TARGETS ([string]$item.source_path).Replace('/','\')
+ [IO.File]::WriteAllBytes($path,[IO.File]::ReadAllBytes($historical))
+ need ((raw-blob $path) -ceq $identity) ('HISTORICAL_FIXTURE_IDENTITY_'+$label)
+ $historicalBackup=Join-Path $root ('historical-'+$label+'-backup')
+ & $env:PG_FULL_INSTALLER -mode install -PackageRoot $env:PG_PACKAGE -BackupRoot $historicalBackup
+ need ((identity-state) -ceq 'NEW') ('HISTORICAL_NEW_INSTALL_FAILED_'+$label)
+ $code=snapshot-code
+ $backupBytes=snapshot-directory $historicalBackup
+ $restoreCalls=$script:restoreCalls
+ $refused=$false
+ try{& $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $historicalBackup}catch{$refused=$_.Exception.Message -match 'PG10_2_RESTORE_HISTORY_IDENTITY_UNPROVEN_FORWARD_RECOVERY_REQUIRED'}
+ need $refused ('HISTORICAL_IDENTITY_WITH_HISTORY_ACCEPTED_'+$label)
+ assert-code-unchanged $code
+ assert-directory-unchanged $historicalBackup $backupBytes
+ need ($script:restoreCalls -eq $restoreCalls) ('HISTORICAL_FAILURE_CALLED_RESTORE_'+$label)
+ need ((identity-state) -ceq 'NEW') ('HISTORICAL_FAILURE_CHANGED_CODE_'+$label)
+ move-history-out $label
+ & $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $historicalBackup
+ need ((raw-blob $path) -ceq $identity) ('HISTORICAL_LEGACY_ROLLBACK_IDENTITY_'+$label)
+ need ((identity-state) -ceq 'OLD') ('HISTORICAL_LEGACY_ROLLBACK_NOT_OLD_'+$label)
+ & $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $historicalBackup
+ need ((raw-blob $path) -ceq $identity) ('HISTORICAL_LEGACY_RECOVER_IDENTITY_'+$label)
+ need ((identity-state) -ceq 'OLD') ('HISTORICAL_LEGACY_RECOVER_NOT_OLD_'+$label)
+ move-history-back $label
+ Write-Output ('PG10_2_HISTORICAL_'+$label+'_IDENTITY_MATRIX=PASS')
+}
+run-historical-identity 'CC_ADMIN' 'ef2fa2cd6b0ddfefc920548995274f123c5884bf' 'ADMIN'
+run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2' 'EXPORTER'
 '''
             script = root / "base12-shared.ps1"
             harness = harness.replace("$script:", "$global:")
@@ -1059,7 +1347,8 @@ Write-Output 'PG10_2_OPTIONAL_HISTORY_ABSENT_ROLLBACK_RECOVER=PASS'
             environment.update(PG_ROOT=str(root), PG_PACKAGE=str(package),
                                PG_FULL_INSTALLER=str(installer),
                                PG_OLD_TARGETS=str(old_targets), PG_SYNTHETIC_ADMIN="1",
-                               PG_PYTHON=sys.executable)
+                               PG_PYTHON=sys.executable,
+                               PG_HISTORICAL_TARGETS=str(historical_targets))
             result = subprocess.run(
                 ["powershell.exe", "-noprofile", "-noninteractive",
                  "-executionpolicy", "bypass", "-file", str(script)],
@@ -1071,6 +1360,10 @@ Write-Output 'PG10_2_OPTIONAL_HISTORY_ABSENT_ROLLBACK_RECOVER=PASS'
             self.assertIn("PG10_2_BASE12_PENDING_UNKNOWN_HISTORY_GUARDS=PASS", result.stdout)
             self.assertIn("PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS", result.stdout)
             self.assertIn("PG10_2_OPTIONAL_HISTORY_ABSENT_ROLLBACK_RECOVER=PASS", result.stdout)
+            self.assertIn("PG10_2_OPTIONAL_HISTORY_ARCHIVE_MATRIX=PASS", result.stdout)
+            self.assertIn("PG10_2_FINAL_RACE_PENDING_BLOCKED=PASS_NO_RESTORE_NO_TX_WRITE", result.stdout)
+            self.assertIn("PG10_2_HISTORICAL_ADMIN_IDENTITY_MATRIX=PASS", result.stdout)
+            self.assertIn("PG10_2_HISTORICAL_EXPORTER_IDENTITY_MATRIX=PASS", result.stdout)
 
     def test_windows_real_git_lf_crlf_installed_identity_and_exact_restore(self):
         if os.name != "nt":

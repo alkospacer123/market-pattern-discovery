@@ -271,7 +271,32 @@ function assert-targets-known($backup){
         need ($old -or $new) ('PG10_2_UNKNOWN_TARGET_BYTES_'+$item.source_path)
     }
 }
-function assert-restore-compatible{
+function assert-restore-compatible($backup){
+    $historyPresent=$false
+    $archivesPresent=$false
+    $private=Join-Path $cc 'data\private'
+    foreach($folder in @((Join-Path $private 'cc07-requests'),(Join-Path $private 'cc07-release-history'))){
+        if((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -File).Count -gt 0){$historyPresent=$true}
+    }
+    if(Test-Path -LiteralPath (Join-Path $private 'cc07-v20-release.json')){$historyPresent=$true}
+    $archiveFolders=@((Join-Path $cc 'data\control-audit\archive'))
+    foreach($name in $robots){$archiveFolders+=Join-Path $v20 ('robots\'+$name.Substring(4)+'\logs\archive')}
+    foreach($folder in $archiveFolders){
+        if((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -File).Count -gt 0){$historyPresent=$true;$archivesPresent=$true}
+    }
+    $proven=$true
+    foreach($item in @($release.files|Where-Object {$_.role -in @('CC_ADMIN','CC_EXPORTER','CC_HISTORY')})){
+        $record=backup-record $backup ([string]$item.source_path)
+        if($record.existed){
+            if(@($item.restore_history_compatible_raw) -cnotcontains [string]$record.raw_git_blob){$proven=$false}
+        }elseif($item.role -eq 'CC_HISTORY'){
+            if($archivesPresent){$proven=$false}
+        }else{$proven=$false}
+    }
+    if(-not $proven){
+        if($historyPresent){throw 'PG10_2_RESTORE_HISTORY_IDENTITY_UNPROVEN_FORWARD_RECOVERY_REQUIRED'}
+        return
+    }
     $code=@'
 import importlib.util, pathlib, sys
 def load(name, path):
@@ -498,9 +523,10 @@ $state=identity-state
 broker-flat-for-state $state $tx.id
 try{
     enter-command-quiescence
-    assert-restore-compatible
+    assert-restore-compatible $backup
     [void](stop-cc)
     stop-all
+    assert-restore-compatible $backup
     broker-flat-for-state $state $tx.id
     restore-targets $BackupRoot $backup
     verify-backup-installed $backup
