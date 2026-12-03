@@ -1035,6 +1035,22 @@ need $refused 'UNKNOWN_EXECUTION_ACCEPTED'
 [IO.File]::WriteAllBytes($executionPath,$oldBytes[$executionPath])
 need ((identity-state) -ceq 'OLD') 'BASE12_FINAL_OLD_NOT_RESTORED'
 Write-Output 'PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS'
+[IO.File]::Move($invalidArchive,$invalidArchive+'.rejected')
+$historyItem=@($manifest.files|Where-Object {$_.role -ceq 'CC_HISTORY'})[0]
+$historyPath=target ([string]$historyItem.install) ([string]$historyItem.source_path)
+need (Test-Path -LiteralPath $historyPath) 'OPTIONAL_HISTORY_BASELINE_MISSING'
+[IO.File]::Delete($historyPath)
+$optionalBackup=Join-Path $root 'optional-history-backup'
+& $env:PG_FULL_INSTALLER -mode install -PackageRoot $env:PG_PACKAGE -BackupRoot $optionalBackup
+need ((identity-state) -ceq 'NEW') 'OPTIONAL_HISTORY_NEW_INSTALL_FAILED'
+& $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $optionalBackup
+need (-not (Test-Path -LiteralPath $historyPath)) 'OPTIONAL_HISTORY_NEW_FILE_NOT_REMOVED'
+need ((identity-state) -ceq 'OLD') 'OPTIONAL_HISTORY_ROLLBACK_NOT_OLD'
+& $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $optionalBackup
+need (-not (Test-Path -LiteralPath $historyPath)) 'OPTIONAL_HISTORY_RECOVER_RECREATED_OLD_ABSENT_FILE'
+need ((identity-state) -ceq 'OLD') 'OPTIONAL_HISTORY_RECOVER_NOT_OLD'
+verify-installed $false
+Write-Output 'PG10_2_OPTIONAL_HISTORY_ABSENT_ROLLBACK_RECOVER=PASS'
 '''
             script = root / "base12-shared.ps1"
             harness = harness.replace("$script:", "$global:")
@@ -1054,6 +1070,7 @@ Write-Output 'PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS'
             self.assertIn("PG10_2_BASE12_HISTORY_APPEND_PRESERVATION=PASS", result.stdout)
             self.assertIn("PG10_2_BASE12_PENDING_UNKNOWN_HISTORY_GUARDS=PASS", result.stdout)
             self.assertIn("PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS", result.stdout)
+            self.assertIn("PG10_2_OPTIONAL_HISTORY_ABSENT_ROLLBACK_RECOVER=PASS", result.stdout)
 
     def test_windows_real_git_lf_crlf_installed_identity_and_exact_restore(self):
         if os.name != "nt":

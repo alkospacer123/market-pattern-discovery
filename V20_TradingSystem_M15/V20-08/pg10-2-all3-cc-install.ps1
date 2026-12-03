@@ -286,7 +286,7 @@ try:
         raise ValueError('RECOVERY_REQUIRED')
     cc = pathlib.Path(sys.argv[2]).parents[2]
     v20 = pathlib.Path(sys.argv[3])
-    history = load('pg10_restore_history', str(cc / 'v20-preview-d80f2446/deployment/v20_jsonl_history.py'))
+    history = load('pg10_restore_history', sys.argv[4])
     inputs = [(cc / 'data/control-audit/v20-control.jsonl', 'v20-control')]
     inputs += [(v20 / 'robots' / slug / 'logs/live-m15.jsonl', 'live-m15') for slug in ('shallow', 'obv', 'inside')]
     for active, stem in inputs:
@@ -295,7 +295,7 @@ except Exception:
     raise SystemExit(1) from None
 print('RECOVERY_CLEAR')
 '@
-    $status=@(& $pythonCC -I -B -c $code (Join-Path $panel 'v20_admin_control.py') (Join-Path $cc 'data\private\cc07-v20-release.json') $v20 2>&1)
+    $status=@(& $pythonCC -I -B -c $code (Join-Path $panel 'v20_admin_control.py') (Join-Path $cc 'data\private\cc07-v20-release.json') $v20 (Join-Path $PackageRoot 'ControlCenter\deployment\v20_jsonl_history.py') 2>&1)
     need ($LASTEXITCODE -eq 0 -and $status.Count -eq 1 -and $status[0] -ceq 'RECOVERY_CLEAR') 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'
 }
 function cc-process([int]$processId){
