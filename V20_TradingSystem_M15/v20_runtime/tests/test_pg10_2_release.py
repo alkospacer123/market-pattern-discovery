@@ -128,10 +128,43 @@ def base12_installed_bytes(manifest, work):
                 b",\n 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'", b"")
             assert identities(data)[1] == "62635924eafce66313f1020ecf1258c23c3e44f4"
         elif row["role"] == "R070_LINKED_SLTP":
-            data = subprocess.check_output([
-                "git", "show",
-                "4e6065ab2720ed6f809c4c05ec92edde88f34f7c:" + source], cwd=ROOT)
-            assert identities(data)[1] == "4cffa8bb8dae684bb89e3f296fad24dc03042fdb"
+            data = canonical(ROOT / row["package_path"])
+            data = data.replace(
+                b"from .tp6_protect3 import (\n"
+                b"    TP6Levels, TP6Protect3Unsafe, ProtectionReview, sltp_tp6_fields,\n"
+                b"    levels_from_finam_fills,\n)\n",
+                b"from .tp6_protect3 import TP6Levels, TP6Protect3Unsafe, sltp_tp6_fields, levels_from_finam_fills\n")
+            for marker, following in (
+                (b"def _documented_session_gap", b"def review_r070_protect3_m15_boundary"),
+                (b"def _replacement_window_open", b"def plan_r070_protect3_cancel_first"),
+            ):
+                start = data.index(marker)
+                end = data.index(following, start)
+                data = data[:start] + data[end:]
+            data = data.replace(
+                b"    if (not isinstance(bar_open, datetime)\n"
+                b"            or bar_open.tzinfo is not None):\n"
+                b"        raise TP6Protect3Unsafe(\"R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT\")\n"
+                b"    if bar_open + timedelta(minutes=15) != boundary.at_msk:\n"
+                b"        if _documented_session_gap(bar_open, boundary.at_msk):\n"
+                b"            return ProtectionReview(\"SESSION_BOUNDARY_NO_CHANGE\", None, None)\n"
+                b"        raise TP6Protect3Unsafe(\"R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT\")\n",
+                b"    if (not isinstance(bar_open, datetime)\n"
+                b"            or bar_open.tzinfo is not None\n"
+                b"            or bar_open + timedelta(minutes=15) != boundary.at_msk):\n"
+                b"        raise TP6Protect3Unsafe(\"R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT\")\n")
+            data = data.replace(
+                b"    if not _replacement_window_open(boundary.at_msk):\n"
+                b"        return ProtectionReview(\"PROTECT3_REPLACE_WINDOW_PENDING_NO_CHANGE\", None, None), None\n",
+                b"")
+            data = data.replace(
+                b"or not _replacement_window_open(m15_boundary_msk)",
+                b"or not 10 <= m15_boundary_msk.hour < 18")
+            data = data.replace(
+                b"    alone authorize cancellation of a real SLTP. A documented session break\n"
+                b"    returns no change without evaluating stale OHLC. Returns a pure review only.\n",
+                b"    alone authorize cancellation of a real SLTP. Returns a pure review only.\n")
+            assert identities(data)[1] == "4cffa8bb8dae684bb89e3f296fad24dc03042fdb", identities(data)[1]
         else:
             data = canonical(ROOT / row["package_path"])
         result[source] = data
