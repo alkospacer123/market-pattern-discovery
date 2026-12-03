@@ -63,7 +63,7 @@ def old_launcher_bytes():
         (b"# Existing owner authorization remains bound to its original approved source.\n", b""),
         (b"40ebb639cb012700e5d347ceb74fb6e2404c9607",
          b"0fc4c454d55f37e4e87fd74e3370cbc1ad83b53f"),
-        (b"bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5",
+        (b"8dc980aa483846302dd5268672de33eb4d79a96c",
          b"5d30270d3936fb52f58a61aa3abbf070d7df6b57"),
         (b"    $relative='V20_TradingSystem_M15/v20_runtime/'+$spec[0]\n"
          b"    $actual=(& git.exe -c core.autocrlf=false hash-object --path=$relative -- $item).Trim().ToLowerInvariant()\n"
@@ -98,6 +98,76 @@ def historical_installed_bytes(manifest, work):
         else:
             data = canonical(ROOT / row["package_path"])
         result[row["source_path"]] = data
+    return result
+
+
+def base12_installed_bytes(manifest, work):
+    derived12 = build_derived(manifest, Path(work) / "base-plus-twelve", patch_count=12)
+    derived13 = build_derived(manifest, Path(work) / "base-plus-thirteen")
+    result = {}
+    for row in manifest["files"]:
+        if row["install"] == "none":
+            continue
+        source = row["source_path"]
+        if source == "V20_TradingSystem_M15/v20_runtime/finam_live.py":
+            data = derived12[row["package_path"]]
+        elif source == "V20_TradingSystem_M15/v20_runtime/finam_execution.py":
+            data = derived13[row["package_path"]]
+        elif row["role"] == "LAUNCHER":
+            data = canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1").replace(
+                b"8dc980aa483846302dd5268672de33eb4d79a96c",
+                b"bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5")
+            assert identities(data)[1] == "1f5394203aab6c7c23f7dac95dc1ede99c871f25"
+        elif row["role"] == "CC_ADMIN":
+            data = canonical(ROOT / row["package_path"]).replace(
+                b"06757afeaccd7dc223b6bb5189d229cf452798f3",
+                b"62635924eafce66313f1020ecf1258c23c3e44f4")
+            assert identities(data)[1] == "7d324a3fdec616e6050aed3a7d3b5c24ee9f9c8f"
+        elif row["role"] == "CC_CONTROLLER":
+            data = canonical(ROOT / row["package_path"]).replace(
+                b",\n 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'", b"")
+            assert identities(data)[1] == "62635924eafce66313f1020ecf1258c23c3e44f4"
+        elif row["role"] == "R070_LINKED_SLTP":
+            data = canonical(ROOT / row["package_path"])
+            data = data.replace(
+                b"from .tp6_protect3 import (\n"
+                b"    TP6Levels, TP6Protect3Unsafe, ProtectionReview, sltp_tp6_fields,\n"
+                b"    levels_from_finam_fills,\n)\n",
+                b"from .tp6_protect3 import TP6Levels, TP6Protect3Unsafe, sltp_tp6_fields, levels_from_finam_fills\n")
+            for marker, following in (
+                (b"def _documented_session_gap", b"def review_r070_protect3_m15_boundary"),
+                (b"def _replacement_window_open", b"def plan_r070_protect3_cancel_first"),
+            ):
+                start = data.index(marker)
+                end = data.index(following, start)
+                data = data[:start] + data[end:]
+            data = data.replace(
+                b"    if (not isinstance(bar_open, datetime)\n"
+                b"            or bar_open.tzinfo is not None):\n"
+                b"        raise TP6Protect3Unsafe(\"R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT\")\n"
+                b"    if bar_open + timedelta(minutes=15) != boundary.at_msk:\n"
+                b"        if _documented_session_gap(bar_open, boundary.at_msk):\n"
+                b"            return ProtectionReview(\"SESSION_BOUNDARY_NO_CHANGE\", None, None)\n"
+                b"        raise TP6Protect3Unsafe(\"R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT\")\n",
+                b"    if (not isinstance(bar_open, datetime)\n"
+                b"            or bar_open.tzinfo is not None\n"
+                b"            or bar_open + timedelta(minutes=15) != boundary.at_msk):\n"
+                b"        raise TP6Protect3Unsafe(\"R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT\")\n")
+            data = data.replace(
+                b"    if not _replacement_window_open(boundary.at_msk):\n"
+                b"        return ProtectionReview(\"PROTECT3_REPLACE_WINDOW_PENDING_NO_CHANGE\", None, None), None\n",
+                b"")
+            data = data.replace(
+                b"or not _replacement_window_open(m15_boundary_msk)",
+                b"or not 10 <= m15_boundary_msk.hour < 18")
+            data = data.replace(
+                b"    alone authorize cancellation of a real SLTP. A documented session break\n"
+                b"    returns no change without evaluating stale OHLC. Returns a pure review only.\n",
+                b"    alone authorize cancellation of a real SLTP. Returns a pure review only.\n")
+            assert identities(data)[1] == "4cffa8bb8dae684bb89e3f296fad24dc03042fdb", identities(data)[1]
+        else:
+            data = canonical(ROOT / row["package_path"])
+        result[source] = data
     return result
 
 
@@ -139,7 +209,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(manifest["baseline_commit"],
                          "568b339a1bb3ebc3f025d74762ae66c344278be9")
         self.assertEqual([row["order"] for row in manifest["ordered_patches"]],
-                         list(range(1, 13)))
+                         list(range(1, 14)))
         for row in manifest["ordered_patches"]:
             data = canonical(ROOT / row["source_path"])
             raw, blob = identities(data)
@@ -164,7 +234,7 @@ class ReleaseTests(unittest.TestCase):
             package[MANIFEST_PATH.name] = canonical(MANIFEST_PATH)
             self.assertIn("ControlCenter/cc/v20_contract.py", package)
             self.assertEqual(manifest["files"][0]["raw_git_blob"],
-                             "bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5")
+                             "8dc980aa483846302dd5268672de33eb4d79a96c")
             self.assertEqual(manifest["files"][1]["raw_git_blob"],
                              "40ebb639cb012700e5d347ceb74fb6e2404c9607")
 
@@ -199,7 +269,7 @@ class ReleaseTests(unittest.TestCase):
         manual = canonical(ROOT / "ControlCenter/cc/v20_manual_export.py").decode()
         installer = canonical(RELEASE / "pg10-2-all3-cc-install.ps1").decode()
         self.assertIn(by_role["DERIVED_BASE_PLUS_12"]["filtered_git_blob"], launcher)
-        self.assertIn("bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5", launcher)
+        self.assertIn("8dc980aa483846302dd5268672de33eb4d79a96c", launcher)
         self.assertIn("40ebb639cb012700e5d347ceb74fb6e2404c9607", launcher)
         self.assertIn("dd55f201b3e9a92ce5fa3f927289f5a5ef89366d", launcher)
         self.assertIn(by_role["LAUNCHER"]["filtered_git_blob"], controller)
@@ -233,6 +303,14 @@ class ReleaseTests(unittest.TestCase):
             runtime.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(ROOT / "V20_TradingSystem_M15/v20_runtime", runtime,
                             dirs_exist_ok=True)
+            frozen = ROOT / "V20_TradingSystem_M15/V20-03/offline/stress_v20_03.py"
+            frozen_target = Path(temporary) / "V20_TradingSystem_M15/V20-03/offline/stress_v20_03.py"
+            frozen_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(frozen, frozen_target)
+            shutil.copytree(
+                ROOT / "V20_TradingSystem_M15/research_original_v20",
+                Path(temporary) / "V20_TradingSystem_M15/research_original_v20",
+                dirs_exist_ok=True)
             build_derived(manifest, temporary)
             recovery_script = "V20_TradingSystem_M15/V20-08/v20-08-protect3-flat-recovery.py"
             target = Path(temporary) / recovery_script
@@ -246,10 +324,12 @@ class ReleaseTests(unittest.TestCase):
                 [sys.executable, "-B", "-m", "unittest",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.Incident20261201DerivedWorkerTests",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.LiveAdmissionTests.test_20261106_second_position_gets_stop_before_prior_protected_entry_halt",
-                 "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_3_flat_recovery"],
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_3_flat_recovery",
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_r070_overnight_session",
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_4_derived_halt_recovery"],
                 cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 19 tests", result.stderr)
+            self.assertIn("Ran 38 tests", result.stderr)
 
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":
@@ -631,6 +711,220 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
             self.assertIn("PG10_2_2_FULL_MIXED_RESUME=PASS", result.stdout)
             self.assertIn("PG10_2_2_REPEATED_RECOVERY=PASS", result.stdout)
 
+    def test_windows_base12_shared_install_rollback_recover(self):
+        if os.name != "nt":
+            self.skipTest("native Windows full installer BASE+12 shared identity scenario")
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="pg10-2-base12-shared-") as temporary:
+            root = Path(temporary)
+            package = root / "package"
+            materialize_package(manifest, package, root / "build")
+            old = base12_installed_bytes(manifest, root / "old-build")
+            old_targets = root / "old-targets"
+            for source, data in old.items():
+                path = old_targets / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            installer_text = MANIFEST_PATH.with_name("pg10-2-all3-cc-install.ps1").read_text(encoding="utf-8")
+            installer_text = installer_text.replace("C:\\V20Lab", "@V20@").replace("C:\\Control Center", "@CC@")
+            installer_text = installer_text.replace("@V20@", str(root / "V20Lab")).replace("@CC@", str(root / "Control Center"))
+            admin_gate = "need ($identity.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) 'PG10_2_ADMIN_REQUIRED'"
+            installer_text = installer_text.replace(
+                admin_gate, "need ($env:PG_SYNTHETIC_ADMIN -ceq '1') 'PG10_2_ADMIN_REQUIRED'", 1)
+            installer = root / "full-installer.ps1"
+            installer.write_text(installer_text, encoding="utf-8-sig")
+            harness = r'''
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
+$env:COMPUTERNAME='URIU-PC'
+$env:OS='Windows_NT'
+$script:tasks=@{}
+foreach($name in @('v20-shallow','v20-obv','v20-inside')){$script:tasks[$name]='Running'}
+$script:listenerUp=$true
+$script:listenerPid=1001
+$script:brokerCalls=0
+$script:backupCalls=0
+$script:forbiddenCalls=0
+function Get-ScheduledTask{param($TaskName,$TaskPath,$ErrorAction);return [pscustomobject]@{State=$script:tasks[$TaskName]}}
+function Stop-ScheduledTask{param($TaskName,$TaskPath,$ErrorAction);$script:tasks[$TaskName]='Ready'}
+function Start-ScheduledTask{
+ param($TaskName,$TaskPath,$ErrorAction)
+ $script:tasks[$TaskName]='Running'
+ $slug=$TaskName.Substring(4)
+ $log=Join-Path $env:PG_ROOT ('V20Lab\robots\'+$slug+'\logs\live-m15.jsonl')
+ [IO.Directory]::CreateDirectory((Split-Path $log -Parent))|Out-Null
+ $row=@{utc=[datetimeoffset]::UtcNow.ToString('o');robot=$TaskName;state='HALTED_NO_NEW_ENTRIES'}|ConvertTo-Json -Compress
+ [IO.File]::AppendAllText($log,$row+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+}
+function Start-Sleep{param($Seconds)}
+function powershell.exe{
+ $joined=$args -join ' '
+ $global:LASTEXITCODE=0
+ if($joined -match ' -mode (arm|halt)( |$)'){$script:forbiddenCalls++;throw 'ARM_HALT_FORBIDDEN'}
+ if($joined -match ' -mode backup( |$)'){$script:backupCalls++;Write-Output 'v20_08_5_backup=PASS';return}
+ if($joined -match ' -mode readonly( |$)'){
+  $script:brokerCalls++
+  Write-Output 'v20_08_4_positions=0'
+  Write-Output 'v20_08_4_active_orders=0'
+  Write-Output 'v20_08_4_order_posts=zero'
+  return
+ }
+ if($joined -match ' -mode verify( |$)'){return}
+ throw ('UNEXPECTED_POWERSHELL_CALL '+$joined)
+}
+function Get-CimInstance{
+ param($ClassName,$Filter)
+ return [pscustomobject]@{ProcessId=$script:listenerPid;ParentProcessId=0;ExecutablePath=(Join-Path $env:PG_ROOT 'Control Center\venv\Scripts\python.exe');CommandLine='python -I -B -m streamlit run v20_app.py --server.port=8502'}
+}
+function Get-NetTCPConnection{
+ param($LocalAddress,$LocalPort,$State,$ErrorAction)
+ if($script:listenerUp){return [pscustomobject]@{OwningProcess=$script:listenerPid}}
+ return $null
+}
+function Stop-Process{param($Id,$ErrorAction);need ($Id -eq $script:listenerPid) 'WRONG_CC_PID';$script:listenerUp=$false}
+function Start-Process{
+ param($FilePath,$ArgumentList,$WorkingDirectory,$WindowStyle,$RedirectStandardOutput,$RedirectStandardError,[switch]$PassThru)
+ $script:listenerPid=2001;$script:listenerUp=$true
+ return [pscustomobject]@{Id=2001;HasExited=$false}
+}
+function Invoke-WebRequest{param($Uri,[switch]$UseBasicParsing,$TimeoutSec);return [pscustomobject]@{StatusCode=200;Content='ok'}}
+$root=$env:PG_ROOT
+$v20=Join-Path $root 'V20Lab'
+$cc=Join-Path $root 'Control Center'
+$stage=Join-Path $v20 'pretrade-08\live-08'
+$runtime=Join-Path $v20 'pretrade-08\live-runtime-08\V20_TradingSystem_M15\v20_runtime'
+$panel=Join-Path $cc 'v20-preview-d80f2446'
+function target([string]$kind,[string]$sourcePath){
+ $name=Split-Path $sourcePath -Leaf
+ if($kind -eq 'v20_runtime'){return Join-Path $runtime $name}
+ if($kind -eq 'v20_stage'){return Join-Path $stage $name}
+ if($kind -eq 'cc_panel'){return Join-Path $panel ($sourcePath.Substring('ControlCenter/'.Length).Replace('/','\'))}
+ if($kind -eq 'cc_controller'){return Join-Path $cc 'cc07-operator\cc07-v20-operator.ps1'}
+ if($kind -eq 'none'){return ''}
+ throw 'PG10_2_INSTALL_TARGET_INVALID'
+}
+$manifest=Get-Content -LiteralPath (Join-Path $env:PG_PACKAGE 'pg10-2-release-manifest.json') -Raw|ConvertFrom-Json
+$items=@($manifest.files|Where-Object {$_.install -ne 'none'})
+foreach($item in $items){
+ $path=target ([string]$item.install) ([string]$item.source_path)
+ [IO.Directory]::CreateDirectory((Split-Path $path -Parent))|Out-Null
+ $old=Join-Path $env:PG_OLD_TARGETS ([string]$item.source_path).Replace('/','\')
+ [IO.File]::WriteAllBytes($path,[IO.File]::ReadAllBytes($old))
+}
+foreach($name in @('v20-shallow','v20-obv','v20-inside')){
+ $switch=Join-Path $v20 ('robots\'+$name.Substring(4)+'\safety\stage8-trading-kill-switch.json')
+ [IO.Directory]::CreateDirectory((Split-Path $switch -Parent))|Out-Null
+ [IO.File]::WriteAllText($switch,'{"state":"HALTED"}',[Text.UTF8Encoding]::new($false))
+}
+[IO.Directory]::CreateDirectory((Join-Path $cc 'venv\Scripts'))|Out-Null
+[IO.File]::WriteAllText((Join-Path $cc 'venv\Scripts\python.exe'),'synthetic-runtime',[Text.UTF8Encoding]::new($false))
+$durable=@{}
+foreach($path in @(
+ (Join-Path $v20 'robots\shallow\state\v20-real-intents.sqlite3'),
+ (Join-Path $cc 'data\control-audit\v20-control.jsonl'))){
+ [IO.Directory]::CreateDirectory((Split-Path $path -Parent))|Out-Null
+ [IO.File]::WriteAllText($path,'durable-original',[Text.UTF8Encoding]::new($false))
+ $durable[$path]=[IO.File]::ReadAllBytes($path)
+}
+$release=$manifest
+$PackageRoot=$env:PG_PACKAGE
+$manifestPath=Join-Path $PackageRoot 'pg10-2-release-manifest.json'
+$pythonCC=Join-Path $cc 'venv\Scripts\python.exe'
+$pythonBaseCC=Join-Path $cc 'runtime\python312\python.exe'
+$ccMutex=$null
+$ccMutexHeld=$false
+$installerSource=Get-Content -LiteralPath $env:PG_FULL_INSTALLER -Raw -Encoding UTF8
+$cut=[regex]::Match($installerSource,'(?m)^verify-package\r?$')
+if(-not $cut.Success){throw 'FUNCTION_TOP_LEVEL_BOUNDARY_MISSING'}
+$installerSource=$installerSource.Substring(0,$cut.Index)
+$definitions=[regex]::Matches($installerSource,'(?ms)^function\s+.*?(?=^function\s+|\z)')
+foreach($definition in $definitions){Invoke-Expression $definition.Value}
+$releaseSha=sha256 ([IO.File]::ReadAllBytes((Join-Path $env:PG_PACKAGE 'pg10-2-release-manifest.json')))
+$oldBytes=@{}
+foreach($item in $items){
+ $path=target ([string]$item.install) ([string]$item.source_path)
+ $oldBytes[$path]=[IO.File]::ReadAllBytes($path)
+}
+$backup=Join-Path $root 'transaction'
+$BackupRoot=$backup
+& $env:PG_FULL_INSTALLER -mode check -PackageRoot $env:PG_PACKAGE
+need ((identity-state) -ceq 'OLD') 'BASE12_NOT_OLD_BEFORE_INSTALL'
+$refused=$false
+try{verify-installed $true}catch{$refused=$_.Exception.Message -match 'PG10_2_NEW_IDENTITY_MISMATCH_'}
+need $refused 'OLD_OR_SHARED_ACCEPTED_AS_CANONICAL_NEW'
+& $env:PG_FULL_INSTALLER -mode install -PackageRoot $env:PG_PACKAGE -BackupRoot $backup
+need ((identity-state) -ceq 'NEW') 'BASE13_NOT_NEW_AFTER_INSTALL'
+verify-installed $true
+$tx=Get-Content -LiteralPath (Join-Path $backup 'transaction.json') -Raw|ConvertFrom-Json
+need ($tx.status -ceq 'COMPLETED' -and $tx.coherent_before -eq $true) 'COHERENT_INSTALL_NOT_COMPLETED'
+$backupDoc=Get-Content -LiteralPath (Join-Path $backup 'backup.json') -Raw|ConvertFrom-Json
+need ($backupDoc.coherent_before -eq $true) 'BASE12_BACKUP_NOT_COHERENT'
+& $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $backup
+need ((identity-state) -ceq 'OLD') 'BASE12_NOT_OLD_AFTER_ROLLBACK'
+$rollbackTx=Get-Content -LiteralPath (Join-Path $backup 'transaction.json') -Raw|ConvertFrom-Json
+need ($rollbackTx.status -ceq 'ROLLED_BACK') 'ROLLBACK_NOT_COMPLETED'
+& $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $backup
+need ((identity-state) -ceq 'OLD') 'BASE12_NOT_OLD_AFTER_RECOVER'
+$recoverTx=Get-Content -LiteralPath (Join-Path $backup 'transaction.json') -Raw|ConvertFrom-Json
+need ($recoverTx.status -ceq 'RECOVERED') 'RECOVER_NOT_COMPLETED'
+foreach($path in $oldBytes.Keys){
+ need (([Convert]::ToBase64String([IO.File]::ReadAllBytes($path))) -ceq
+       [Convert]::ToBase64String($oldBytes[$path])) ('BASE12_BYTES_NOT_RESTORED_'+$path)
+}
+foreach($path in $durable.Keys){
+ need (([Convert]::ToBase64String([IO.File]::ReadAllBytes($path))) -ceq
+       [Convert]::ToBase64String($durable[$path])) ('DURABLE_DATA_CHANGED_'+$path)
+}
+need ($script:forbiddenCalls -eq 0) 'ARM_OR_HALT_OBSERVED'
+Write-Output 'PG10_2_BASE12_OLD_NEW_ROLLBACK_RECOVER=PASS_COHERENT_SHARED_EXECUTION'
+$liveItem=@($manifest.files|Where-Object {$_.source_path -ceq 'V20_TradingSystem_M15/v20_runtime/finam_live.py'})[0]
+$livePath=target 'v20_runtime' $liveItem.source_path
+$launcherItem=@($manifest.files|Where-Object {$_.role -ceq 'LAUNCHER'})[0]
+$launcherPath=target 'v20_stage' $launcherItem.source_path
+$executionItem=@($manifest.files|Where-Object {$_.source_path -ceq 'V20_TradingSystem_M15/v20_runtime/finam_execution.py'})[0]
+$executionPath=target 'v20_runtime' $executionItem.source_path
+$newLive=Join-Path $env:PG_PACKAGE ([string]$liveItem.package_path).Replace('/','\')
+$newLauncher=Join-Path $env:PG_PACKAGE ([string]$launcherItem.package_path).Replace('/','\')
+[IO.File]::WriteAllBytes($livePath,[IO.File]::ReadAllBytes($newLive))
+need ((identity-state) -ceq 'MIXED') 'OLD_LAUNCHER_NEW_LIVE_NOT_MIXED'
+$mixedBackup=Join-Path $root 'mixed-backup'
+backup-targets $mixedBackup $false
+$mixedDoc=Get-Content -LiteralPath (Join-Path $mixedBackup 'backup.json') -Raw|ConvertFrom-Json
+$mixedTx=[ordered]@{schema='pg10.2.install-transaction.v1';id='0123456789abcdef0123456789abcdef';release_sha256=$mixedDoc.release_sha256;backup_sha256=sha256 ([IO.File]::ReadAllBytes((Join-Path $mixedBackup 'backup.json')));status='COMPLETED';coherent_before=$false;cc_was_running=$true;last_write_id='';created_utc=[datetimeoffset]::UtcNow.ToString('o');updated_utc=[datetimeoffset]::UtcNow.ToString('o')}
+write-json (Join-Path $mixedBackup 'transaction.json') $mixedTx $false
+$refused=$false
+try{& $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $mixedBackup}catch{$refused=$_.Exception.Message -match 'PG10_2_RECOVERY_POINT_NOT_COHERENT_FORWARD_INSTALL_REQUIRED'}
+need $refused 'MIXED_BACKUP_ACCEPTED_AS_COHERENT_RECOVERY_POINT'
+[IO.File]::WriteAllBytes($livePath,$oldBytes[$livePath])
+[IO.File]::WriteAllBytes($launcherPath,[IO.File]::ReadAllBytes($newLauncher))
+need ((identity-state) -ceq 'MIXED') 'NEW_LAUNCHER_OLD_LIVE_NOT_MIXED'
+[IO.File]::WriteAllBytes($launcherPath,$oldBytes[$launcherPath])
+[IO.File]::AppendAllText($executionPath,'substantive-change',[Text.UTF8Encoding]::new($false))
+need ((installed-identity $executionItem $executionPath) -ceq 'UNKNOWN') 'UNKNOWN_EXECUTION_BECAME_SHARED'
+$refused=$false
+try{verify-installed $false}catch{$refused=$_.Exception.Message -match 'PG10_2_UNKNOWN_INSTALLED_IDENTITY_'}
+need $refused 'UNKNOWN_EXECUTION_ACCEPTED'
+[IO.File]::WriteAllBytes($executionPath,$oldBytes[$executionPath])
+need ((identity-state) -ceq 'OLD') 'BASE12_FINAL_OLD_NOT_RESTORED'
+Write-Output 'PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS'
+'''
+            script = root / "base12-shared.ps1"
+            harness = harness.replace("$script:", "$global:")
+            script.write_text(harness, encoding="utf-8-sig")
+            environment = os.environ.copy()
+            environment.update(PG_ROOT=str(root), PG_PACKAGE=str(package),
+                               PG_FULL_INSTALLER=str(installer),
+                               PG_OLD_TARGETS=str(old_targets), PG_SYNTHETIC_ADMIN="1")
+            result = subprocess.run(
+                ["powershell.exe", "-noprofile", "-noninteractive",
+                 "-executionpolicy", "bypass", "-file", str(script)],
+                cwd=root, env=environment, capture_output=True, text=True,
+                timeout=90, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PG10_2_BASE12_OLD_NEW_ROLLBACK_RECOVER=PASS_COHERENT_SHARED_EXECUTION", result.stdout)
+            self.assertIn("PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS", result.stdout)
+
     def test_windows_real_git_lf_crlf_installed_identity_and_exact_restore(self):
         if os.name != "nt":
             self.skipTest("native Windows real Git installer identity scenario")
@@ -659,7 +953,7 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
                 "old-execution-crlf": (old[execution].replace(b"\n", b"\r\n"),
                                        "36fc779e3a41e3cbe992d88de9802b2b237e17e6"),
                 "new-live": (derived[live],
-                             "bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5"),
+                             "8dc980aa483846302dd5268672de33eb4d79a96c"),
                 "new-execution": (derived[execution],
                                   "40ebb639cb012700e5d347ceb74fb6e2404c9607"),
             }
