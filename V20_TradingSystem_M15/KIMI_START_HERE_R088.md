@@ -2,7 +2,7 @@
 
 **27.11.2026: FULL_PARITY_OWNER_ADMITTED.** Допуск и границы — Roadmap/Recovery STATUS. Общие COC и разрешения на операции неизменны.
 
-**SOURCE checkpoint 22.11.2026**: `market-pattern-discovery/main` = `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52` (Merge #591). Исторический срез сохранён. **Актуальный PG10.6.4 pointer:** MAIN #625 `3114709689e5067dd87e63c3cc6acf6ae71deaad`; Intel NEW identities 11/11 и LIVE_ARMED_3_OF_3 от `2026-11-28T21:52:42.438847Z`. Каноническая identity table и backups — [CC SOURCE MAP](../ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md), операционный статус — [STATUS](STATUS.md), recovery/autostart — [CC SOURCE MAP](../ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md). Не переносить датированный LIVE срез на новое время без свежей сверки.
+**SOURCE checkpoint 22.11.2026**: `market-pattern-discovery/main` = `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52` (Merge #591). Исторический срез сохранён. **Исторический PG10.6.4 checkpoint:** MAIN #625 `3114709689e5067dd87e63c3cc6acf6ae71deaad`; Intel NEW identities 11/11 и LIVE_ARMED_3_OF_3 от `2026-11-28T21:52:42.438847Z`. Действующие installed identities, backups и PG10.7 — [STATUS](STATUS.md) и [JOURNAL](JOURNAL.md); актуальный patch stack — [release manifest](V20-08/pg10-2-release-manifest.json), CC/recovery/autostart — [CC SOURCE MAP](../ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md). Не переносить датированный LIVE срез на новое время без свежей сверки.
 
 ## Действующий рабочий маршрут — 27.11.2026
 
