@@ -2,10 +2,10 @@
 
 Contract: COC-2026-01
 Version: 1.0.0-rc.3
-Status: DRAFT_A2_PENDING_INDEPENDENT_ACCEPTANCE; FULL_PARITY_OWNER_ADMITTED_20261127 (qualification status; no runtime authorization)
+Status: OWNER_ACCEPTED_20261204_WITH_DOCUMENTED_PROCEDURAL_DEVIATION (#637 MERGED); FULL_PARITY_OWNER_ADMITTED_20261127 (qualification status; no runtime authorization)
 Scope: V20 Trading System, Control Center, Trading Research Lab и инженерный HANDOFF.
 
-> Документальная conformance matrix и карта первоисточников. Это не runtime authorization, не разрешение на запись, Merge, deploy, ARM, LIVE или доступ к секретам. Матрица не заменяет кодовые gates, broker reconciliation, независимые испытания и решение владельца. Кандидат rc.3 не считается принятым до независимой приёмки его PR по прежнему действующему rc.2; fresh-context/self-review Kimi не засчитывается как независимая внешняя приёмка этой поправки.
+> Документальная conformance matrix и карта первоисточников. Это не runtime authorization, не разрешение на запись, Merge, deploy, ARM, LIVE или доступ к секретам. Матрица не заменяет кодовые gates, broker reconciliation, независимые испытания и решение владельца. Редакция rc.3 принята владельцем 04.12.2026 в #637 с явно согласованным разовым процедурным отклонением по прежнему rc.2. Fresh-context/self-review Kimi и проверка собственных правок GPT не засчитаны как независимая внешняя приёмка всего финального HEAD; исторический expected-ref guard не объявлен PASS. Это не ретроспективная самоприёмка и не отмена требований для будущих операций. Основание — PR #637 и Recovery STATUS/JOURNAL.
 
 ## 1. Обязательный запуск критической задачи
 
@@ -209,7 +209,7 @@ RECOVER принимает только строго разрешённые Task
 
 ## 9. Source authorities для этой редакции
 
-Исторический срез rc.1: MAIN `2de8c212e29b2c589434a789cd81d6b3816ff28a`; Draft #597 head `90916c01bf85c3f9d5ef2ddcb70481845458d4ae`. [Integration manifest](CRITICAL_OPERATIONS_INTEGRATION_MANIFEST.json) — историческая подготовка #599, не manifest rc.2. C3 candidate rc.2 на принятом MAIN `2ac85eb5bcdd8757144898b5a27369329f4d125c`, исходном HEAD #608 `f723a4f172b1df62696a60f5ff66112cac9d5643`; это не новое runtime evidence. Кандидат A2 rc.3 подготовлен от MAIN `4e6065ab2720ed6f809c4c05ec92edde88f34f7c`; его exact HEAD, CI и независимая приёмка по rc.2 фиксируются отдельно в Draft PR, Recovery STATUS/JOURNAL. До приёмки это не действующая замена rc.2. Resolve refs заново.
+Исторический срез rc.1: MAIN `2de8c212e29b2c589434a789cd81d6b3816ff28a`; Draft #597 head `90916c01bf85c3f9d5ef2ddcb70481845458d4ae`. [Integration manifest](CRITICAL_OPERATIONS_INTEGRATION_MANIFEST.json) — историческая подготовка #599, не manifest rc.2. C3 candidate rc.2 на принятом MAIN `2ac85eb5bcdd8757144898b5a27369329f4d125c`, исходном HEAD #608 `f723a4f172b1df62696a60f5ff66112cac9d5643`; это не новое runtime evidence. Кандидат A2 rc.3 подготовлен от MAIN `4e6065ab2720ed6f809c4c05ec92edde88f34f7c`; принят владельцем с документированным процедурным отклонением и опубликован в Merge #637 `23205104f5cec3934ca2291ee06dd357a666a4f0`. Exact HEAD, CI, происхождение и ограничения приёмки — PR #637 и Recovery STATUS/JOURNAL; прежние evidence сохранены. Resolve refs заново.
 
 | Область | Первоисточник |
 |---|---|
