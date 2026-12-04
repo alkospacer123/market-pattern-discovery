@@ -38,7 +38,12 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /ControlCenter/
+            /V20_TradingSystem_M15/
             /.github/workflows/
+            /AGENTS.md
+            /ROADMAP.md
+            /TradingResearchLab/
+            /recovery/
 
       - name: Diff-safe docs and active source allowlist, immutable history, links, privacy
         id: scope
@@ -112,6 +117,7 @@ jobs:
               'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
               'V20_TradingSystem_M15/V20-08/pg10-2-v20-08-live-launch.ps1',
               'V20_TradingSystem_M15/V20-08/pg10-3-protect3-halt-reconcile-20261201.patch',
+              'V20_TradingSystem_M15/V20-08/pg10-4-protect3-overnight-retry-20261203.patch',
               'V20_TradingSystem_M15/V20-08/v20-08-protect3-flat-recovery.py',
               'V20_TradingSystem_M15/V20-08/v20-08-live-operator.ps1',
               'V20_TradingSystem_M15/v20_runtime/r070_linked_sltp.py',
@@ -120,6 +126,8 @@ jobs:
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_release.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_3_flat_recovery.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_linked_sltp.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_r070_overnight_session.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_4_derived_halt_recovery.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_v20_protection_handoff.py',
               'recovery/JOURNAL.md',
               'recovery/STATUS.md',
@@ -139,8 +147,29 @@ jobs:
               'ControlCenter/tests/test_cc07_admin_control.py',
               'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
           }
+          pg10_4_overnight_paths={
+              '.github/workflows/controlcenter-docs-only.yml',
+              '.github/workflows/v20-08-live-windows.yml',
+              'ControlCenter/controller/cc07-v20-operator.ps1',
+              'ControlCenter/tests/test_cc07_admin_control.py',
+              'ControlCenter/v20_admin_control.py',
+              'V20_TradingSystem_M15/JOURNAL.md',
+              'V20_TradingSystem_M15/R088_ARCHITECTURE_AND_SAFETY_20261122.md',
+              'V20_TradingSystem_M15/STATUS.md',
+              'V20_TradingSystem_M15/V20-08/pg10-2-all3-cc-install.ps1',
+              'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
+              'V20_TradingSystem_M15/V20-08/pg10-2-v20-08-live-launch.ps1',
+              'V20_TradingSystem_M15/V20-08/pg10-4-protect3-overnight-retry-20261203.patch',
+              'V20_TradingSystem_M15/v20_runtime/r070_linked_sltp.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_release.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_4_derived_halt_recovery.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_r070_overnight_session.py',
+          }
+          pg10_4_cc_pins={'ControlCenter/controller/cc07-v20-operator.ps1','ControlCenter/tests/test_cc07_admin_control.py','ControlCenter/v20_admin_control.py'}
+          assert len(pg10_4_overnight_paths)==16 and pg10_4_overnight_paths<=pg10_2_paths
+          assert len(pg10_4_cc_pins)==3 and pg10_4_cc_pins<=active_source
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
-          assert len(pg10_2_paths)==45
+          assert len(pg10_2_paths)==48
           workflows={
               '.github/workflows/controlcenter-cc03-windows-native.yml',
               '.github/workflows/controlcenter-docs-only.yml',
@@ -329,6 +358,9 @@ jobs:
                   assert cc_changed==cc_pr_delta and cc_changed, 'PG10_3_6_COLLECT_OBSERVATION_CC_DIFF_NOT_EXACT'
                   assert all(p in active_source or doc_allowed(p) for p in cc_changed), 'PG10_3_6_COLLECT_OBSERVATION_CC_SOURCE_OUTSIDE_ACTIVE_SET'
                   return 'PG10_3_6_COLLECT_OBSERVATION'
+              if paths==pg10_4_overnight_paths:
+                  assert cc_pr_delta==pg10_4_cc_pins, 'PG10_4_OVERNIGHT_CC_PIN_DIFF_NOT_EXACT'
+                  return 'PG10_4_V20_OVERNIGHT'
               if pg10_2_trigger in paths:
                   assert paths<=pg10_2_paths, ('PG10_2_UNREVIEWED_PATH',sorted(paths-pg10_2_paths))
                   assert {pg10_2_trigger,'.github/workflows/controlcenter-docs-only.yml'}<=paths, 'PG10_2_NATIVE_CI_PAIR_REQUIRED'
@@ -386,6 +418,20 @@ jobs:
           scope_fixture(ci_pair,set(),'CI_ONLY')
           scope_fixture(workflows,set(),'CI_ONLY')
           scope_fixture(pg10_2_paths,{p for p in pg10_2_paths if p.startswith('ControlCenter/')},'PG10_2_COORDINATED')
+          pg10_4_3_history_paths={
+              'ControlCenter/docs/V20_CC08_OPERATIONS.md',
+              'V20_TradingSystem_M15/JOURNAL.md',
+              'V20_TradingSystem_M15/R088_ARCHITECTURE_AND_SAFETY_20261122.md',
+              'V20_TradingSystem_M15/STATUS.md',
+              'V20_TradingSystem_M15/V20-08/pg10-2-all3-cc-install.ps1',
+              'V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_release.py',
+          }
+          assert len(pg10_4_3_history_paths)==7 and pg10_4_3_history_paths<=pg10_2_paths
+          pg10_4_3_ci_pair=pg10_4_3_history_paths|{pg10_2_trigger,'.github/workflows/controlcenter-docs-only.yml'}
+          scope_fixture(pg10_4_3_ci_pair,{'ControlCenter/docs/V20_CC08_OPERATIONS.md'},'PG10_2_COORDINATED')
+          must_reject(lambda: validate_scope({p:'M' for p in pg10_4_3_history_paths},{'ControlCenter/docs/V20_CC08_OPERATIONS.md'},{p:normal for p in pg10_4_3_history_paths}),'CC_DOCS_WRONG_PATH')
+          scope_fixture(pg10_4_overnight_paths,pg10_4_cc_pins,'PG10_4_V20_OVERNIGHT')
           scope_fixture(pg10_3_6_observation_paths,{p for p in pg10_3_6_observation_paths if p.startswith('ControlCenter/')},'PG10_3_6_COLLECT_OBSERVATION')
           scope_fixture(pg10_6_1_paths,{p for p in pg10_6_1_paths if p.startswith('ControlCenter/')},'PG10_6_1_RELEASE_OWNER')
           must_reject(lambda: validate_scope({p:'M' for p in pg10_2_paths|{'recovery/unreviewed.md'}},{p for p in pg10_2_paths if p.startswith('ControlCenter/')},{p:normal for p in pg10_2_paths|{'recovery/unreviewed.md'}}),'PG10_2_UNREVIEWED_PATH')
@@ -492,7 +538,7 @@ jobs:
   cc-active-source-native:
     name: CC current SOURCE Windows native tests (no release or LIVE)
     needs: cc-documents-no-live
-    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED' || needs.cc-documents-no-live.outputs.scope == 'PG10_3_6_COLLECT_OBSERVATION' || needs.cc-documents-no-live.outputs.scope == 'PG10_6_1_RELEASE_OWNER'
+    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED' || needs.cc-documents-no-live.outputs.scope == 'PG10_3_6_COLLECT_OBSERVATION' || needs.cc-documents-no-live.outputs.scope == 'PG10_6_1_RELEASE_OWNER' || needs.cc-documents-no-live.outputs.scope == 'PG10_4_V20_OVERNIGHT'
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:

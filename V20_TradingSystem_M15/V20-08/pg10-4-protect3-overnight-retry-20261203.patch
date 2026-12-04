@@ -1,0 +1,14 @@
+diff --git a/V20_TradingSystem_M15/v20_runtime/finam_live.py b/V20_TradingSystem_M15/v20_runtime/finam_live.py
+--- a/V20_TradingSystem_M15/v20_runtime/finam_live.py
++++ b/V20_TradingSystem_M15/v20_runtime/finam_live.py
+@@ -821,8 +821,8 @@ def run_cycle(sender: V20LiveTransport, now: datetime) -> str:
+     try:
+         snapshot = reader.snapshot(now=now)
+     except FinamError as exc:
+-        # Preserve previously approved 400/408 initial-snapshot retry.
+-        match = re.match(r"^HTTP_(400|408):", str(exc)) if type(exc) is FinamError else None
++        # Approved initial GET-only snapshot retries for 400/408/499.
++        match = re.match(r"^HTTP_(400|408|499):", str(exc)) if type(exc) is FinamError else None
+         if match is not None:
+             raise V20FinamSnapshotReadRetry("FINAM_SNAPSHOT_HTTP_" + match.group(1)) from exc
+         # 2026-10-30: a 5xx storm followed by a generic account/order GET 4xx

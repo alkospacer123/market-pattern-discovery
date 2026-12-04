@@ -1145,7 +1145,9 @@ jobs:
             'r088-inside-prepost-orphan-20261119.patch',
             'r088-protect3-main-identity-20261120.patch',
             'r088-protect3-diagnostic-cause-20261126.patch',
-            'pg10-2-protect3-margin-reflection-20261128.patch'
+            'pg10-2-protect3-margin-reflection-20261128.patch',
+            'pg10-3-protect3-halt-reconcile-20261201.patch',
+            'pg10-4-protect3-overnight-retry-20261203.patch'
           ) | ForEach-Object {$dir+$_}
           $done=New-Object 'System.Collections.Generic.List[string]'
           try {
@@ -1171,8 +1173,8 @@ jobs:
                 if($LASTEXITCODE -ne 0){throw 'PG10_2_BASE10_REPRO_FAILED'}
               }
             }
-            Require-Blob $live '98037310ee5238f035ae174285a2f244cc1aeffd'
-            Require-Blob $execution '7f963423aa0e957d4eb5408aa1b77143c270b688'
+            Require-Blob $live '8dc980aa483846302dd5268672de33eb4d79a96c'
+            Require-Blob $execution '40ebb639cb012700e5d347ceb74fb6e2404c9607'
             python -B -m unittest -v `
               V20_TradingSystem_M15.v20_runtime.tests.test_pg10_2_margin_after_protect3 `
               V20_TradingSystem_M15.v20_runtime.tests.test_finam_protected_recovery `
@@ -1182,7 +1184,9 @@ jobs:
               V20_TradingSystem_M15.v20_runtime.tests.test_r088_hold5_offline `
               V20_TradingSystem_M15.v20_runtime.tests.test_r088_prepost_all3 `
               V20_TradingSystem_M15.v20_runtime.tests.test_r088_protect3_identity `
-              V20_TradingSystem_M15.v20_runtime.tests.test_r070_protect3_diagnostic_logging
+              V20_TradingSystem_M15.v20_runtime.tests.test_r070_protect3_diagnostic_logging `
+              V20_TradingSystem_M15.v20_runtime.tests.test_r070_overnight_session `
+              V20_TradingSystem_M15.v20_runtime.tests.test_pg10_4_derived_halt_recovery
             if($LASTEXITCODE -ne 0){throw 'PG10_2_DERIVED_TARGETED_REGRESSION_FAILED'}
             Write-Output 'PG10_2_F3_DERIVED11=PASS_4_OF_4_AND_PROTECT3_HOLD5_PREPOST_REGRESSIONS_NO_FINAM'
           } finally {
@@ -1195,15 +1199,18 @@ jobs:
           Require-Blob $live 'b80fb9eb135f7cdcb4c78337e2b808c4d7135195'
           Require-Blob $execution '6b600451178b42bd4f8b2037995e7db3a9ad27c8'
           Write-Output 'PG10_2_FROZEN_BASE_RESTORED=PASS'
-      - name: PG10.2 deterministic all-three and CC release artifact
+      - name: PG10.2 deterministic all-three and CC release artifact with compatible history recovery
         shell: pwsh
         env:
           PYTHONDONTWRITEBYTECODE: '1'
           PG10_2_PACKAGE_OUT: ${{ runner.temp }}/pg10-2-release.zip
         run: |
           $ErrorActionPreference='Stop'
-          python -B -m unittest -v V20_TradingSystem_M15.v20_runtime.tests.test_pg10_2_release
+          $releaseOutput=@(python -B -m unittest -v V20_TradingSystem_M15.v20_runtime.tests.test_pg10_2_release 2>&1)
+          $releaseOutput|ForEach-Object {Write-Output $_}
           if($LASTEXITCODE -ne 0){throw 'PG10_2_RELEASE_REPRO_FAILED'}
+          if(($releaseOutput -join "`n") -notmatch 'Ran 8 tests'){throw 'PG10_2_RELEASE_TEST_COUNT_UNEXPECTED'}
+          if(($releaseOutput -join "`n") -notmatch 'test_windows_base12_shared_install_rollback_recover'){throw 'PG10_2_COMPATIBLE_HISTORY_RECOVERY_NOT_RUN'}
           $zip=Join-Path $env:RUNNER_TEMP 'pg10-2-release.zip'
           $evidence=Join-Path $env:RUNNER_TEMP 'pg10-2-release-evidence'
           New-Item -ItemType Directory -Path $evidence | Out-Null

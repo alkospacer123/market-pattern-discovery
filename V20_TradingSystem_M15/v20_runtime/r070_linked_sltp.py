@@ -19,7 +19,10 @@ from TradingSystemLab.stage8_robot.production_runtime import RuntimeAction
 from TradingSystemLab.stage8_robot.protective_stop_contract import (
     percent_position_stop_payload, ProtectiveStopContractError,
 )
-from .tp6_protect3 import TP6Levels, TP6Protect3Unsafe, sltp_tp6_fields, levels_from_finam_fills
+from .tp6_protect3 import (
+    TP6Levels, TP6Protect3Unsafe, ProtectionReview, sltp_tp6_fields,
+    levels_from_finam_fills,
+)
 
 
 def prepare_r070_linked_sltp_draft(
@@ -613,6 +616,26 @@ class R070Protect3CancelFirstPlan:
     tp_6r: Decimal
 
 
+def _documented_session_gap(previous, current) -> bool:
+    """Accept only frozen session breaks, never an unexplained missing M15."""
+    from datetime import datetime
+    from .frozen_adapter import known_m15_gap
+
+    if (not isinstance(previous, datetime) or not isinstance(current, datetime)
+            or previous.tzinfo is not None or current.tzinfo is not None
+            or current <= previous or known_m15_gap(previous, current)):
+        return False
+    pair = previous.strftime("%H:%M"), current.strftime("%H:%M")
+    if previous.date() == current.date():
+        return pair in {("18:30", "19:00"), ("18:30", "19:15"),
+                        ("13:45", "14:15")}
+    if pair != ("23:45", "07:00"):
+        return False
+    days = (current.date() - previous.date()).days
+    return (days == 1 or
+            (days == 3 and previous.weekday() == 4 and current.weekday() == 0))
+
+
 def review_r070_protect3_m15_boundary(
     *, levels: TP6Levels, boundary, entry_open_msk, broker_stop_proved: bool,
     currently_proved_stop,
@@ -622,7 +645,8 @@ def review_r070_protect3_m15_boundary(
     A broker-verified stop AND the completed candle are prerequisites.
     Never use a forming M15 High/Low or a historical candle before entry.
     The witnessed next-bar Open is NOT a fresh executable quote and cannot
-    alone authorize cancellation of a real SLTP. Returns a pure review only.
+    alone authorize cancellation of a real SLTP. A documented session break
+    returns no change without evaluating stale OHLC. Returns a pure review only.
     """
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
@@ -650,8 +674,11 @@ def review_r070_protect3_m15_boundary(
     last = boundary.completed.iloc[-1]
     bar_open = last["Datetime"]
     if (not isinstance(bar_open, datetime)
-            or bar_open.tzinfo is not None
-            or bar_open + timedelta(minutes=15) != boundary.at_msk):
+            or bar_open.tzinfo is not None):
+        raise TP6Protect3Unsafe("R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT")
+    if bar_open + timedelta(minutes=15) != boundary.at_msk:
+        if _documented_session_gap(bar_open, boundary.at_msk):
+            return ProtectionReview("SESSION_BOUNDARY_NO_CHANGE", None, None)
         raise TP6Protect3Unsafe("R070_PROTECT3_COMPLETED_M15_NOT_ADJACENT")
     if (bar_open < entry_open_msk
             or entry_open_msk > boundary.at_msk):
@@ -748,6 +775,13 @@ def read_r070_protect3_quote_from_finam(
         direction=direction, observed_utc=observed, tick=tick)
 
 
+def _replacement_window_open(at_msk) -> bool:
+    from datetime import datetime
+
+    return (isinstance(at_msk, datetime) and at_msk.tzinfo is None
+            and 10 <= at_msk.hour < 18)
+
+
 def plan_r070_protect3_cancel_first(
     *, levels: TP6Levels, review, observed_position: int,
     orders: tuple[BrokerOrderView, ...], old_wire: dict,
@@ -768,7 +802,7 @@ def plan_r070_protect3_cancel_first(
             or not isinstance(m15_boundary_msk, datetime)
             or m15_boundary_msk.tzinfo is not None
             or review.eligible_m15_open_msk != m15_boundary_msk
-            or not 10 <= m15_boundary_msk.hour < 18
+            or not _replacement_window_open(m15_boundary_msk)
             or not isinstance(old_wire, dict)):
         raise TP6Protect3Unsafe("R070_PROTECT3_PRECONDITIONS_UNVERIFIED")
     old = verify_r070_linked_sltp(
@@ -881,6 +915,8 @@ def prepare_r070_protect3_from_v20_readonly(
         currently_proved_stop=levels.initial_stop)
     if review.status != "LOCK_1R_DUE_NEXT_M15_BROKER_REPLACE_BLOCKED":
         return review, None
+    if not _replacement_window_open(boundary.at_msk):
+        return ProtectionReview("PROTECT3_REPLACE_WINDOW_PENDING_NO_CHANGE", None, None), None
     price = (
         read_r070_protect3_quote_from_finam(
             reader=reader, symbol=symbol, direction=levels.direction,
