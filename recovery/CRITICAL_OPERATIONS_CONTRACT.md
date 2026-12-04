@@ -1,11 +1,11 @@
 # Critical Operations Contract
 
 Contract: COC-2026-01
-Version: 1.0.0-rc.2
-Status: FULL_PARITY_OWNER_ADMITTED_20261127 (qualification status; no runtime authorization)
+Version: 1.0.0-rc.3
+Status: DRAFT_A2_PENDING_INDEPENDENT_ACCEPTANCE; FULL_PARITY_OWNER_ADMITTED_20261127 (qualification status; no runtime authorization)
 Scope: V20 Trading System, Control Center, Trading Research Lab и инженерный HANDOFF.
 
-> Документальная conformance matrix и карта первоисточников. Это не runtime authorization, не разрешение на запись, Merge, deploy, ARM, LIVE или доступ к секретам. Матрица не заменяет кодовые gates, broker reconciliation, независимые испытания и решение владельца.
+> Документальная conformance matrix и карта первоисточников. Это не runtime authorization, не разрешение на запись, Merge, deploy, ARM, LIVE или доступ к секретам. Матрица не заменяет кодовые gates, broker reconciliation, независимые испытания и решение владельца. Кандидат rc.3 не считается принятым до независимой приёмки его PR по прежнему действующему rc.2; fresh-context/self-review Kimi не засчитывается как независимая внешняя приёмка этой поправки.
 
 ## 1. Обязательный запуск критической задачи
 
@@ -193,17 +193,23 @@ RECOVER принимает только строго разрешённые Task
 - Исторические отчёты, FAIL/PASS, protocols и Journal не переписывай; исправления оформляй append-only addendum/erratum.
 - HANDOFF_ACCEPTED не означает TESTED, MERGED, INSTALLED, LIVE_PASS, QUALIFIED или COLD_RESTORE_PASS.
 
-## 8. Независимая квалификация и STOP
+## 8. Доказательная приёмка, fresh-context контроль и STOP
 
-Принятые G0–G6/A/B проверки не повторять. C3 и KDR закрыты владельцем в принятом объёме; пределы доказательств и operation-specific gates — по [Roadmap](../ROADMAP.md) и [KDR](kimi/KIMI_DEFECTS_AND_REMEDIATION_REGISTER.md). Для критического изменения — закреплённый oracle, positive/negative reachability и controlled mutation там, где требует контракт; critical failure budget = 0. Не создавать параллельную state machine и не заменять независимое доказательство саморевью.
+Для всех изменений обязательны применимые контракты, объективные проверки и воспроизводимая доказательная приёмка. Разрешение владельца определяет полномочия, но не заменяет технический PASS.
 
-Немедленно останови затронутую часть при unknown write/command outcome, возможной потере stop, критичном `SOURCE_DRIFT`, неустановленной identity, отсутствии полномочий или mandatory independent gate. Безопасную отделимую работу заверши как `PARTIAL`; критичную недостижимую цель — `BLOCKED`.
+Для критических решений дополнительно выполняется отдельная fresh-context проверка Kimi: проверяющий контекст сначала самостоятельно разбирает первоисточники и риски, затем сопоставляет свой вывод с решением исполнителя и фиксирует подтверждения, расхождения и UNKNOWN. Это раздельный внутренний контроль, не независимая внешняя экспертиза и не самоприёмка.
+
+Внешний рецензент обязателен при прямом operation-specific требовании либо привлекается при высокой цене ошибки и существенной неопределённости требований, oracle, среды или последствий, не закрываемой объективной проверкой. Замечания рецензента оцениваются по доказательствам. Отсутствие внешнего рецензента само по себе не блокирует остальную работу; при прямо обязательном gate или недоказанной безопасности откладывается только зависимое действие. Штатная эксплуатация и защитные действия по утверждённым runbook от доступности внешнего рецензента не зависят.
+
+Принятые G0–G6/A/B проверки не повторять. C3 и KDR закрыты владельцем в принятом объёме; пределы доказательств и operation-specific gates — по [Roadmap](../ROADMAP.md) и [KDR](kimi/KIMI_DEFECTS_AND_REMEDIATION_REGISTER.md). Для критического изменения — закреплённый oracle, positive/negative reachability и controlled mutation там, где требует контракт; critical failure budget = 0. Не создавать параллельную state machine и не заменять объективное доказательство и требуемый fresh-context/внешний контроль саморевью.
+
+Немедленно останови затронутую часть при unknown write/command outcome, возможной потере stop, критичном `SOURCE_DRIFT`, неустановленной identity, отсутствии полномочий или прямо обязательном independent gate. Безопасную отделимую работу заверши как `PARTIAL`; критичную недостижимую цель — `BLOCKED`. Эти STOP/DEFER не расширяются на независимую безопасную работу только из-за отсутствия внешнего рецензента.
 
 `KDR-001=CLOSED_OWNER_ACCEPTED_20261126`; G6 принят в проверенном scope. [Акт A](kimi/BLOCK_A_ACCEPTANCE_20261126.md) и [KDR](kimi/KIMI_DEFECTS_AND_REMEDIATION_REGISTER.md) содержат основание и пределы; первоначальный G6.2 CRITICAL FAIL сохранён в Git history, recurrence reopens. Все 11 KDR закрыты владельцем; FULL_PARITY_OWNER_ADMITTED утверждён отдельно 27.11.2026. Полный no-GPT end-to-end, installed/LIVE/cold restore не доказаны этим решением.
 
 ## 9. Source authorities для этой редакции
 
-Исторический срез rc.1: MAIN `2de8c212e29b2c589434a789cd81d6b3816ff28a`; Draft #597 head `90916c01bf85c3f9d5ef2ddcb70481845458d4ae`. [Integration manifest](CRITICAL_OPERATIONS_INTEGRATION_MANIFEST.json) — историческая подготовка #599, не manifest rc.2. C3 candidate rc.2 на принятом MAIN `2ac85eb5bcdd8757144898b5a27369329f4d125c`, исходном HEAD #608 `f723a4f172b1df62696a60f5ff66112cac9d5643`; это не новое runtime evidence. Resolve refs заново.
+Исторический срез rc.1: MAIN `2de8c212e29b2c589434a789cd81d6b3816ff28a`; Draft #597 head `90916c01bf85c3f9d5ef2ddcb70481845458d4ae`. [Integration manifest](CRITICAL_OPERATIONS_INTEGRATION_MANIFEST.json) — историческая подготовка #599, не manifest rc.2. C3 candidate rc.2 на принятом MAIN `2ac85eb5bcdd8757144898b5a27369329f4d125c`, исходном HEAD #608 `f723a4f172b1df62696a60f5ff66112cac9d5643`; это не новое runtime evidence. Кандидат A2 rc.3 подготовлен от MAIN `4e6065ab2720ed6f809c4c05ec92edde88f34f7c`; его exact HEAD, CI и независимая приёмка по rc.2 фиксируются отдельно в Draft PR, Recovery STATUS/JOURNAL. До приёмки это не действующая замена rc.2. Resolve refs заново.
 
 | Область | Первоисточник |
 |---|---|
