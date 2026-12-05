@@ -450,7 +450,7 @@ class ReleaseTests(unittest.TestCase):
                  "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_4_derived_halt_recovery"],
                 cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 38 tests", result.stderr)
+            self.assertIn("Ran 39 tests", result.stderr)
 
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":

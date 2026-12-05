@@ -239,6 +239,60 @@ class DerivedHaltRecoveryTests(OvernightProtect3Tests):
                 "WAIT_NEXT_M15_OPEN",
             ])
 
+    def test_actual_derived_outer_friday_saturday_gap_keeps_armed_without_writes(self):
+        fixture = self.fixture()
+        fixture.store.intent(fixture.key)["payload"]["entry_at"] = "2026-12-04T17:15:00"
+        with TemporaryDirectory(prefix="pg10-4-obv-saturday-") as tmp:
+            instance = self.initialize_outer(fixture, Path(tmp) / "V20Lab")
+            fixture.reader.snapshot = Mock(
+                side_effect=lambda *, now: replace(fixture.snapshot, observed_at=now))
+            fixture.reader.api._request = Mock(return_value=Response(
+                200, {"symbol": "GLDRUBF@RTSX", "bars": [
+                    {"timestamp": "2026-12-04T14:15:00+00:00",
+                     "open": {"value": "9758.0"}, "high": {"value": "9770.0"},
+                     "low": {"value": "9750.0"}, "close": {"value": "9765.0"},
+                     "volume": {"value": "200"}},
+                    {"timestamp": "2026-12-04T20:30:00+00:00",
+                     "open": {"value": "9800.0"}, "high": {"value": "9820.0"},
+                     "low": {"value": "9795.0"}, "close": {"value": "9810.0"},
+                     "volume": {"value": "100"}},
+                    {"timestamp": "2026-12-04T20:45:00+00:00",
+                     "open": {"value": "9790.0"}, "high": {"value": "11000.0"},
+                     "low": {"value": "9790.0"}, "close": {"value": "9790.0"},
+                     "volume": {"value": "1441"}},
+                    {"timestamp": "2026-12-05T07:00:00+00:00",
+                     "open": {"value": "10130.0"}},
+                ]}, None))
+            fixture.reader.api.cancel_order = Mock()
+            fixture.reader.api.place_sltp_order = Mock()
+            observed = datetime(2026, 12, 5, 7, 0, 14, 912980, tzinfo=timezone.utc)
+
+            class Clock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return observed if tz else observed.replace(tzinfo=None)
+
+            patches = self.outer_patches(fixture)
+            with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patch(
+                "V20_TradingSystem_M15.v20_runtime.finam_live.datetime", Clock
+            ):
+                result = run(root=instance.parents[1], robot="v20-obv",
+                             source="b" * 40, once=True)
+
+            self.assertEqual(result, 0)
+            self.assertEqual(load_kill_switch(instance)[0]["state"], "ARMED")
+            fixture.reader.api._request.assert_called_once()
+            request = fixture.reader.api._request.call_args.args
+            self.assertEqual(request[0], "GET")
+            self.assertIn("/bars?", request[1])
+            fixture.reader.api.cancel_order.assert_not_called()
+            fixture.reader.api.place_sltp_order.assert_not_called()
+            fixture.store.put.assert_not_called()
+            states = [json.loads(line)["state"] for line in
+                      (instance / "logs/live-m15.jsonl").read_text(
+                          encoding="utf-8").splitlines()]
+            self.assertEqual(states, ["WEEKEND_NO_NEW_ENTRIES"])
+
     def test_actual_derived_outer_get_only_499_recovers_without_rearm(self):
         for failure in ("account", "orders"):
             with self.subTest(failure=failure), TemporaryDirectory(

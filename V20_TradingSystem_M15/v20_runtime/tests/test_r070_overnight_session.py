@@ -1,4 +1,4 @@
-"""OBV 03.12 overnight Protect3 regression, sanitized and offline only."""
+"""OBV overnight/weekend Protect3 regressions, sanitized and offline only."""
 from __future__ import annotations
 
 from contextlib import nullcontext
@@ -70,6 +70,12 @@ class OvernightProtect3Tests(unittest.TestCase):
         weekend = self.review(
             datetime(2026, 12, 4, 23, 45), datetime(2026, 12, 7, 7, 0))
         self.assertEqual(weekend.status, "SESSION_BOUNDARY_NO_CHANGE")
+        saturday = self.review(
+            datetime(2026, 12, 4, 23, 45), datetime(2026, 12, 5, 10, 0),
+            high="99999")
+        self.assertEqual(saturday.status, "SESSION_BOUNDARY_NO_CHANGE")
+        self.assertIsNone(saturday.eligible_m15_open_msk)
+        self.assertIsNone(saturday.proposed_stop)
         for previous, current in (
             (datetime(2026, 12, 3, 18, 30), datetime(2026, 12, 3, 19, 0)),
             (datetime(2026, 12, 3, 18, 30), datetime(2026, 12, 3, 19, 15)),
@@ -86,6 +92,11 @@ class OvernightProtect3Tests(unittest.TestCase):
             (datetime(2026, 12, 1, 12, 0), datetime(2026, 12, 3, 7, 0)),
             (datetime(2026, 12, 1, 23, 45), datetime(2026, 12, 3, 7, 0)),
             (datetime(2026, 12, 4, 23, 45), datetime(2026, 12, 6, 7, 0)),
+            (datetime(2026, 12, 3, 23, 45), datetime(2026, 12, 4, 10, 0)),
+            (datetime(2026, 12, 4, 23, 45), datetime(2026, 12, 6, 10, 0)),
+            (datetime(2026, 12, 5, 23, 45), datetime(2026, 12, 6, 10, 0)),
+            (datetime(2026, 12, 4, 23, 45), datetime(2026, 12, 5, 9, 45)),
+            (datetime(2026, 12, 4, 23, 45), datetime(2026, 12, 5, 10, 15)),
             (datetime(2026, 12, 2, 23, 45), datetime(2026, 12, 3, 6, 45)),
         )
         for previous, current in cases:
