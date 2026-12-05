@@ -617,7 +617,7 @@ class R070Protect3CancelFirstPlan:
 
 
 def _documented_session_gap(previous, current) -> bool:
-    """Accept only frozen session breaks, never an unexplained missing M15."""
+    """Accept declared breaks and explicitly confirmed calendar transitions."""
     from datetime import datetime
     from .frozen_adapter import known_m15_gap
 
@@ -629,9 +629,12 @@ def _documented_session_gap(previous, current) -> bool:
     if previous.date() == current.date():
         return pair in {("18:30", "19:00"), ("18:30", "19:15"),
                         ("13:45", "14:15")}
+    days = (current.date() - previous.date()).days
+    if pair == ("23:45", "10:00"):
+        return (days == 1 and previous.weekday() == 4
+                and current.weekday() == 5)
     if pair != ("23:45", "07:00"):
         return False
-    days = (current.date() - previous.date()).days
     return (days == 1 or
             (days == 3 and previous.weekday() == 4 and current.weekday() == 0))
 
