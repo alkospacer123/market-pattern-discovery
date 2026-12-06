@@ -761,3 +761,97 @@ def test_diagnostics_timeout_does_not_block_history_or_email(tmp_path):
     rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
     assert sum(event["type"] == "ALERT" for event in rows) == 3
     assert sum(event["type"] == "AGENT_REQUEST" for event in rows) == 1
+
+
+@pytest.mark.parametrize("email_enabled", [False, True])
+def test_crash_after_state_replays_without_duplicate_incident_or_email(tmp_path, monkeypatch, email_enabled):
+    paths = disposable_paths(tmp_path)
+    original = cli.replay_pending_history
+    def crash_before_history(state, history_root, state_path):
+        if state.get("pending_history"):
+            raise RuntimeError("synthetic crash before history")
+        original(state, history_root, state_path)
+    monkeypatch.setattr(cli, "replay_pending_history", crash_before_history)
+    smtp = FakeSMTP()
+    email_policy = policy() if email_enabled else cli.default_policy()
+    with pytest.raises(RuntimeError, match="synthetic crash before history"):
+        cli.run_once(paths=paths, now=NOW, refresh=lambda: "READONLY_EXPORT_PASS",
+            receiver=lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                                               code="FAULT_FINAM") for robot in mon.ROBOTS},
+            policy=email_policy, activation=False, smtp_factory=lambda *args, **kwargs: smtp)
+    state = mon.load_state(paths["monitor"] / "state.json")
+    incident_id = state["robots"]["V20_SHALLOW"]["active_incident_id"]
+    assert len(state["pending_history"]) == 1
+    assert not list(paths["history"].glob("*.jsonl"))
+    assert not list(paths["outbox"].glob("*.json"))
+    monkeypatch.setattr(cli, "replay_pending_history", original)
+    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                                           code="FAULT_FINAM") for robot in mon.ROBOTS},
+        policy=email_policy, activation=False, smtp_factory=lambda *args, **kwargs: smtp)
+    assert result["result"] == "MONITOR_PASS"
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert set(state["incidents"]) == {incident_id}
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert sum(event["type"] == "ALERT" for event in rows) == 1
+    assert smtp.calls.count("data") == int(email_enabled)
+    assert len(list((tmp_path / "sent").glob("*.json"))) == int(email_enabled)
+
+
+def test_crash_after_history_replays_without_duplicate_event(tmp_path, monkeypatch):
+    paths = disposable_paths(tmp_path)
+    original = cli.atomic_json
+    state_path = paths["monitor"] / "state.json"
+    def crash_before_clear(path, value):
+        if Path(path) == state_path and value.get("pending_history") == []:
+            raise RuntimeError("synthetic crash after history")
+        original(path, value)
+    monkeypatch.setattr(cli, "atomic_json", crash_before_clear)
+    with pytest.raises(RuntimeError, match="synthetic crash after history"):
+        cli.run_once(paths=paths, now=NOW, refresh=lambda: "READONLY_EXPORT_PASS",
+            receiver=lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                                               code="FAULT_FINAM") for robot in mon.ROBOTS},
+            policy=cli.default_policy(), activation=False)
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert len(rows) == 1
+    assert mon.load_state(state_path)["pending_history"]
+    monkeypatch.setattr(cli, "atomic_json", original)
+    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                                           code="FAULT_FINAM") for robot in mon.ROBOTS},
+        policy=cli.default_policy(), activation=False)
+    assert result["result"] == "MONITOR_PASS"
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert sum(event["type"] == "ALERT" for event in rows) == 1
+    assert len(mon.load_state(state_path)["incidents"]) == 1
+    assert mon.load_state(state_path)["pending_history"] == []
+
+
+def test_suppressed_daily_is_replayed_after_crash_and_counts_current_cycle(tmp_path, monkeypatch):
+    paths = disposable_paths(tmp_path)
+    original = cli.replay_pending_history
+    def crash_before_history(state, history_root, state_path):
+        if state.get("pending_history"):
+            raise RuntimeError("synthetic daily crash")
+        original(state, history_root, state_path)
+    monkeypatch.setattr(cli, "replay_pending_history", crash_before_history)
+    with pytest.raises(RuntimeError, match="synthetic daily crash"):
+        cli.run_once(paths=paths, now=NOW, refresh=lambda: "READONLY_EXPORT_PASS",
+                     receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
+                     policy=cli.default_policy(), activation=False, force_daily=True)
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert state["daily_delivery"] == "DISABLED"
+    assert len(state["pending_history"]) == 1
+    assert not list(paths["history"].glob("*.jsonl"))
+    monkeypatch.setattr(cli, "replay_pending_history", original)
+    result = cli.run_once(paths=paths, now=NOW, refresh=lambda: "READONLY_EXPORT_PASS",
+                          receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
+                          policy=cli.default_policy(), activation=False)
+    assert result["events"] == []
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert len(rows) == 1 and rows[0]["type"] == "DAILY"
+    assert rows[0]["notification_status"] == "DISABLED"
+    assert "email DISABLED/OUTBOX_FULL: 1" in rows[0]["body"]
+    assert not list(paths["outbox"].glob("*.json"))

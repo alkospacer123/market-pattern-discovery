@@ -107,7 +107,7 @@ def append_jsonl(path, value):
 
 def initial_state():
     return {"schema_id": STATE_SCHEMA, "robots": {}, "incidents": {},
-            "daily_enqueued_date": None, "daily_delivery": None}
+            "daily_enqueued_date": None, "daily_delivery": None, "pending_history": []}
 
 
 def load_state(path):
@@ -117,12 +117,15 @@ def load_state(path):
     value = read_json(path)
     required = {"schema_id", "robots", "incidents", "daily_enqueued_date"}
     if (type(value) is not dict or not required <= set(value)
-            or not set(value) <= required | {"daily_delivery"} or value["schema_id"] != STATE_SCHEMA
+            or not set(value) <= required | {"daily_delivery", "pending_history"}
+            or value["schema_id"] != STATE_SCHEMA
             or type(value["robots"]) is not dict or type(value["incidents"]) is not dict
             or not set(value["robots"]) <= set(ROBOTS) | {MONITOR}
             or value["daily_enqueued_date"] is not None
             and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value["daily_enqueued_date"])
-            or value.get("daily_delivery") not in (None, "QUEUED", "DISABLED", "OUTBOX_FULL")):
+            or value.get("daily_delivery") not in (None, "QUEUED", "DISABLED", "OUTBOX_FULL")
+            or type(value.get("pending_history", [])) is not list
+            or len(value.get("pending_history", [])) > 64):
         raise ValueError("MONITOR_STATE_INVALID")
     return value
 
@@ -374,14 +377,19 @@ def daily_due(state, now):
     return state["daily_enqueued_date"] < slot
 
 
-def daily_event(state, history, now):
+def daily_event_id(now):
+    return "daily:" + _daily_slot(now).isoformat()
+
+
+def daily_event(state, history, now, *, notification_status=None):
     date = _daily_slot(now).isoformat()
     state["daily_enqueued_date"] = date
     state["daily_delivery"] = None
     cutoff = now - timedelta(hours=24)
     recent = [event for event in history if parse_time(event["at"]) >= cutoff]
     active = [incident for incident in state["incidents"].values() if incident.get("active")]
-    suppressed = sum(event.get("notification_status") in ("DISABLED", "OUTBOX_FULL") for event in recent)
+    suppressed = (sum(event.get("notification_status") in ("DISABLED", "OUTBOX_FULL") for event in recent)
+                  + int(notification_status in ("DISABLED", "OUTBOX_FULL")))
     displayed = recent[-MAX_DAILY_EVENTS:]
     lines = [f"Control Center — ежедневный отчёт за {date} (18:00 МСК)", "",
              f"Сформирован: {utc_text(now)}; событий за 24 ч: {len(recent)}; активных инцидентов: {len(active)}; email DISABLED/OUTBOX_FULL: {suppressed}",
@@ -404,10 +412,10 @@ def daily_event(state, history, now):
         lines.append(f"  {event['at']} {event['type']} {event['robot']} {event['kind']} {event['code']}{suffix}")
     lines.extend(["", "Позиции, заявки, SLTP и финансовый результат этим отчётом не подтверждаются.",
                   "Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось."])
-    return {"event_id": "daily:" + date, "type": "DAILY", "robot": MONITOR,
+    return {"event_id": daily_event_id(now), "type": "DAILY", "robot": MONITOR,
             "incident_id": None, "kind": "DAILY", "code": "DAILY_18_MSK",
             "at": utc_text(now), "subject": f"CC Daily {date}",
-            "body": "\n".join(lines) + "\n"}
+            "body": "\n".join(lines) + "\n", "notification_status": notification_status}
 
 
 def notification(event, now):
@@ -421,24 +429,42 @@ def notification(event, now):
             "message_id": safe_id + "@control-center.local"}
 
 
-def enqueue_notifications(root, events, now):
+def plan_notifications(root, events, *, enabled=True, reserved=()):
     root = Path(root)
-    root.mkdir(parents=True, exist_ok=True)
-    overflow = []
+    occupied = set(root.glob("*.json")) | set(reserved)
+    planned, suppressed = [], []
     for event in events:
         if event["type"] not in ("ALERT", "RECOVERY", "DAILY", "SUPERSEDED"):
             continue
         path = root / (sha256(event["event_id"].encode("ascii")).hexdigest() + ".json")
-        if path.exists():
+        if not enabled:
+            event["notification_status"] = "DISABLED"
+            suppressed.append(event["event_id"])
+        elif path in occupied:
             event["notification_status"] = "QUEUED"
-            continue
-        if len(list(root.glob("*.json"))) >= MAX_OUTBOX_FILES:
+        elif len(occupied) >= MAX_OUTBOX_FILES:
             event["notification_status"] = "OUTBOX_FULL"
-            overflow.append(event["event_id"])
-            continue
-        event["notification_status"] = "QUEUED"
-        atomic_json(path, notification(event, now))
-    return overflow
+            suppressed.append(event["event_id"])
+        else:
+            event["notification_status"] = "QUEUED"
+            occupied.add(path)
+            planned.append((path, event))
+    return planned, suppressed
+
+
+def commit_notification_plan(planned, now):
+    for path, event in planned:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            atomic_json(path, notification(event, now))
+
+
+def enqueue_notifications(root, events, now):
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    planned, suppressed = plan_notifications(root, events)
+    commit_notification_plan(planned, now)
+    return suppressed
 
 
 def read_history(path, maximum=2048):
