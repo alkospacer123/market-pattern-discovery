@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 
 AUTONOMOUS_ROOT = Path(__file__).resolve().parent
 if str(AUTONOMOUS_ROOT) not in sys.path:
@@ -58,6 +59,20 @@ def file_gate(path):
             import fcntl
             fcntl.flock(descriptor, fcntl.LOCK_UN)
         os.close(descriptor)
+
+
+@contextmanager
+def cancel_gate(requests_root):
+    deadline = time.monotonic() + 5
+    while True:
+        with file_gate(Path(requests_root) / "cancel.lock") as acquired:
+            if acquired:
+                yield True
+                return
+            if time.monotonic() >= deadline:
+                yield False
+                return
+            time.sleep(0.02)
 
 
 def utc_now():
@@ -283,49 +298,87 @@ def verify_pr(policy, incident, url, request_id):
     return True
 
 
+def result_of(request):
+    return {"result": request["status"], "request_id": request["request_id"],
+            "failure": request.get("failure"), "pr_url": request.get("pr_url"),
+            "pr_verified": request.get("pr_verified", False)}
+
+
 def recover_stale(requests_root):
     recovered = []
-    for path in Path(requests_root).glob("*.json"):
-        value = read_json(path)
-        if value.get("status") != "RUNNING":
-            continue
-        if value.get("phase") in ("PREPARING", "GITHUB_VERIFY"):
-            value["status"] = "QUEUED"
-            value["phase"] = None
-        else:
-            value["status"] = "FAILED"
-            value["failure"] = "RESTART_OUTCOME_UNKNOWN"
-            value["finished_at"] = utc_now()
-        atomic_json(path, value)
-        recovered.append(value["request_id"])
+    with cancel_gate(requests_root) as acquired:
+        if not acquired:
+            raise ValueError("ENGINEERING_REQUEST_LOCK_BUSY")
+        for path in Path(requests_root).glob("*.json"):
+            value = read_json(path)
+            if value.get("status") != "RUNNING":
+                continue
+            if value.get("phase") in ("PREPARING", "GITHUB_VERIFY"):
+                value["status"] = "QUEUED"
+                value["phase"] = None
+            else:
+                value["status"] = "FAILED"
+                value["failure"] = "RESTART_OUTCOME_UNKNOWN"
+                value["finished_at"] = utc_now()
+            atomic_json(path, value)
+            recovered.append(value["request_id"])
     return recovered
+
+
+def apply_cancel_marker(requests_root, marker, *, finish_running=False):
+    request_path = Path(requests_root) / marker.name
+    if not request_path.exists():
+        marker.unlink()
+        return None
+    request = read_json(request_path)
+    cancellation = read_json(marker)
+    if (cancellation.get("schema_id") != "cc.v20.cancel-request.v1"
+            or cancellation.get("request_id") != request_path.stem):
+        raise ValueError("ENGINEERING_CANCEL_INVALID")
+    cancelled_at = cancellation["cancel_requested_at"]
+    if (request.get("status") in ("QUEUED", "COMPLETED")
+            or finish_running and request.get("status") == "RUNNING"):
+        request["status"] = "CANCELLED"
+        request["cancelled_at"] = cancelled_at
+        request["failure"] = "CANCELLED_BY_RECOVERY"
+        request.setdefault("finished_at", cancelled_at)
+        if "pr_verified" in request:
+            request["pr_verified"] = False
+        atomic_json(request_path, request)
+        marker.unlink()
+    elif request.get("status") == "RUNNING":
+        request["cancel_requested_at"] = cancelled_at
+        atomic_json(request_path, request)
+    else:
+        marker.unlink()
+    return request
 
 
 def apply_cancel_pending(requests_root, *, finish_running=False):
     root = Path(requests_root) / "cancel-pending"
     if not root.is_dir():
         return
-    for marker in root.glob("*.json"):
-        request_path = Path(requests_root) / marker.name
-        if not request_path.exists():
-            marker.unlink()
-            continue
-        request = read_json(request_path)
-        cancelled_at = read_json(marker)["cancel_requested_at"]
-        if request.get("status") in ("QUEUED", "COMPLETED") or finish_running and request.get("status") == "RUNNING":
-            request["status"] = "CANCELLED"
-            request["cancelled_at"] = cancelled_at
-            request["failure"] = "CANCELLED_BY_RECOVERY"
-            request["finished_at"] = utc_now()
-            if "pr_verified" in request:
-                request["pr_verified"] = False
-            atomic_json(request_path, request)
-            marker.unlink()
-        elif request.get("status") == "RUNNING":
-            request["cancel_requested_at"] = cancelled_at
-            atomic_json(request_path, request)
-        else:
-            marker.unlink()
+    with cancel_gate(requests_root) as acquired:
+        if not acquired:
+            raise ValueError("ENGINEERING_REQUEST_LOCK_BUSY")
+        for marker in root.glob("*.json"):
+            apply_cancel_marker(requests_root, marker, finish_running=finish_running)
+
+
+def advance_phase(requests_root, path, expected, following, updates=None):
+    with cancel_gate(requests_root) as acquired:
+        if not acquired:
+            raise ValueError("ENGINEERING_REQUEST_LOCK_BUSY")
+        request = read_json(path)
+        marker = Path(requests_root) / "cancel-pending" / path.name
+        if marker.exists():
+            return apply_cancel_marker(requests_root, marker, finish_running=True)
+        if request.get("status") != "RUNNING" or request.get("phase") != expected:
+            raise ValueError("ENGINEERING_REQUEST_STATE_CHANGED")
+        request.update(updates or {})
+        request["phase"] = following
+        atomic_json(path, request)
+        return request
 
 
 def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=True):
@@ -343,61 +396,88 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 value = validate_request(path)
             except ValueError:
                 continue
-            candidates.append((value["created_at"], path, value))
-        if not candidates:
+            candidates.append((value["created_at"], path))
+        selected = None
+        with cancel_gate(requests_root) as cancel_acquired:
+            if not cancel_acquired:
+                raise ValueError("ENGINEERING_REQUEST_LOCK_BUSY")
+            for _, path in sorted(candidates):
+                marker = requests_root / "cancel-pending" / path.name
+                if marker.exists():
+                    apply_cancel_marker(requests_root, marker)
+                    continue
+                try:
+                    request = validate_request(path)
+                except ValueError:
+                    continue
+                request["status"] = "RUNNING"
+                request["phase"] = "PREPARING"
+                request["started_at"] = utc_now()
+                atomic_json(path, request)
+                selected = path, request
+                break
+        if selected is None:
             return {"result": "AGENT_QUEUE_EMPTY", "recovered": recovered}
-        _, path, request = sorted(candidates)[0]
-        request["status"] = "RUNNING"
-        request["phase"] = "PREPARING"
-        request["started_at"] = utc_now()
-        atomic_json(path, request)
+        path, request = selected
         incident = Path(policy["work_root"]) / request["request_id"]
         incident.mkdir(parents=True, exist_ok=True)
         incident_policy = prepare_incident(policy, incident, request["request_id"])
         scrub_environment(policy, incident)
         try:
-            request["phase"] = "GITHUB_VERIFY"
-            atomic_json(path, request)
+            request = advance_phase(requests_root, path, "PREPARING", "GITHUB_VERIFY")
+            if request["status"] != "RUNNING":
+                return result_of(request)
             barrier = verify_github_barrier(incident_policy, incident)
-            request["phase"] = "KIMI_STARTED"
-            atomic_json(path, request)
+            request = advance_phase(requests_root, path, "GITHUB_VERIFY", "KIMI_STARTED")
+            if request["status"] != "RUNNING":
+                return result_of(request)
             result = sandbox_command(incident_policy, incident, policy["kimi_executable"],
                 ["--output-format", "text", "--prompt", build_prompt(policy, request)],
                 policy["timeout_seconds"], "kimi")
             text = result["stdout"].decode("utf-8", errors="replace")
             url_match = re.search(r"https://github\.com/" + re.escape(policy["upstream"]) + r"/pull/\d+", text)
-            request["pr_url"] = url_match.group(0) if url_match else None
-            request["pr_verified"] = False
-            if result["code"] == 0 and request["pr_url"]:
-                request["phase"] = "PR_VERIFY"
-                atomic_json(path, request)
-                request["pr_verified"] = verify_pr(incident_policy, incident, request["pr_url"], request["request_id"])
+            pr_url = url_match.group(0) if url_match else None
+            pr_verified = False
+            if result["code"] == 0 and pr_url:
+                request = advance_phase(requests_root, path, "KIMI_STARTED", "PR_VERIFY", {"pr_url": pr_url})
+                if request["status"] != "RUNNING":
+                    return result_of(request)
+                pr_verified = verify_pr(incident_policy, incident, pr_url, request["request_id"])
             no_fix = result["code"] == 0 and "NO_FIX_REQUIRED" in text
-            cancelled = (Path(requests_root) / "cancel-pending" / (request["request_id"] + ".json")).exists()
-            if cancelled:
-                request["status"] = "CANCELLED"
-                request["failure"] = "CANCELLED_BY_RECOVERY"
-                request["pr_verified"] = False
-            elif result["code"] == 0 and (no_fix or request["pr_verified"]):
-                request["status"] = "COMPLETED"
-                request["failure"] = None
-            else:
-                request["status"] = "FAILED"
-                request["failure"] = "AGENT_RESULT_INCOMPLETE" if result["code"] == 0 else "KIMI_EXIT_" + str(result["code"])
-            request["finished_at"] = utc_now()
-            atomic_json(path, request)
+            with cancel_gate(requests_root) as cancel_acquired:
+                if not cancel_acquired:
+                    raise ValueError("ENGINEERING_REQUEST_LOCK_BUSY")
+                marker = requests_root / "cancel-pending" / path.name
+                if marker.exists():
+                    request = apply_cancel_marker(requests_root, marker, finish_running=True)
+                else:
+                    request = read_json(path)
+                    request["pr_url"] = pr_url
+                    request["pr_verified"] = pr_verified
+                    if result["code"] == 0 and (no_fix or pr_verified):
+                        request["status"] = "COMPLETED"
+                        request["failure"] = None
+                    else:
+                        request["status"] = "FAILED"
+                        request["failure"] = "AGENT_RESULT_INCOMPLETE" if result["code"] == 0 else "KIMI_EXIT_" + str(result["code"])
+                    request["finished_at"] = utc_now()
+                    atomic_json(path, request)
             apply_cancel_pending(requests_root, finish_running=True)
-            request = read_json(path)
-            return {"result": request["status"], "request_id": request["request_id"],
-                    "failure": request["failure"], "pr_url": request.get("pr_url"),
-                    "pr_verified": request.get("pr_verified", False)}
+            return result_of(read_json(path))
         except Exception as error:
-            request["status"] = "FAILED"
-            request["failure"] = type(error).__name__
-            request["finished_at"] = utc_now()
-            atomic_json(path, request)
-            return {"result": "FAILED", "request_id": request["request_id"],
-                    "failure": request["failure"]}
+            with cancel_gate(requests_root) as cancel_acquired:
+                if not cancel_acquired:
+                    raise ValueError("ENGINEERING_REQUEST_LOCK_BUSY") from error
+                request = read_json(path)
+                marker = requests_root / "cancel-pending" / path.name
+                if marker.exists():
+                    request = apply_cancel_marker(requests_root, marker, finish_running=True)
+                elif request.get("status") != "CANCELLED":
+                    request["status"] = "FAILED"
+                    request["failure"] = type(error).__name__
+                    request["finished_at"] = utc_now()
+                    atomic_json(path, request)
+                return result_of(request)
 
 
 def main():

@@ -309,3 +309,28 @@ def test_cancel_pending_covers_kimi_and_terminal_write(tmp_path, monkeypatch, la
     assert result["failure"] == "CANCELLED_BY_RECOVERY"
     assert result["pr_verified"] is False
     assert mon.read_json(request_path)["status"] == "CANCELLED"
+
+
+def test_cancel_after_selection_prevents_kimi_launch(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
+    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
+    request_path = request(tmp_path)
+    calls = []
+    def cancel_before_launch(policy, incident):
+        calls.append("github-verified")
+        assert mon.cancel_agent_request(request_path.parent, "a" * 24) == "BUSY"
+        assert mon.read_json(request_path)["status"] == "RUNNING"
+        return {"upstream_push": False, "fork_push": True, "git_credentials_bound": True}
+    monkeypatch.setattr(worker, "verify_github_barrier", cancel_before_launch)
+    def forbidden(*args):
+        raise AssertionError("cancelled incident must not launch Kimi")
+    monkeypatch.setattr(worker, "sandbox_command", forbidden)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "CANCELLED"
+    assert result["failure"] == "CANCELLED_BY_RECOVERY"
+    assert calls == ["github-verified"]
+    document = mon.read_json(request_path)
+    assert document["status"] == "CANCELLED"
+    assert document["phase"] == "GITHUB_VERIFY"
+    assert not (request_path.parent / "cancel-pending" / request_path.name).exists()

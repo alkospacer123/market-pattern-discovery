@@ -1,4 +1,5 @@
 """Deterministic V20 incidents, durable notification outbox and daily reports."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from hashlib import sha256
@@ -8,6 +9,7 @@ from pathlib import Path
 import re
 import smtplib
 import ssl
+import time
 
 from .v20_contract import ROBOTS, heartbeat_health
 from .v20_file_gate import file_gate
@@ -21,6 +23,20 @@ CODE = re.compile(r"[A-Z][A-Z0-9_]{0,99}")
 IDS = re.compile(r"[a-z0-9-]{1,80}")
 MAX_STATE_BYTES = 1024 * 1024
 MAX_OUTBOX_FILES = 256
+
+
+@contextmanager
+def cancel_gate(requests_root):
+    deadline = time.monotonic() + 5
+    while True:
+        with file_gate(Path(requests_root) / "cancel.lock") as acquired:
+            if acquired:
+                yield True
+                return
+            if time.monotonic() >= deadline:
+                yield False
+                return
+            time.sleep(0.02)
 
 
 def utc_text(value):
@@ -129,7 +145,7 @@ def reconcile_state(state, outbox_root, requests_root):
         request_path = Path(requests_root) / (incident["incident_id"] + ".json")
         if (not incident.get("active") and incident.get("agent_requested")
                 and request_path.exists()
-                and read_json(request_path, 131072).get("status") in ("QUEUED", "RUNNING")):
+                and read_json(request_path, 131072).get("status") in ("QUEUED", "RUNNING", "COMPLETED")):
             cancel_agent_request(requests_root, incident["incident_id"])
         if incident.get("alerted"):
             name = sha256(("alert:" + incident["incident_id"]).encode("ascii")).hexdigest() + ".json"
@@ -598,38 +614,43 @@ def enqueue_agent_requests(root, events):
 
 
 def cancel_agent_request(root, incident_id):
-    with file_gate(Path(root).parent / "agent.lock") as acquired:
-        path = Path(root) / (incident_id + ".json")
-        pending = Path(root) / "cancel-pending" / (incident_id + ".json")
-        if not acquired:
-            pending.parent.mkdir(parents=True, exist_ok=True)
+    def cancel(value, cancelled_at):
+        value["status"] = "CANCELLED"
+        value["cancelled_at"] = cancelled_at
+        value["failure"] = "CANCELLED_BY_RECOVERY"
+        value.setdefault("finished_at", cancelled_at)
+        if "pr_verified" in value:
+            value["pr_verified"] = False
+        atomic_json(Path(root) / (incident_id + ".json"), value)
+
+    with file_gate(Path(root).parent / "agent.lock") as worker_acquired:
+        with cancel_gate(root) as acquired:
+            if not acquired:
+                raise ValueError("MONITOR_REQUEST_LOCK_BUSY")
+            path = Path(root) / (incident_id + ".json")
+            pending = Path(root) / "cancel-pending" / (incident_id + ".json")
+            if not path.exists():
+                if pending.exists():
+                    pending.unlink()
+                return "BUSY" if not worker_acquired else "ABSENT"
+            value = read_json(path, 131072)
+            if worker_acquired:
+                if value.get("status") in ("QUEUED", "COMPLETED"):
+                    cancelled_at = (read_json(pending, 131072)["cancel_requested_at"]
+                                    if pending.exists() else datetime.now(timezone.utc).isoformat())
+                    cancel(value, cancelled_at)
+                if pending.exists() and value.get("status") != "RUNNING":
+                    pending.unlink()
+                return value.get("status")
             cancelled_at = datetime.now(timezone.utc).isoformat()
+            pending.parent.mkdir(parents=True, exist_ok=True)
             atomic_json(pending, {"schema_id": "cc.v20.cancel-request.v1", "request_id": incident_id,
                                   "status": "CANCEL_REQUESTED", "cancel_requested_at": cancelled_at})
-            if path.exists():
-                value = read_json(path, 131072)
-                if value.get("status") in ("QUEUED", "COMPLETED"):
-                    value["status"] = "CANCELLED"
-                    value["cancelled_at"] = cancelled_at
-                    value["failure"] = "CANCELLED_BY_RECOVERY"
-                    if "pr_verified" in value:
-                        value["pr_verified"] = False
-                    atomic_json(path, value)
-                elif value.get("status") not in ("RUNNING", "CANCELLED"):
-                    pending.unlink()
-            return "BUSY"
-        if not path.exists():
-            if pending.exists():
+            if value.get("status") in ("QUEUED", "COMPLETED"):
+                cancel(value, cancelled_at)
+            elif value.get("status") not in ("RUNNING", "CANCELLED"):
                 pending.unlink()
-            return "ABSENT"
-        value = read_json(path, 131072)
-        if value.get("status") == "QUEUED":
-            value["status"] = "CANCELLED"
-            value["cancelled_at"] = datetime.now(timezone.utc).isoformat()
-            atomic_json(path, value)
-        if pending.exists() and value.get("status") != "RUNNING":
-            pending.unlink()
-        return value.get("status")
+            return "BUSY"
 
 
 def prune_history(root, keep=35):

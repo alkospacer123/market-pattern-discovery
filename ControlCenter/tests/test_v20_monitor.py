@@ -555,3 +555,26 @@ def test_restart_reconciles_recovery_committed_before_request_cancellation(tmp_p
                           activation={})
     assert result["agent"] == "NOT_REQUESTED"
     assert mon.read_json(request_path)["status"] == "CANCELLED"
+
+
+def test_lock_free_reconcile_cancels_completed_request(tmp_path):
+    event = {"incident_id": "a" * 24, "at": NOW.isoformat(), "robot": "V20_SHALLOW",
+             "kind": "FAULT", "code": "FAULT_FINAM", "evidence": {}}
+    document = mon.agent_request(event)
+    document.update(status="COMPLETED", pr_verified=True, finished_at=NOW.isoformat())
+    mon.atomic_json(tmp_path / ("a" * 24 + ".json"), document)
+    pending = tmp_path / "cancel-pending"
+    pending.mkdir()
+    mon.atomic_json(pending / ("a" * 24 + ".json"),
+                    {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
+                     "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
+    state = mon.initial_state()
+    state["incidents"][event["incident_id"]] = {
+        "incident_id": event["incident_id"], "active": False, "closed_at": NOW.isoformat(),
+        "closed_reason": "RECOVERED", "alerted": False, "agent_requested": True}
+    mon.reconcile_state(state, tmp_path / "outbox", tmp_path)
+    result = mon.read_json(tmp_path / ("a" * 24 + ".json"))
+    assert result["status"] == "CANCELLED"
+    assert result["failure"] == "CANCELLED_BY_RECOVERY"
+    assert result["pr_verified"] is False
+    assert not (pending / ("a" * 24 + ".json")).exists()
