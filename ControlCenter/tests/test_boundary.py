@@ -35,6 +35,9 @@ def test_no_trade_or_system_capabilities_in_runtime(path):
         'h1_windows_os.py': {'json', 'pathlib', 're', 'observer'},
         'deployment_paths.py': {'os', 'pathlib', 're'},
         'manual_gate.py': {'contextlib', 'os', 'ctypes', 'fcntl'},
+        'v20_dpapi.py': {'ctypes', 'pathlib', 'os'},
+        'v20_file_gate.py': {'contextlib', 'os', 'msvcrt', 'fcntl'},
+        'v20_monitor.py': {'datetime', 'email', 'hashlib', 'json', 'os', 'pathlib', 're', 'smtplib', 'ssl'},
     }
     allowed = ALLOWED | receiving.get(path.name, set())
     tree=ast.parse(path.read_text(encoding='utf-8'))
@@ -46,7 +49,9 @@ def test_no_trade_or_system_capabilities_in_runtime(path):
         if isinstance(node,ast.Call) and isinstance(node.func,ast.Name):
             assert node.func.id not in {'open','exec','eval','compile','__import__','input'}
         if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute):
-            assert node.func.attr not in {'system','popen','Popen','connect','write_text','write_bytes','unlink','mkdir','run_command'}
+            autonomous_state_write = (path.name == 'v20_monitor.py'
+                                      and node.func.attr in {'unlink', 'mkdir'})
+            assert autonomous_state_write or node.func.attr not in {'system','popen','Popen','connect','write_text','write_bytes','unlink','mkdir','run_command'}
             if node.func.attr=='button':
                 assert not any(k.arg in ('on_click','args','kwargs') for k in node.keywords)
                 if path.name == 'app.py':

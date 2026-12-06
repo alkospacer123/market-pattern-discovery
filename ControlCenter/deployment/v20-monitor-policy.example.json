@@ -1,0 +1,6 @@
+{
+  "schema_id": "cc.v20.monitor-policy.v1",
+  "email_enabled": false,
+  "agent_enabled": false,
+  "diagnostics_task": "ControlCenter-V20-Diagnostics"
+}

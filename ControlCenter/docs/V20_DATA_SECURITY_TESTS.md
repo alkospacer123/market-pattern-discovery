@@ -1,5 +1,13 @@
 # V20 Control Center — data/telemetry, security, test gates
 
+## 06.12.2026 — autonomous monitoring and engineering isolation
+
+[Архитектура и rollout](V20_AUTONOMOUS_MONITORING.md). Новый monitor использует существующий pinned exporter/receiver без изменения TTL/history. Дополнительные обязательные классы: incident dedup/restart, expected/unexpected HALT, transient recovery без агента, persistent FAULT/PENDING/source/TASK, SMTP до/после `DATA`, daily catch-up, AppContainer dual-principal ACL, Job-tree timeout, worker phase recovery, GitHub upstream/fork permissions, PR fork/repository/incident identity и hash-checked install/rollback.
+
+**Выполнено локально:** 71 targeted PASS. AppContainer реально запрещает read/write к runtime-shaped ACL, разрешает engineering write, захватывает stdout/stderr и завершает точный child PID по timeout. Disposable PowerShell install/rollback проверен с исходным и изменённым target. Full local suite: 811 passed/16 failed/11 errors/15 skipped; после исправления новых boundary-gates 808 passed/1 unrelated `test_manual_os` termination-gate failure/15 skipped/1 deselected. Эти environment/flaky ограничения не скрываются и не переносятся в hosted PASS. Exact-head Windows CI и отдельный deterministic monitor artifact обязательны.
+
+**НЕ RUN:** production install/Tasks, реальная SMTP доставка, Kimi/GitHub auth, physical AppContainer activation и автоматический PR agent. Activation требует отдельного upstream read-only/fork-write proof, physical read/write denial, engineering write, timeout, gh/Kimi smoke и receipt с exact hashes. `email_enabled=false`, `agent_enabled=false` по умолчанию.
+
 ## 27.11.2026 — C3.2: текущий CI и дополнительные диагностические регрессии
 
 [#602](https://github.com/alkospacer123/market-pattern-discovery/pull/602) принят в MAIN, #603 разделил исторический frozen CC-03 и active V20 SOURCE CI, [#609](https://github.com/alkospacer123/market-pattern-discovery/pull/609) допускает точный C3 документационный scope. Старый отказ #592 ниже — исторический, не текущий CI. На исходном HEAD #608 `86a5731f64e039c52c8c296a9dffedab44e161d1` CC docs/Main Admission SUCCESS, Windows native на docs-only не выполнялся. Это не installed/FINAM/LIVE acceptance.

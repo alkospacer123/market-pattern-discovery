@@ -1,0 +1,169 @@
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+
+import pytest
+
+from autonomous import engineering_agent as worker
+from autonomous.activation import CHECKS, digest
+from cc import v20_monitor as mon
+
+NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+
+
+def activation_file(tmp_path):
+    root = Path(worker.__file__).parent
+    value = {"schema_id": "cc.v20.engineering-activation.v1", "approved": True,
+             "upstream_push": False, "fork_push": True, "appcontainer_sid": "S-1-15-2-1-2-3-4",
+             "isolation_checks": {key: True for key in CHECKS}}
+    for key, name in (("policy_sha256", "agent-policy.json"),
+                      ("worker_sha256", "engineering_agent.py"),
+                      ("sandbox_sha256", "sandbox.py"),
+                      ("child_sha256", "sandbox_child.py"),
+                      ("prompt_sha256", "engineering_agent.md")):
+        value[key] = digest(root / name)
+    path = tmp_path / "activation.json"
+    mon.atomic_json(path, value)
+    return path
+
+
+def policy(tmp_path):
+    return {"schema_id": worker.POLICY_SCHEMA, "upstream": worker.UPSTREAM,
+            "fork": "engineering/fork", "fork_owner": "engineering",
+            "appcontainer": "ControlCenter.Test", "python_executable": str(tmp_path / "python.exe"),
+            "kimi_executable": str(tmp_path / "kimi.exe"), "gh_executable": str(tmp_path / "gh.exe"),
+            "work_root": str(tmp_path / "incidents"), "agent_home": str(tmp_path / "home"),
+            "timeout_seconds": 5400}
+
+
+def request(tmp_path):
+    event = {"event_id": "agent:" + "a" * 24, "type": "AGENT_REQUEST", "robot": "V20_SHALLOW",
+             "incident_id": "a" * 24, "kind": "FAULT", "code": "FAULT_FINAM",
+             "at": NOW.isoformat(), "evidence": {"observed_at": NOW.isoformat()}}
+    root = tmp_path / "requests"
+    mon.enqueue_agent_requests(root, [event])
+    return root / (event["incident_id"] + ".json")
+
+
+def test_policy_and_prompt_require_fork_and_full_engineering_flow(tmp_path):
+    value = policy(tmp_path)
+    assert worker.load_policy(mon_write(tmp_path / "policy.json", value), enforce_paths=False) == value
+    prompt = worker.build_prompt(value, worker.validate_request(request(tmp_path)))
+    assert "offline tests" in prompt
+    assert "self-review" in prompt
+    assert "Windows CI" in prompt
+    assert "Draft PR" in prompt
+    assert "Never merge" in prompt
+    assert "FAULT_FINAM" in prompt
+    assert "--agent-file" not in prompt
+
+
+def mon_write(path, value):
+    mon.atomic_json(path, value)
+    return path
+
+
+def test_github_barrier_requires_upstream_read_only_and_fork_write(tmp_path):
+    value = policy(tmp_path)
+    endpoints = {}
+    def fake(endpoint, incident):
+        if endpoint.endswith(worker.UPSTREAM):
+            return {"permissions": {"pull": True, "push": False, "maintain": False, "admin": False}}
+        return {"permissions": {"pull": True, "push": True, "maintain": False, "admin": False}}
+    original = worker.github_json
+    worker.github_json = lambda policy, incident, endpoint, name: fake(endpoint, incident)
+    try:
+        assert worker.verify_github_barrier(value, tmp_path) == {"upstream_push": False, "fork_push": True}
+        worker.github_json = lambda *args: {"permissions": {"pull": True, "push": True}}
+        with pytest.raises(ValueError, match="GITHUB_BARRIER_INVALID"):
+            worker.verify_github_barrier(value, tmp_path)
+    finally:
+        worker.github_json = original
+
+
+def test_stale_kimi_phase_fails_closed_but_readonly_phase_recovers(tmp_path):
+    root = tmp_path / "requests"
+    root.mkdir()
+    running = mon.agent_request({"incident_id": "a" * 24, "at": NOW.isoformat(), "robot": "V20_SHALLOW",
+                                 "kind": "FAULT", "code": "FAULT_FINAM", "evidence": {}})
+    running.update(status="RUNNING", phase="KIMI_STARTED")
+    mon.atomic_json(root / ("a" * 24 + ".json"), running)
+    readonly = dict(running, request_id="b" * 24, phase="GITHUB_VERIFY")
+    mon.atomic_json(root / ("b" * 24 + ".json"), readonly)
+    recovered = worker.recover_stale(root)
+    assert set(recovered) == {"a" * 24, "b" * 24}
+    assert json.loads((root / ("a" * 24 + ".json")).read_text())["status"] == "FAILED"
+    assert json.loads((root / ("b" * 24 + ".json")).read_text())["status"] == "QUEUED"
+
+
+def test_worker_completes_pr_only_after_view_and_ci(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
+    outputs = []
+    url = "https://github.com/" + worker.UPSTREAM + "/pull/123"
+    def fake(policy, incident, executable, arguments, timeout, name):
+        outputs.append(name)
+        if name == "github-upstream":
+            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":false,"maintain":false,"admin":false}}', "stderr": b""}
+        if name == "github-fork":
+            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":true,"maintain":false,"admin":false}}', "stderr": b""}
+        if name == "kimi":
+            return {"code": 0, "stdout": ("Done " + url).encode(), "stderr": b""}
+        if name == "pr-view":
+            return {"code": 0, "stdout": json.dumps({"url": url, "state": "OPEN", "isDraft": True,
+                                                      "headRefName": "agent/" + "a" * 24 + "-fix",
+                                                      "headRepositoryOwner": {"login": "engineering"},
+                                                      "headRepository": {"name": "fork"}}).encode(), "stderr": b""}
+        if name == "pr-checks":
+            return {"code": 0, "stdout": b"all checks pass", "stderr": b""}
+        raise AssertionError(name)
+    monkeypatch.setattr(worker, "sandbox_command", fake)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
+    assert result == {"result": "COMPLETED", "request_id": "a" * 24, "failure": None,
+                      "pr_url": url, "pr_verified": True}
+    assert outputs == ["github-upstream", "github-fork", "kimi", "pr-view", "pr-checks"]
+    document = json.loads(request(tmp_path).read_text()) if request(tmp_path).exists() else None
+
+
+def test_worker_no_fix_is_explicit_and_needs_no_pr(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
+    def fake(policy, incident, executable, arguments, timeout, name):
+        if name == "github-upstream":
+            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":false,"maintain":false,"admin":false}}', "stderr": b""}
+        if name == "github-fork":
+            return {"code": 0, "stdout": b'{"permissions":{"push":true}}', "stderr": b""}
+        if name == "kimi":
+            return {"code": 0, "stdout": b"NO_FIX_REQUIRED: transient self-recovered", "stderr": b""}
+        raise AssertionError("PR verification must not run")
+    monkeypatch.setattr(worker, "sandbox_command", fake)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
+    assert result["result"] == "COMPLETED" and result["pr_url"] is None
+
+
+def test_worker_kimi_failure_does_not_create_or_verify_pr(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
+    def fake(policy, incident, executable, arguments, timeout, name):
+        if name == "github-upstream":
+            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":false,"maintain":false,"admin":false}}', "stderr": b""}
+        if name == "github-fork":
+            return {"code": 0, "stdout": b'{"permissions":{"push":true}}', "stderr": b""}
+        if name == "kimi":
+            return {"code": 1, "stdout": b"failed", "stderr": b""}
+        raise AssertionError("PR verification must not run")
+    monkeypatch.setattr(worker, "sandbox_command", fake)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
+    assert result["result"] == "FAILED" and result["failure"] == "KIMI_EXIT_1"
+
+
+def test_pr_identity_mismatch_is_rejected_before_ci(tmp_path, monkeypatch):
+    url = "https://github.com/" + worker.UPSTREAM + "/pull/999"
+    def fake(policy, incident, executable, arguments, timeout, name):
+        assert name == "pr-view"
+        return {"code": 0, "stdout": json.dumps({"url": url, "state": "OPEN", "isDraft": True,
+            "headRefName": "agent/" + "a" * 24 + "-fix", "headRepositoryOwner": {"login": "someone-else"},
+            "headRepository": {"name": "fork"}}).encode(), "stderr": b""}
+    monkeypatch.setattr(worker, "sandbox_command", fake)
+    with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
+        worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)

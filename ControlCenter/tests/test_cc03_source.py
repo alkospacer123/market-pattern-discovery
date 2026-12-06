@@ -204,7 +204,8 @@ def test_live_source_is_blocked_before_open(policy, now, monkeypatch):
 
 def test_deployment_scripts_preview_and_no_production_mutators():
     root=Path(__file__).parents[1]/'deployment'
-    scripts=[p for p in root.glob('*.ps1') if p.name not in {'cc07-install-operator.ps1','cc07-install-channel.ps1'}]
+    autonomous={'Install-V20Monitor.ps1','Register-V20MonitorTasks.ps1','Set-V20MonitorEmail.ps1'}
+    scripts=[p for p in root.glob('*.ps1') if p.name not in {'cc07-install-operator.ps1','cc07-install-channel.ps1',*autonomous}]
     assert len(scripts)==12  # H1 legacy deployment contract unchanged; CC07 separately audited
     for path in scripts:
         source=path.read_text()
@@ -227,6 +228,25 @@ def test_deployment_scripts_preview_and_no_production_mutators():
     assert "throw 'CC03_SINGLE_CCPANEL_EXPORTER_DISABLED'" in exporter
     assert 'Assert-CurrentIdentity $ExporterSid' not in exporter
     assert not any(secret in exporter for secret in ('source-policy.json','os-policy.json','FINAM','stage8-'))
+
+
+def test_autonomous_deployment_is_new_cc_only_and_preview_first():
+    root=Path(__file__).parents[1]/'deployment'
+    install=(root/'Install-V20Monitor.ps1').read_text()
+    register=(root/'Register-V20MonitorTasks.ps1').read_text()
+    email=(root/'Set-V20MonitorEmail.ps1').read_text()
+    assert "$mode='preview'" in install and 'CC_MONITOR_PREVIEW=PASS_NO_WRITE_NO_TASKS_NO_AGENT_ACTIVATION' in install
+    assert 'CC_MONITOR_TARGET_EXISTS_DIFFERENT' in install and 'CC_MONITOR_ROLLBACK_TARGET_CHANGED' in install
+    assert 'CC_MONITOR_TASK_PREVIEW=00:07_EVERY_30M_AND_18:00_MSK_IGNORENEW_NO_REGISTRATION' in register
+    assert 'CC_MONITOR_EMAIL=CONFIGURED_DPAPI_CURRENT_USER' in email
+    for source in (install,register,email):
+        lowered=source.lower()
+        assert not any(verb in lowered for verb in ('start-scheduledtask','stop-scheduledtask','enable-scheduledtask',
+            'disable-scheduledtask','set-scheduledtask','invoke-webrequest','stop-process','git pull',
+            'finam_fill_authority_verified','v20-shallow','v20-obv','v20-inside','--arm','--halt'))
+    for name in ('ControlCenter-V20-Monitor','ControlCenter-V20-Diagnostics'):
+        assert name in register
+    assert 'CC_MONITOR_FOREIGN_TASK' in register and 'CC_MONITOR_FOREIGN_TASK' in install
 
 
 def test_packaged_source_schema_matches_runtime():

@@ -1,0 +1,86 @@
+# V20 Control Center — autonomous monitoring and engineering
+
+Status: **SOURCE candidate; not installed; no Tasks registered; agent not activated; SMTP not configured**.
+
+## Boundaries
+
+The existing V20 READONLY chain and its identities remain unchanged: `export_gate → refresh_once → pinned exporter → CC-owned snapshots → receiver → cc.v20.readonly.v1`. The 300-second TTL and `deployment/v20_jsonl_history.py` SHA256 `b6274466a50ed28fc0e36354399821e9f98d588e9543b4f9e372618fd8c4845c` are invariant.
+
+No Streamlit control import, CC-07 dispatch, FINAM API, SQLite/DPAPI access, V20 source/Task mutation, automatic Merge/install, ARM/HALT or broker action is allowed. Existing operator controls and Tasks are separate and are not modified. Local Task/cycle/heartbeat evidence does not prove FINAM positions, orders, FLAT or SLTP.
+
+## Minimal topology
+
+`ControlCenter-V20-Monitor` runs at 00:07 and every 30 minutes, plus 18:00 `Russian Standard Time`. Two supported hourly trigger definitions cover `:07` and `:37`; a separate daily trigger covers 18:00. It uses the existing exporter and receiver, records durable state in `data/monitoring`, and writes agent requests in `data/engineering/requests`. A local-date outbox key prevents a second report after sleep/catch-up.
+
+`ControlCenter-V20-Diagnostics` has no schedule. The monitor starts only this exact new Task after two consecutive matching unhealthy observations. The worker handles one queued incident at a time. Short self-recovered faults do not reach the worker.
+
+Monitor and worker have independent crash-released file gates. `IgnoreNew`, durable request IDs, atomic JSON and JSONL outboxes prevent parallel or duplicate work after reboot. Recovery closes an incident and cancels a queued, not yet started request.
+
+## Incident rules
+
+- Fresh ARMED/HALTED cycles, including contract `UNKNOWN` caused by missing exposure fields, are not incidents.
+- Current FAULT and unexpected ARMED→HALTED alert immediately; a second matching observation is required before engineering starts.
+- Persistent PENDING, stale heartbeat/source, unexpected UNKNOWN and ARMED without RUNNING use the same alert/diagnosis thresholds.
+- Expected `verified_pause` in the bounded CC-07 audit is not an unexpected HALT. Baseline HALTED is not assumed unexpected.
+- ALERT/RECOVERY emails are deduplicated by incident ID. Daily email is deterministic and does not invoke Kimi.
+- SMTP failure before `DATA` is retried only on a later scheduled run. Failure after `DATA` is `DELIVERY_UNKNOWN`, never blindly resent.
+
+## Engineering isolation
+
+The agent runs with full engineering capabilities inside a Windows AppContainer, not on the host runtime. Its package SID and the user SID must both grant access. Only the incident directory, agent home and copied tool directories are granted to that package SID. Production CC/V20 roots receive no such ACE and are not edited to create one.
+
+`autonomous/sandbox.py` creates a scrubbed AppContainer process, restricts input through a bounded JSON child request, captures stdout/stderr inside the allowed directory and assigns the process to a Job Object with `KILL_ON_JOB_CLOSE`. Timeout terminates the whole job tree. There is no inherited runtime file handle, arbitrary request command or shell-generated path.
+
+The agent clones/fetches source into the incident directory, resolves current upstream MAIN, follows AGENTS/COC and the applicable V20 profile, develops a fix with tests and self-review, pushes only to its fork and creates one Draft PR after required CI. The branch must be `agent/<incident-id>-<slug>`; `gh pr view` must independently confirm the fork owner/repository and incident branch. Worker phases are `PREPARING → GITHUB_VERIFY → KIMI_STARTED → PR_VERIFY`. A restart during read-only preparation can be retried; a restart after model start is `RESTART_OUTCOME_UNKNOWN`, not a blind retry.
+
+GitHub isolation requires a separate identity with **upstream `pull=true`, `push=false`, `maintain=false`, `admin=false` and fork `push=true`**. This is what prevents upstream Merge/main writes; the prompt is not the security boundary. The worker rechecks these permissions before every incident. `NO_FIX_REQUIRED` is accepted without a PR. Otherwise the PR must be Draft/OPEN and `gh pr checks` must pass.
+
+## Activation is fail-closed
+
+Defaults are `email_enabled=false`, `agent_enabled=false`; no activation receipt is shipped. `agent_enabled=true` alone is insufficient. `autonomous/verify_isolation.py` must first prove, on the actual Intel:
+
+- runtime public-file read is denied and write-open is denied without writing any bytes;
+- engineering write succeeds;
+- a real child is killed by timeout;
+- live GitHub upstream/fork permissions satisfy the barrier;
+- GitHub CLI and a bounded Kimi smoke work in AppContainer.
+
+Only then may an operator create `data/engineering/activation.json` with `--approve`. The receipt binds the exact policy/worker/sandbox/child/runbook hashes and all checks. Hash mismatch, missing check or altered permission disables activation. Do not activate for testing, administration convenience or before SMTP is ready.
+
+## Package contents
+
+The deterministic ZIP contains only new files under:
+
+- `panel/`: monitor entrypoint and CC modules;
+- `autonomous/`: worker, sandbox, verifier, policy and runbook;
+- `deployment/`: preview/install/rollback, Task registration, email configuration and this guide;
+- `v20-monitor-manifest.json`: exact raw SHA256/Git blob identities and source commit.
+
+`Install-V20Monitor.ps1` defaults to PREVIEW. Install supports new files only: an existing different target is a STOP, not an overwrite. It never restarts the panel or V20 and never registers Tasks. `-ProvisionAgent` copies Python, Kimi, GitHub CLI and Git into `agent-tools` and configures ACLs only on new CC directories.
+
+`Register-V20MonitorTasks.ps1` defaults to preview. Registration requires interactive credentials for monitor `alkos` (Password/Highest, required by the existing exporter owner assignment and SID checks) and diagnostics `ccpanel` (Password/Limited). The diagnostics account must be enabled and non-admin. New Task names must not already exist.
+
+SMTP is configured separately by `Set-V20MonitorEmail.ps1`; the application password is protected with CurrentUser DPAPI in `data/private`. No credential is included in source, artifact, logs or email. An actual email is sent only by the separate `--email-test` operator command or after the monitor is deliberately enabled.
+
+## Preview and installation route (separate owner authorization required)
+
+1. Verify exact PR HEAD, required CI and package SHA256; confirm installed CC/V20 identities and existing Task XML without changing them.
+2. Extract the package and run `Install-V20Monitor.ps1 -mode preview -PackageRoot <extracted>`.
+3. Run install with a new `-BackupRoot`; use `-ProvisionAgent` only for the agent rollout. No existing target may differ.
+4. Configure SMTP and perform one explicitly approved `--email-test`. Configure fork-only GitHub and separate Kimi authentication in the agent home.
+5. Run `autonomous/verify_isolation.py`; use `--approve` only after every physical check passes.
+6. Register the two new Tasks using the previewed registration script. Start with monitor checks, then daily/alerts; enable `agent_enabled` only after isolation evidence and successful incident drills.
+7. Check two consecutive scheduled observations, one 18:00 report, no duplicate after restart, and unchanged existing Task XML/V20 hashes. Do not create artificial LIVE faults.
+
+Rollback uses the install backup manifest and current hashes. It removes only files added by this package and only the two new Tasks; state, histories, credentials, backups and PR evidence are retained. No V20 file or existing Task is a rollback target.
+
+## Required tests
+
+- Fresh ARMED/HALTED, expected/unexpected HALT, transient and persistent FAULT/PENDING, stale/source/task/UNKNOWN and recovery.
+- Incident/outbox deduplication after restart, daily 18:00/catch-up, parallel monitor/worker prevention and cancellation before start.
+- SMTP success, pre-DATA retry, post-DATA unknown and terminal rejection; email independence from Kimi.
+- Real AppContainer runtime-shaped ACL denial, engineering write, stdout/stderr, exact child timeout and no process-tree survivor.
+- Durable worker recovery, upstream/fork permission refusal, no-fix, Kimi failure, PR view and CI acceptance.
+- Deterministic package identity, new-file install and hash-checked rollback; PowerShell syntax and preview paths.
+
+Physical Intel SMTP delivery, Kimi/GitHub authentication, Task registration and agent activation are separate acceptance gates and remain **NOT_RUN** until individually authorized and evidenced.

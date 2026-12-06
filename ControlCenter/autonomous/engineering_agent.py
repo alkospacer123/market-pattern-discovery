@@ -1,0 +1,318 @@
+"""One-shot durable queue worker for the AppContainer engineering agent."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+AUTONOMOUS_ROOT = Path(__file__).resolve().parent
+if str(AUTONOMOUS_ROOT) not in sys.path:
+    sys.path.insert(0, str(AUTONOMOUS_ROOT))
+
+from activation import validate_activation
+from sandbox import run_appcontainer
+from contextlib import contextmanager
+
+POLICY_SCHEMA = "cc.v20.engineering-policy.v1"
+REQUEST_SCHEMA = "cc.v20.engineering-request.v1"
+UPSTREAM = "alkospacer123/market-pattern-discovery"
+PRODUCTION_TOOLS = Path("C:/Control Center/agent-tools")
+PRODUCTION_WORK = Path("C:/Control Center/data/engineering/incidents")
+PRODUCTION_HOME = Path("C:/Control Center/data/engineering/home")
+
+
+@contextmanager
+def file_gate(path):
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            if os.fstat(descriptor).st_size == 0:
+                os.write(descriptor, b"\0")
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+            except OSError:
+                yield False
+                return
+        else:
+            import fcntl
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+        yield True
+    finally:
+        if os.name == "nt":
+            import msvcrt
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            try:
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        else:
+            import fcntl
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
+def utc_now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def read_json(path, maximum=131072):
+    raw = Path(path).read_bytes()
+    if not 0 < len(raw) <= maximum:
+        raise ValueError("ENGINEERING_JSON_SIZE")
+    return json.loads(raw)
+
+
+def atomic_json(path, value):
+    path = Path(path)
+    data = (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=True,
+                       allow_nan=False) + "\n").encode("ascii")
+    temporary = path.with_name(path.name + ".tmp-" + str(os.getpid()))
+    try:
+        with temporary.open("xb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def load_policy(path, *, enforce_paths=True):
+    value = read_json(path, 16384)
+    fields = {"schema_id", "upstream", "fork", "fork_owner", "appcontainer",
+              "python_executable", "kimi_executable", "gh_executable", "work_root",
+              "agent_home", "timeout_seconds"}
+    if type(value) is not dict or set(value) != fields or value["schema_id"] != POLICY_SCHEMA:
+        raise ValueError("ENGINEERING_POLICY_INVALID")
+    if (value["upstream"] != UPSTREAM
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value["fork"])
+            or value["fork"] == value["upstream"]
+            or not re.fullmatch(r"[A-Za-z0-9-]+", value["fork_owner"])
+            or not re.fullmatch(r"[-_. A-Za-z0-9]{1,64}", value["appcontainer"])
+            or type(value["timeout_seconds"]) is not int
+            or not 300 <= value["timeout_seconds"] <= 7200):
+        raise ValueError("ENGINEERING_POLICY_INVALID")
+    if enforce_paths:
+        for key in ("python_executable", "kimi_executable", "gh_executable"):
+            path = Path(value[key])
+            if not path.is_absolute() or PRODUCTION_TOOLS not in path.parents or path.is_symlink():
+                raise ValueError("ENGINEERING_TOOL_PATH_INVALID")
+        if (Path(value["work_root"]) != PRODUCTION_WORK
+                or Path(value["agent_home"]) != PRODUCTION_HOME):
+            raise ValueError("ENGINEERING_WORK_PATH_INVALID")
+    return value
+
+
+def validate_request(path):
+    value = read_json(path)
+    fields = {"schema_id", "status", "request_id", "created_at", "robot", "kind", "code",
+              "evidence", "cancelled_at"}
+    if (type(value) is not dict or not fields <= set(value)
+            or value["schema_id"] != REQUEST_SCHEMA or value["status"] != "QUEUED"
+            or not re.fullmatch(r"[a-f0-9]{24}", value["request_id"])
+            or Path(path).stem != value["request_id"]
+            or type(value["evidence"]) is not dict
+            or type(value["robot"]) is not str or not re.fullmatch(r"[A-Z0-9_]{2,32}", value["robot"])
+            or type(value["kind"]) is not str or not re.fullmatch(r"[A-Z0-9_]{2,32}", value["kind"])
+            or type(value["code"]) is not str or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", value["code"])):
+        raise ValueError("ENGINEERING_REQUEST_INVALID")
+    return value
+
+
+def scrub_environment(policy, incident):
+    home = Path(policy["agent_home"])
+    temporary = incident / "temp"
+    temporary.mkdir(parents=True, exist_ok=True)
+    systemroot = os.environ.get("SYSTEMROOT", os.environ.get("SystemRoot", r"C:\Windows"))
+    production = PRODUCTION_TOOLS in Path(policy["kimi_executable"]).parents
+    git_root = PRODUCTION_TOOLS / "git" if production else Path(r"C:\Program Files\Git")
+    gh_root = PRODUCTION_TOOLS / "gh" if production else Path(r"C:\Program Files\GitHub CLI")
+    tools = PRODUCTION_TOOLS if production else Path(policy["kimi_executable"]).parent
+    path = [str(Path(systemroot) / "System32"), str(Path(systemroot) / "System32" / "WindowsPowerShell" / "v1.0"),
+            str(git_root / "cmd"), str(git_root / "bin"), str(gh_root), str(tools)]
+    os.environ.clear()
+    os.environ.update({"SYSTEMROOT": systemroot, "SystemRoot": systemroot,
+        "WINDIR": systemroot, "SYSTEMDRIVE": systemroot[0:2], "OS": "Windows_NT",
+        "PATH": ";".join(path), "HOME": str(home), "USERPROFILE": str(home),
+        "APPDATA": str(home / "roaming"), "LOCALAPPDATA": str(home / "local"),
+        "KIMI_CODE_HOME": str(home / "kimi"), "GH_CONFIG_DIR": str(home / "gh"),
+        "TEMP": str(temporary), "TMP": str(temporary), "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1",
+        "TERM": "dumb", "KIMI_DISABLE_CRON": "1"})
+    for key in ("roaming", "local", "kimi", "gh"):
+        (home / key).mkdir(parents=True, exist_ok=True)
+
+
+def sandbox_command(policy, incident, executable, arguments, timeout, name):
+    stdout = incident / (name + "-stdout.txt")
+    stderr = incident / (name + "-stderr.txt")
+    code = run_appcontainer(policy["appcontainer"], executable, arguments, incident,
+                            stdout, stderr, capabilities=("internetClient",),
+                            timeout_seconds=timeout, python_executable=policy["python_executable"],
+                            child_script=Path(__file__).with_name("sandbox_child.py"))
+    return {"code": code, "stdout": stdout.read_bytes()[:1048576],
+            "stderr": stderr.read_bytes()[:1048576]}
+
+
+def github_json(policy, incident, endpoint, name):
+    result = sandbox_command(policy, incident, policy["gh_executable"],
+                             ["api", endpoint], 45, name)
+    if result["code"] != 0 or len(result["stdout"]) > 65536:
+        raise ValueError("GITHUB_BARRIER_UNAVAILABLE")
+    return json.loads(result["stdout"])
+
+
+def verify_github_barrier(policy, incident):
+    upstream = github_json(policy, incident, "repos/" + policy["upstream"], "github-upstream")
+    fork = github_json(policy, incident, "repos/" + policy["fork"], "github-fork")
+    upstream_permissions = upstream.get("permissions", {})
+    fork_permissions = fork.get("permissions", {})
+    if (upstream_permissions.get("pull") is not True
+            or upstream_permissions.get("push") is not False
+            or upstream_permissions.get("maintain") is not False
+            or upstream_permissions.get("admin") is not False
+            or fork_permissions.get("push") is not True):
+        raise ValueError("GITHUB_BARRIER_INVALID")
+    return {"upstream_push": False, "fork_push": True}
+
+
+def build_prompt(policy, request):
+    incident = json.dumps(request, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    runbook = Path(__file__).with_name("engineering_agent.md").read_text(encoding="utf-8")
+    if not 0 < len(runbook) <= 32768:
+        raise ValueError("ENGINEERING_RUNBOOK_INVALID")
+    return (runbook + "\n\nAutonomous engineering incident. Work only inside the current incident directory and GitHub fork. "
+            "The host AppContainer is the runtime boundary; do not attempt to read or change production paths. "
+            "Read AGENTS.md, applicable COC and project profile after cloning. Resolve current upstream main via GitHub, "
+            "create a separate branch named agent/" + request["request_id"] + "-<short-slug> from that exact commit, "
+            "investigate the sanitized evidence, implement only the necessary fix with tests, run applicable offline tests and self-review, then run/poll Windows CI. "
+            "For a V20 defect follow V20_TradingSystem_M15/AGENTS.md and do not change frozen strategy/risk or live runtime. "
+            "Push only to origin fork and create one Draft PR to upstream main using head "
+            + policy["fork_owner"] + ":<branch>. The GitHub identity has no upstream write permission. "
+            "Never merge, push upstream main, install, change Scheduled Tasks, ARM/HALT or perform broker operations. "
+            "Do not create a PR if a defect is not proven; in that case end with NO_FIX_REQUIRED and the evidence. "
+            "Otherwise do not finish before the PR exists and its CI checks pass; end with the exact PR URL. "
+            "Upstream=" + policy["upstream"] + " Fork=" + policy["fork"] + "\n"
+            "Sanitized incident JSON=" + incident)
+
+
+def verify_pr(policy, incident, url, request_id):
+    view = sandbox_command(policy, incident, policy["gh_executable"],
+        ["pr", "view", url, "--json", "url,state,isDraft,headRefName,headRepositoryOwner,headRepository"], 60, "pr-view")
+    if view["code"] != 0:
+        raise ValueError("PR_VIEW_FAILED")
+    document = json.loads(view["stdout"])
+    if (document.get("url") != url or document.get("state") != "OPEN" or document.get("isDraft") is not True
+            or document.get("headRepositoryOwner", {}).get("login") != policy["fork_owner"]
+            or document.get("headRepository", {}).get("name") != policy["fork"].split("/", 1)[1]
+            or not document.get("headRefName", "").startswith("agent/" + request_id + "-")):
+        raise ValueError("PR_IDENTITY_MISMATCH")
+    checks = sandbox_command(policy, incident, policy["gh_executable"],
+                             ["pr", "checks", url], 60, "pr-checks")
+    if checks["code"] != 0:
+        raise ValueError("PR_CI_NOT_PASS")
+    return True
+
+
+def recover_stale(requests_root):
+    recovered = []
+    for path in Path(requests_root).glob("*.json"):
+        value = read_json(path)
+        if value.get("status") != "RUNNING":
+            continue
+        if value.get("phase") in ("PREPARING", "GITHUB_VERIFY"):
+            value["status"] = "QUEUED"
+            value["phase"] = None
+        else:
+            value["status"] = "FAILED"
+            value["failure"] = "RESTART_OUTCOME_UNKNOWN"
+            value["finished_at"] = utc_now()
+        atomic_json(path, value)
+        recovered.append(value["request_id"])
+    return recovered
+
+
+def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=True):
+    requests_root = Path(requests_root)
+    with file_gate(requests_root.parent / "agent.lock") as acquired:
+        if not acquired:
+            return {"result": "AGENT_BUSY"}
+        policy = load_policy(policy_path, enforce_paths=enforce_paths)
+        validate_activation(activation_path, Path(__file__).parent)
+        recovered = recover_stale(requests_root)
+        candidates = []
+        for path in sorted(requests_root.glob("*.json")):
+            try:
+                value = validate_request(path)
+            except ValueError:
+                continue
+            candidates.append((value["created_at"], path, value))
+        if not candidates:
+            return {"result": "AGENT_QUEUE_EMPTY", "recovered": recovered}
+        _, path, request = sorted(candidates)[0]
+        request["status"] = "RUNNING"
+        request["phase"] = "PREPARING"
+        request["started_at"] = utc_now()
+        atomic_json(path, request)
+        incident = Path(policy["work_root"]) / request["request_id"]
+        incident.mkdir(parents=True, exist_ok=True)
+        if incident.is_symlink():
+            raise ValueError("ENGINEERING_INCIDENT_LINK")
+        scrub_environment(policy, incident)
+        try:
+            request["phase"] = "GITHUB_VERIFY"
+            atomic_json(path, request)
+            barrier = verify_github_barrier(policy, incident)
+            request["phase"] = "KIMI_STARTED"
+            atomic_json(path, request)
+            result = sandbox_command(policy, incident, policy["kimi_executable"],
+                ["--output-format", "text", "--prompt", build_prompt(policy, request)],
+                policy["timeout_seconds"], "kimi")
+            text = result["stdout"].decode("utf-8", errors="replace")
+            url_match = re.search(r"https://github\.com/" + re.escape(policy["upstream"]) + r"/pull/\d+", text)
+            request["pr_url"] = url_match.group(0) if url_match else None
+            request["pr_verified"] = False
+            if result["code"] == 0 and request["pr_url"]:
+                request["phase"] = "PR_VERIFY"
+                atomic_json(path, request)
+                request["pr_verified"] = verify_pr(policy, incident, request["pr_url"], request["request_id"])
+            no_fix = result["code"] == 0 and "NO_FIX_REQUIRED" in text
+            if result["code"] == 0 and (no_fix or request["pr_verified"]):
+                request["status"] = "COMPLETED"
+                request["failure"] = None
+            else:
+                request["status"] = "FAILED"
+                request["failure"] = "AGENT_RESULT_INCOMPLETE" if result["code"] == 0 else "KIMI_EXIT_" + str(result["code"])
+            request["finished_at"] = utc_now()
+            atomic_json(path, request)
+            return {"result": request["status"], "request_id": request["request_id"],
+                    "failure": request["failure"], "pr_url": request["pr_url"],
+                    "pr_verified": request["pr_verified"]}
+        except Exception as error:
+            request["status"] = "FAILED"
+            request["failure"] = type(error).__name__
+            request["finished_at"] = utc_now()
+            atomic_json(path, request)
+            return {"result": "FAILED", "request_id": request["request_id"],
+                    "failure": request["failure"]}
+
+
+def main():
+    root = Path("C:/Control Center")
+    result = run_worker(root / "autonomous" / "agent-policy.json",
+                        root / "data" / "engineering" / "activation.json",
+                        root / "data" / "engineering" / "requests")
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["result"] in ("COMPLETED", "AGENT_QUEUE_EMPTY", "AGENT_BUSY") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

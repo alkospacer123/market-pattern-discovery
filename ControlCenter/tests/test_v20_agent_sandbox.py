@@ -1,0 +1,94 @@
+import csv
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import uuid
+
+import pytest
+
+from autonomous import sandbox
+
+pytestmark = pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: real Windows AppContainer required")
+
+
+def current_sid():
+    raw = subprocess.check_output(["whoami.exe", "/user", "/fo", "csv", "/nh"], text=True)
+    return next(csv.reader([raw.strip()]))[1]
+
+
+def acl(path, *arguments):
+    subprocess.run(["icacls.exe", str(path), *arguments], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def test_appcontainer_isolates_runtime_but_allows_engineering(tmp_path):
+    profile = "CC-Engineering-Test-" + uuid.uuid4().hex
+    package = sandbox.package_sid(profile)
+    user = current_sid()
+    work = tmp_path / "work"
+    runtime = tmp_path / "runtime"
+    work.mkdir()
+    runtime.mkdir()
+    canary = runtime / "canary.txt"
+    canary.write_text("unchanged", encoding="ascii")
+    acl(tmp_path, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F", f"*{package}:(IO)(X)")
+    acl(work, "/grant:r", f"*{package}:(OI)(CI)F")
+    acl(runtime, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F",
+        "*S-1-5-32-545:(OI)(CI)RX", "*S-1-5-11:(OI)(CI)M")
+    python_root = tmp_path / "python"
+    shutil.copytree(sys.base_prefix, python_root)
+    acl(python_root, "/grant:r", f"*{package}:(OI)(CI)RX")
+    child_script = work / "sandbox_child.py"
+    shutil.copy2(Path(sandbox.__file__).with_name("sandbox_child.py"), child_script)
+    script = (
+        "echo ok > allowed.txt || exit /b 10 & "
+        f"type \"{canary}\" >nul 2>&1 && exit /b 20 & "
+        f"echo blocked > \"{canary}\" 2>nul && exit /b 21 & "
+        "echo APPCONTAINER_ISOLATION=PASS"
+    )
+    try:
+        result = sandbox.run_appcontainer(
+            profile, str(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe"),
+            ["/d", "/s", "/c", script], work,
+            work / "stdout.txt", work / "stderr.txt",
+            timeout_seconds=20,
+            python_executable=str(python_root / "python.exe"), child_script=child_script)
+        assert result == 0, (work / "stderr.txt").read_text(errors="replace")
+        assert "APPCONTAINER_ISOLATION=PASS" in (work / "stdout.txt").read_text()
+        assert (work / "allowed.txt").read_text().strip() == "ok"
+        assert canary.read_text(encoding="ascii") == "unchanged"
+        assert sandbox.package_sid(profile) == package
+    finally:
+        sandbox.delete_profile(profile)
+
+
+def test_appcontainer_timeout_kills_process_tree(tmp_path):
+    profile = "CC-Timeout-Test-" + uuid.uuid4().hex
+    package = sandbox.package_sid(profile)
+    user = current_sid()
+    acl(tmp_path, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F", f"*{package}:(IO)(X)")
+    acl(tmp_path, "/grant:r", f"*{package}:(OI)(CI)F")
+    python_root = tmp_path / "python"
+    shutil.copytree(sys.base_prefix, python_root)
+    acl(python_root, "/grant:r", f"*{package}:(OI)(CI)RX")
+    child_script = tmp_path / "sandbox_child.py"
+    shutil.copy2(Path(sandbox.__file__).with_name("sandbox_child.py"), child_script)
+    script = f"$PID | Set-Content -LiteralPath '{tmp_path / 'child.pid'}'; Start-Sleep -Seconds 30"
+    try:
+        result = sandbox.run_appcontainer(
+            profile, str(Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"),
+            ["-NoProfile", "-NonInteractive", "-Command", script], tmp_path,
+            tmp_path / "stdout.txt", tmp_path / "stderr.txt",
+            timeout_seconds=1,
+            python_executable=str(python_root / "python.exe"), child_script=child_script)
+        assert result == 124
+        child_pid = int((tmp_path / "child.pid").read_text().strip())
+        running = subprocess.check_output([
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            f"if (Get-Process -Id {child_pid} -ErrorAction SilentlyContinue) {{'RUNNING'}}"
+        ], text=True, timeout=15)
+        assert not running.strip(), running
+    finally:
+        sandbox.delete_profile(profile)

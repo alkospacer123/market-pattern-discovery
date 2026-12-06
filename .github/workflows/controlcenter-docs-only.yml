@@ -98,6 +98,45 @@ jobs:
               'ControlCenter/v20_admin_control.py',
               'ControlCenter/v20_app.py',
           }
+          monitoring_code={
+              'ControlCenter/v20_monitor.py',
+              'ControlCenter/cc/v20_monitor.py',
+              'ControlCenter/cc/v20_file_gate.py',
+              'ControlCenter/cc/v20_dpapi.py',
+              'ControlCenter/autonomous/__init__.py',
+              'ControlCenter/autonomous/activation.py',
+              'ControlCenter/autonomous/sandbox.py',
+              'ControlCenter/autonomous/sandbox_child.py',
+              'ControlCenter/autonomous/engineering_agent.py',
+              'ControlCenter/autonomous/engineering_agent.md',
+              'ControlCenter/autonomous/agent-policy.json',
+              'ControlCenter/autonomous/kimi-config.toml',
+              'ControlCenter/autonomous/isolation_probe.py',
+              'ControlCenter/autonomous/verify_isolation.py',
+              'ControlCenter/deployment/v20-monitor-policy.example.json',
+              'ControlCenter/deployment/Install-V20Monitor.ps1',
+              'ControlCenter/deployment/Register-V20MonitorTasks.ps1',
+              'ControlCenter/deployment/Set-V20MonitorEmail.ps1',
+              'ControlCenter/deployment/build_v20_monitor_package.py',
+              'ControlCenter/tests/test_v20_monitor.py',
+              'ControlCenter/tests/test_v20_agent_sandbox.py',
+              'ControlCenter/tests/test_v20_file_gate.py',
+              'ControlCenter/tests/test_v20_engineering_agent.py',
+              'ControlCenter/tests/test_v20_monitor_package.py',
+              'ControlCenter/tests/test_cc03_source.py',
+              'ControlCenter/tests/test_h1_fault_injection.py',
+              'ControlCenter/tests/test_boundary.py',
+          }
+          monitoring_docs={
+              'ControlCenter/docs/V20_AUTONOMOUS_MONITORING.md',
+              'ControlCenter/docs/V20_DATA_SECURITY_TESTS.md',
+              'ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md',
+              'ControlCenter/JOURNAL.md',
+              'ControlCenter/STATUS.md',
+          }
+          monitoring_scope=monitoring_code|monitoring_docs|{'.github/workflows/controlcenter-docs-only.yml'}
+          assert len(monitoring_code)==27 and len(monitoring_scope)==33
+          active_source=active_source|monitoring_code
           pg10_2_paths={
               '.github/workflows/controlcenter-docs-only.yml',
               '.github/workflows/v20-08-live-windows.yml',
@@ -131,7 +170,7 @@ jobs:
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_v20_protection_handoff.py',
               'recovery/JOURNAL.md',
               'recovery/STATUS.md',
-          }|active_source
+          }|active_source|monitoring_code
           pg10_3_6_observation_paths={
               '.github/workflows/controlcenter-docs-only.yml',
               'ControlCenter/JOURNAL.md',
@@ -169,7 +208,7 @@ jobs:
           assert len(pg10_4_overnight_paths)==16 and pg10_4_overnight_paths<=pg10_2_paths
           assert len(pg10_4_cc_pins)==3 and pg10_4_cc_pins<=active_source
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
-          assert len(pg10_2_paths)==48
+          assert len(pg10_2_paths)==74
           workflows={
               '.github/workflows/controlcenter-cc03-windows-native.yml',
               '.github/workflows/controlcenter-docs-only.yml',
@@ -350,6 +389,12 @@ jobs:
                   assert regular_doc(candidate.get(path)), 'CC_DOCS_NOT_REGULAR_BLOB:'+path
               paths=set(changed)
               cc_changed={p for p in paths if p.startswith('ControlCenter/')}
+              if paths & monitoring_code and paths<=monitoring_scope:
+                  assert paths<=monitoring_scope, ('CC_MONITOR_UNREVIEWED_PATH',sorted(paths-monitoring_scope))
+                  assert cc_changed==cc_pr_delta and cc_changed, 'CC_MONITOR_DIFF_NOT_EXACT'
+                  assert cc_changed<=monitoring_code|monitoring_docs, 'CC_MONITOR_CC_PATH_OUTSIDE_SCOPE'
+                  assert cc_changed & monitoring_code, 'CC_MONITOR_CODE_REQUIRED'
+                  return 'CC_AUTONOMOUS_MONITOR'
               if paths==pg10_6_1_paths:
                   assert cc_changed==cc_pr_delta and cc_changed, 'PG10_6_1_CC_DIFF_NOT_EXACT'
                   assert all(p in active_source or doc_allowed(p) for p in cc_changed), 'PG10_6_1_CC_SOURCE_OUTSIDE_ACTIVE_SET'
@@ -415,6 +460,7 @@ jobs:
           unreviewed='recovery/kimi/memory/unreviewed.md'
           must_reject(lambda: validate_scope({**{p:'M' for p in c3_fixture},unreviewed:'A'},c3_cc,{**{p:normal for p in c3_fixture},unreviewed:normal}),'CC_DOCS_WRONG_PATH')
           must_reject(lambda: validate_scope({**{p:'M' for p in c3_fixture},runtime:'M'},c3_cc|{runtime},{**{p:normal for p in c3_fixture},runtime:normal}),'CC_DOCS_WRONG_CC_PATH')
+          scope_fixture(monitoring_scope,{p for p in monitoring_scope if p.startswith('ControlCenter/')},'CC_AUTONOMOUS_MONITOR')
           scope_fixture(ci_pair,set(),'CI_ONLY')
           scope_fixture(workflows,set(),'CI_ONLY')
           scope_fixture(pg10_2_paths,{p for p in pg10_2_paths if p.startswith('ControlCenter/')},'PG10_2_COORDINATED')
@@ -538,7 +584,7 @@ jobs:
   cc-active-source-native:
     name: CC current SOURCE Windows native tests (no release or LIVE)
     needs: cc-documents-no-live
-    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED' || needs.cc-documents-no-live.outputs.scope == 'PG10_3_6_COLLECT_OBSERVATION' || needs.cc-documents-no-live.outputs.scope == 'PG10_6_1_RELEASE_OWNER' || needs.cc-documents-no-live.outputs.scope == 'PG10_4_V20_OVERNIGHT'
+    if: needs.cc-documents-no-live.outputs.scope == 'CC_ACTIVE_SOURCE' || needs.cc-documents-no-live.outputs.scope == 'CI_ONLY' || needs.cc-documents-no-live.outputs.scope == 'PG10_2_COORDINATED' || needs.cc-documents-no-live.outputs.scope == 'PG10_3_6_COLLECT_OBSERVATION' || needs.cc-documents-no-live.outputs.scope == 'PG10_6_1_RELEASE_OWNER' || needs.cc-documents-no-live.outputs.scope == 'PG10_4_V20_OVERNIGHT' || needs.cc-documents-no-live.outputs.scope == 'CC_AUTONOMOUS_MONITOR'
     runs-on: windows-2022
     timeout-minutes: 30
     defaults:
@@ -602,6 +648,9 @@ jobs:
           targeted=[c for c in cases if 'test_v20_control_center' in c.get('classname','')]
           assert len(targeted)>=38, 'CC_ACTIVE_V20_TEST_COUNT_TOO_SMALL'
           assert all(c.find('skipped') is None for c in targeted), 'CC_ACTIVE_V20_TEST_SKIPPED'
+          monitor=[c for c in cases if any(name in c.get('classname','') for name in ('test_v20_monitor','test_v20_agent_sandbox','test_v20_file_gate','test_v20_engineering_agent'))]
+          assert len(monitor)>=30, 'CC_MONITOR_TEST_COUNT_TOO_SMALL'
+          assert all(c.find('skipped') is None for c in monitor), 'CC_MONITOR_TEST_SKIPPED'
           passed=0
           for c in cases:
               assert c.find('failure') is None and c.find('error') is None, 'CC_ACTIVE_TEST_FAILURE'
@@ -616,6 +665,28 @@ jobs:
           '@
           $audit | & $python -B -
           if($LASTEXITCODE -ne 0){throw 'CC_ACTIVE_EVIDENCE_FAILED'}
+      - name: Build deterministic CC autonomous monitor artifact
+        run: |
+          $ErrorActionPreference='Stop'
+          $python="$env:RUNNER_TEMP\cc-active-python\Scripts\python.exe"
+          $zip=Join-Path $env:RUNNER_TEMP 'cc-autonomous-monitor.zip'
+          & $python -B deployment/build_v20_monitor_package.py --output $zip --source-commit $env:GITHUB_SHA
+          if($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $zip)){throw 'CC_MONITOR_PACKAGE_BUILD_FAILED'}
+          $evidence=Join-Path $env:RUNNER_TEMP 'cc-autonomous-monitor-evidence'
+          New-Item -ItemType Directory -Path $evidence | Out-Null
+          Copy-Item -LiteralPath $zip -Destination (Join-Path $evidence 'cc-autonomous-monitor.zip')
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'v20-monitor-manifest.json') -Destination (Join-Path $evidence 'v20-monitor-manifest.json')
+          $hash=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $evidence 'SHA256SUMS.txt') -Value ($hash+'  cc-autonomous-monitor.zip') -Encoding ascii
+          Write-Output ('CC_MONITOR_ARTIFACT_SHA256='+$hash)
+      - name: Preserve CC autonomous monitor artifact
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cc-autonomous-monitor-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cc-autonomous-monitor-evidence/
+          if-no-files-found: error
+          retention-days: 30
       - name: Preserve current SOURCE evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
