@@ -9,6 +9,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+Import-Module Microsoft.PowerShell.Utility -Force -ErrorAction Stop
 $root=$InstallRoot
 function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
 function hash([string]$path){return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}

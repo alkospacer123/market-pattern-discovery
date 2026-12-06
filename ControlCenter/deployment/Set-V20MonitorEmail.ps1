@@ -2,6 +2,7 @@
 param([switch]$SendTest)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+Import-Module Microsoft.PowerShell.Utility -Force -ErrorAction Stop
 $root='C:\Control Center'
 $private=Join-Path $root 'data\private'
 $isAdmin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

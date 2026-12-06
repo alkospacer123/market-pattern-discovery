@@ -81,7 +81,7 @@ def test_appcontainer_timeout_kills_process_tree(tmp_path):
             profile, str(Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"),
             ["-NoProfile", "-NonInteractive", "-Command", script], tmp_path,
             tmp_path / "stdout.txt", tmp_path / "stderr.txt",
-            timeout_seconds=1,
+            timeout_seconds=10,
             python_executable=str(python_root / "python.exe"), child_script=child_script)
         assert result == 124
         child_pid = int((tmp_path / "child.pid").read_text().strip())

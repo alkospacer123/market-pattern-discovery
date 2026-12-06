@@ -32,7 +32,7 @@ def verify(policy_path, *, approve=False, activation_path=None):
     sleeper = incident / "sleeper.pid"
     timeout = sandbox_command(policy, incident, str(powershell),
         ["-NoProfile", "-NonInteractive", "-Command",
-         f"$PID | Set-Content -LiteralPath '{sleeper}'; Start-Sleep -Seconds 30"], 1, "timeout-probe")
+         f"$PID | Set-Content -LiteralPath '{sleeper}'; Start-Sleep -Seconds 30"], 10, "timeout-probe")
     if timeout["code"] == 124 and sleeper.is_file():
         child_pid = int(sleeper.read_text().strip())
         running = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command",

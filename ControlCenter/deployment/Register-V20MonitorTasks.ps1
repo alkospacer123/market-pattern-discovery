@@ -2,6 +2,7 @@
 param([switch]$Register,[switch]$Rollback)
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
+Import-Module Microsoft.PowerShell.Utility -Force -ErrorAction Stop
 $root='C:\Control Center'
 $monitorName='ControlCenter-V20-Monitor'
 $diagnosticsName='ControlCenter-V20-Diagnostics'
