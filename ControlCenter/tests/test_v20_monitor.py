@@ -485,3 +485,24 @@ def test_full_outbox_is_drained_before_new_daily(tmp_path):
         force_daily=True)
     assert result["result"] == "MONITOR_PASS"
     assert "daily:2026-12-05" in result["delivery"]["sent"]
+
+
+def test_reconcile_daily_missing_recreates_report_and_preserves_due_slot(tmp_path):
+    state = mon.initial_state()
+    state["daily_enqueued_date"] = "2026-12-06"
+    mon.reconcile_state(state, tmp_path / "outbox", tmp_path / "requests")
+    assert state["daily_enqueued_date"] == "2026-12-05"
+    assert not mon.daily_due(state, NOW)
+    assert mon.daily_due(state, NOW.replace(hour=15, minute=0))
+    after_reboot = NOW + timedelta(hours=12)
+    assert mon.daily_due(state, after_reboot)
+    assert mon.daily_event(state, [], after_reboot)["event_id"] == "daily:2026-12-06"
+
+
+def test_pending_requests_include_running_for_restart_recovery(tmp_path):
+    request = mon.agent_request({"incident_id": "a" * 24, "at": NOW.isoformat(),
+        "robot": "V20_SHALLOW", "kind": "FAULT", "code": "FAULT_FINAM", "evidence": {}})
+    request.update(status="RUNNING", phase="KIMI_STARTED")
+    mon.atomic_json(tmp_path / ("a" * 24 + ".json"), request)
+    assert [path.name for path in tmp_path.glob("*.json")] == ["a" * 24 + ".json"]
+    assert cli.queued_requests(tmp_path) == [tmp_path / ("a" * 24 + ".json")]

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 
 AUTONOMOUS_ROOT = Path(__file__).resolve().parent
@@ -186,13 +187,14 @@ def prepare_incident(policy, incident, request_id):
     return dict(policy, appcontainer=profile)
 
 
-def sandbox_command(policy, incident, executable, arguments, timeout, name):
+def sandbox_command(policy, incident, executable, arguments, timeout, name, *, max_working_bytes=None):
     stdout = incident / (name + "-stdout.txt")
     stderr = incident / (name + "-stderr.txt")
     code = run_appcontainer(policy["appcontainer"], executable, arguments, incident,
                             stdout, stderr, capabilities=("internetClient",),
                             timeout_seconds=timeout, python_executable=policy["python_executable"],
-                            child_script=Path(__file__).with_name("sandbox_child.py"))
+                            child_script=Path(__file__).with_name("sandbox_child.py"),
+                            max_working_bytes=max_working_bytes or 8 * 1024 ** 3)
     return {"code": code, "stdout": stdout.read_bytes()[:1048576],
             "stderr": stderr.read_bytes()[:1048576]}
 
@@ -211,8 +213,7 @@ def verify_git_identity(policy, incident):
     if result["code"] != 0:
         raise ValueError("GIT_CREDENTIAL_BINDING_UNAVAILABLE")
     text = result["stdout"].decode("utf-8", errors="replace")
-    if ("helper = !gh auth git-credential" not in text
-            and "helper=!gh auth git-credential" not in text):
+    if not re.fullmatch(r"(?:credential\.https://github\.com\.helper[ \t]+!gh auth git-credential|helper\s*=\s*!gh auth git-credential)", text.strip()):
         raise ValueError("GIT_CREDENTIAL_BINDING_INVALID")
     return True
 
@@ -290,6 +291,28 @@ def recover_stale(requests_root):
     return recovered
 
 
+def apply_cancel_pending(requests_root):
+    root = Path(requests_root) / "cancel-pending"
+    if not root.is_dir():
+        return
+    for marker in root.glob("*.json"):
+        request_path = Path(requests_root) / marker.name
+        if not request_path.exists():
+            marker.unlink()
+            continue
+        request = read_json(request_path)
+        if request.get("status") == "QUEUED":
+            request["status"] = "CANCELLED"
+            request["finished_at"] = utc_now()
+            atomic_json(request_path, request)
+            marker.unlink()
+        elif request.get("status") == "RUNNING":
+            request["cancel_requested_at"] = read_json(marker)["cancel_requested_at"]
+            atomic_json(request_path, request)
+        else:
+            marker.unlink()
+
+
 def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=True):
     requests_root = Path(requests_root)
     with file_gate(requests_root.parent / "agent.lock") as acquired:
@@ -298,6 +321,7 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
         policy = load_policy(policy_path, enforce_paths=enforce_paths)
         validate_activation(activation_path, Path(__file__).parent)
         recovered = recover_stale(requests_root)
+        apply_cancel_pending(requests_root)
         candidates = []
         for path in sorted(requests_root.glob("*.json")):
             try:
@@ -334,7 +358,12 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 atomic_json(path, request)
                 request["pr_verified"] = verify_pr(incident_policy, incident, request["pr_url"], request["request_id"])
             no_fix = result["code"] == 0 and "NO_FIX_REQUIRED" in text
-            if result["code"] == 0 and (no_fix or request["pr_verified"]):
+            cancelled = (Path(requests_root) / "cancel-pending" / (request["request_id"] + ".json")).exists()
+            if cancelled:
+                request["status"] = "CANCELLED"
+                request["failure"] = "CANCELLED_BY_RECOVERY"
+                request["pr_verified"] = False
+            elif result["code"] == 0 and (no_fix or request["pr_verified"]):
                 request["status"] = "COMPLETED"
                 request["failure"] = None
             else:

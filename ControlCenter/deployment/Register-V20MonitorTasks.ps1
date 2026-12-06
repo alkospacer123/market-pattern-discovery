@@ -74,13 +74,16 @@ $diagnosticsPrincipal=New-ScheduledTaskPrincipal -UserId $diagnosticsUser -Logon
 $monitorTask=New-ScheduledTask -Action $monitorAction -Trigger @($periodic,$periodicSecond,$daily) -Principal $monitorPrincipal -Settings $monitorSettings -Description 'CC-only READONLY checks, SMTP alerts and daily 18:00 MSK report; no V20/FINAM/Task mutations'
 $diagnosticsTask=New-ScheduledTask -Action $diagnosticsAction -Principal $diagnosticsPrincipal -Settings $diagnosticsSettings -Description 'On-demand AppContainer engineering worker; upstream read-only and fork-only PRs'
 $monitorCreated=$false
+$diagnosticsCreated=$false
 try{
     Register-ScheduledTask -TaskName $monitorName -TaskPath '\' -InputObject $monitorTask -User $monitorUser -Password $monitorCredential.GetNetworkCredential().Password -ErrorAction Stop|Out-Null
     $monitorCreated=$true
     Register-ScheduledTask -TaskName $diagnosticsName -TaskPath '\' -InputObject $diagnosticsTask -User $diagnosticsUser -Password $diagnosticsCredential.GetNetworkCredential().Password -ErrorAction Stop|Out-Null
+    $diagnosticsCreated=$true
+    write-task-receipt
 }catch{
+    if($diagnosticsCreated){Unregister-ScheduledTask -TaskName $diagnosticsName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue}
     if($monitorCreated){Unregister-ScheduledTask -TaskName $monitorName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue}
     throw
 }
-write-task-receipt
 Write-Output 'CC_MONITOR_TASKS=REGISTERED_MONITOR_NOT_STARTED_AGENT_NOT_ACTIVATED'

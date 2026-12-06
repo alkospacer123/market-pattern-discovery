@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 
 SECURITY_CAPABILITIES = 0x00020009
 EXTENDED_STARTUPINFO_PRESENT = 0x00080000
@@ -183,9 +184,20 @@ def _check(kernel, result):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
+def _directory_size(path):
+    total = 0
+    for root, _, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                pass
+    return total
+
+
 def run_appcontainer(profile, executable, arguments, working_directory, stdout_path,
                      stderr_path, *, capabilities=(), timeout_seconds=600,
-                     python_executable=None, child_script=None):
+                     python_executable=None, child_script=None, max_working_bytes=8 * 1024 ** 3):
     kernel, advapi = _api()
     package = w.LPVOID()
     capability_data = []
@@ -193,6 +205,10 @@ def run_appcontainer(profile, executable, arguments, working_directory, stdout_p
     process = w.HANDLE()
     thread = w.HANDLE()
     job = w.HANDLE()
+    watchdog = None
+    watchdog_stop = threading.Event()
+    if type(max_working_bytes) is not int or max_working_bytes <= 0:
+        raise ValueError("APPCONTAINER_WORKING_LIMIT_INVALID")
     profile_created = kernel.CreateAppContainerProfile(profile, profile, profile, None, 0,
                                                         ctypes.byref(package))
     if profile_created != 0 and (profile_created & 0xFFFFFFFF) != ERROR_ALREADY_EXISTS:
@@ -256,6 +272,13 @@ def run_appcontainer(profile, executable, arguments, working_directory, stdout_p
             process, thread = information.hProcess, information.hThread
             _check(kernel, kernel.AssignProcessToJobObject(job, process))
             _check(kernel, kernel.ResumeThread(thread))
+            def watch_directory():
+                while not watchdog_stop.wait(0.2):
+                    if _directory_size(working_directory) > max_working_bytes:
+                        kernel.TerminateJobObject(job, 125)
+                        return
+            watchdog = threading.Thread(target=watch_directory, daemon=True)
+            watchdog.start()
         except Exception:
             if process:
                 kernel.TerminateProcess(process, 125)
@@ -272,8 +295,13 @@ def run_appcontainer(profile, executable, arguments, working_directory, stdout_p
             raise ctypes.WinError(ctypes.get_last_error())
         exit_code = w.DWORD()
         _check(kernel, kernel.GetExitCodeProcess(process, ctypes.byref(exit_code)))
+        if _directory_size(working_directory) > max_working_bytes:
+            return 125
         return exit_code.value
     finally:
+        watchdog_stop.set()
+        if watchdog is not None:
+            watchdog.join(timeout=2)
         if thread:
             kernel.CloseHandle(thread)
         if process:

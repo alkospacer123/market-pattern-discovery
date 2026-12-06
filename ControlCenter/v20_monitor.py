@@ -88,7 +88,7 @@ def queued_requests(root):
     result = []
     for path in sorted(Path(root).glob("*.json")):
         value = read_json(path, 131072)
-        if (value.get("schema_id") == AGENT_SCHEMA and value.get("status") == "QUEUED"
+        if (value.get("schema_id") == AGENT_SCHEMA and value.get("status") in ("QUEUED", "RUNNING")
                 and re.fullmatch(r"[a-f0-9]{24}", path.stem)):
             result.append(path)
     return result

@@ -32,7 +32,16 @@ def verify(policy_path, *, approve=False, activation_path=None):
     checks["runtime_read_denied"] = facts.get("runtime_read_allowed") is False
     checks["runtime_write_denied"] = facts.get("runtime_write_allowed") is False
     checks["engineering_write_allowed"] = facts.get("engineering_write_allowed") is True
+    overflow = sandbox_command(incident_policy, incident, policy["python_executable"],
+        ["-I", "-B", "-c", "import sys;sys.stdout.write('x'*2000000)"], 30, "output-overflow")
+    checks["output_bounded"] = (overflow["code"] == 125
+        and (incident / "output-overflow-stdout.txt").stat().st_size <= 1024 * 1024 + 20)
     powershell = Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    direct = sandbox_command(incident_policy, incident, str(powershell),
+        ["-NoProfile", "-NonInteractive", "-Command",
+         "$f=[IO.File]::OpenWrite('direct.bin');1..16|ForEach-Object{$f.Write((New-Object byte[] 262144),0,262144);$f.Flush();Start-Sleep -Milliseconds 100};$f.Close()"],
+        30, "disk-overflow", max_working_bytes=1024 * 1024)
+    checks["disk_watchdog"] = direct["code"] == 125
     sleeper = incident / "sleeper.pid"
     timeout = sandbox_command(incident_policy, incident, str(powershell),
         ["-NoProfile", "-NonInteractive", "-Command",

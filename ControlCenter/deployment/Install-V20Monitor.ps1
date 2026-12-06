@@ -24,6 +24,9 @@ function hash([string]$path){
     }
 }
 function target([string]$path){
+    if($path -notmatch '^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$' -or $path.Split('/') -contains '..'){
+        throw 'CC_MONITOR_PACKAGE_PATH_INVALID'
+    }
     if($path.StartsWith('panel/')){return Join-Path $root ('v20-preview-d80f2446\'+$path.Substring(6).Replace('/','\'))}
     if($path.StartsWith('autonomous/')){return Join-Path $root ($path.Replace('/','\'))}
     if($path.StartsWith('deployment/')){return Join-Path $root ('monitoring-deployment\'+$path.Substring(11).Replace('/','\'))}
@@ -111,7 +114,11 @@ if($mode -eq 'rollback'){
     need ($manifest.schema -ceq 'cc.v20.monitor-backup.v1') 'CC_MONITOR_BACKUP_INVALID'
     need ($manifest.install_root -ceq $root) 'CC_MONITOR_BACKUP_ROOT_MISMATCH'
     $records=@($manifest.records)
+    $allowed=@{}
+    need ($null -ne $manifest.allowed_package_paths) 'CC_MONITOR_BACKUP_PACKAGE_PATHS_MISSING'
+    foreach($path in $manifest.allowed_package_paths){$allowed[$path]=$true}
     foreach($record in $records){
+        need ($allowed.ContainsKey($record.package_path)) 'CC_MONITOR_BACKUP_PACKAGE_PATH_INVALID'
         $current=target $record.package_path
         need ($record.target -ceq $current) 'CC_MONITOR_BACKUP_TARGET_MISMATCH'
         if(-not $record.existed){
@@ -147,7 +154,7 @@ if($mode -eq 'preview'){
 }
 need ($PSBoundParameters.ContainsKey('BackupRoot') -and -not (Test-Path -LiteralPath $BackupRoot)) 'CC_MONITOR_BACKUP_ROOT_INVALID'
 New-Item -ItemType Directory -Path $BackupRoot -ErrorAction Stop|Out-Null
-$backup=[ordered]@{schema='cc.v20.monitor-backup.v1';install_root=$root;package_manifest_sha256=(hash $manifestPath);records=$rows}
+$backup=[ordered]@{schema='cc.v20.monitor-backup.v1';install_root=$root;package_manifest_sha256=(hash $manifestPath);allowed_package_paths=$rows.package_path;records=$rows}
 $backupText=$backup|ConvertTo-Json -Depth 6
 [IO.File]::WriteAllText((Join-Path $BackupRoot 'backup.json'),$backupText,[Text.UTF8Encoding]::new($false))
 need ((hash (Join-Path $BackupRoot 'backup.json')).Length -eq 64) 'CC_MONITOR_BACKUP_WRITE_FAILED'

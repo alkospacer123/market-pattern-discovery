@@ -14,7 +14,7 @@ No Streamlit control import, CC-07 dispatch, FINAM API, SQLite/DPAPI access, V20
 
 `ControlCenter-V20-Diagnostics` has no schedule. The monitor starts only this exact new Task after two consecutive matching unhealthy observations. The worker handles one queued incident at a time. Short self-recovered faults do not reach the worker.
 
-Monitor and worker have independent crash-released file gates. `IgnoreNew`, durable request IDs, atomic JSON and JSONL outboxes prevent parallel or duplicate work after reboot. State is committed before side effects; existing `sent/unknown/failed` records with the same event ID are idempotent, not resent. Outbox capacity is drained with daily first, and delivery summaries are merged. Closed incidents are pruned to 128 entries so state remains below its 1 MiB limit. Recovery or a superseding incident closes the old incident and cancels its queued request under the same worker lock.
+Monitor and worker have independent crash-released file gates. `IgnoreNew`, durable request IDs, atomic JSON and JSONL outboxes prevent parallel or duplicate work after reboot. State is committed before side effects; existing `sent/unknown/failed` records with the same event ID are idempotent, not resent. Outbox capacity is drained with daily first, and delivery summaries are merged. Closed incidents are pruned to 128 entries so state remains below its 1 MiB limit. Recovery or a superseding incident closes the old incident and cancels its queued request under the same worker lock. If the worker owns that lock, a durable `cancel-pending` marker is applied before incident selection and checked again after Kimi, preventing false completion. A missing daily outbox record retains its original catch-up slot after restart rather than suppressing or moving the report to the next day.
 
 ## Incident rules
 
@@ -29,7 +29,7 @@ Monitor and worker have independent crash-released file gates. `IgnoreNew`, dura
 
 The agent runs with full engineering capabilities inside a Windows AppContainer, not on the host runtime. Its package SID and the user SID must both grant access. Every incident has a distinct AppContainer profile and ACL only on its own incident directory, agent home and read-only tool directories. `requests`, `activation.json`, `agent.lock` and other incidents receive no package ACE. Host-side incident paths reject junctions/reparse points before any write. Production CC/V20 roots receive no such ACE and are not edited to create one.
 
-`autonomous/sandbox.py` creates a scrubbed AppContainer process, restricts input through a bounded JSON child request, captures stdout/stderr inside the allowed directory and assigns the process to a Job Object with `KILL_ON_JOB_CLOSE`. Output is streamed with a 1 MiB cap per stream; overflow returns 125 rather than filling disk or host memory. Timeout terminates the whole job tree. There is no inherited runtime file handle, arbitrary request command or shell-generated path.
+`autonomous/sandbox.py` creates a scrubbed AppContainer process, restricts input through a bounded JSON child request, captures stdout/stderr inside the allowed directory and assigns the process to a Job Object with `KILL_ON_JOB_CLOSE`. Output is streamed with a 1 MiB cap per stream; overflow returns 125 rather than filling disk or host memory. A sampled per-incident directory watchdog and a post-exit size check return 125 on detected overrun, including direct file writes that bypass the streams. The sampled watchdog is not a byte-exact NTFS quota. Timeout terminates the whole job tree. There is no inherited runtime file handle, arbitrary request command or shell-generated path.
 
 The agent clones/fetches source into the incident directory, resolves current upstream MAIN, follows AGENTS/COC and the applicable V20 profile, develops a fix with tests and self-review, pushes only to its fork and creates one Draft PR after required CI. The branch must be `agent/<incident-id>-<slug>`; `gh pr view` must independently confirm base `main`, fork owner/repository and incident branch. Worker phases are `PREPARING → GITHUB_VERIFY → KIMI_STARTED → PR_VERIFY`. A restart during read-only preparation can be retried; a restart after model start is `RESTART_OUTCOME_UNKNOWN`, not a blind retry.
 
@@ -42,6 +42,7 @@ Defaults are `email_enabled=false`, `agent_enabled=false`; no activation receipt
 - runtime public-file read is denied and write-open is denied without writing any bytes;
 - engineering write succeeds;
 - a real child is killed by timeout;
+- output overflow is rejected and both paced and direct disk writes trip the working-directory watchdog;
 - live GitHub upstream/fork permissions satisfy the barrier;
 - GitHub CLI and a bounded Kimi smoke work in AppContainer;
 - the controlled Git credential helper is bound to the same restricted identity.
@@ -73,15 +74,15 @@ SMTP is configured separately by `Set-V20MonitorEmail.ps1`; the application pass
 6. Register the two new Tasks using the previewed registration script. Start with monitor checks, then daily/alerts; enable `agent_enabled` only after isolation evidence and successful incident drills.
 7. Check two consecutive scheduled observations, one 18:00 report, no duplicate after restart, and unchanged existing Task XML/V20 hashes. Do not create artificial LIVE faults.
 
-Rollback uses the install backup manifest and current hashes. Targets are recomputed only through `package_path` and `InstallRoot`; altered backup targets are rejected. Tasks are removed only when their complete static registration definitions match the receipt, so changed or foreign Tasks are not deleted. State, histories, credentials, backups and PR evidence are retained. No V20 file or existing Task is a rollback target.
+Rollback uses the install backup manifest and current hashes. Targets are recomputed only through `package_path` and `InstallRoot`; each path must also belong to the backup's required `allowed_package_paths` list. Missing allowlists, altered backup targets and changed installed hashes are rejected. Tasks are removed only when their complete static registration definitions match the receipt, so changed or foreign Tasks are not deleted. State, histories, credentials, backups and PR evidence are retained. No V20 file or existing Task is a rollback target.
 
 ## Required tests
 
 - Fresh ARMED/HALTED, expected/unexpected HALT, transient and persistent FAULT/PENDING, stale/source/task/UNKNOWN and recovery.
 - Incident/outbox deduplication after restart, daily 18:00/catch-up, parallel monitor/worker prevention and cancellation before start.
 - SMTP success, pre-DATA retry, post-DATA unknown and terminal rejection; email independence from Kimi.
-- Real AppContainer runtime-shaped ACL denial, engineering write, stdout/stderr, exact child timeout and no process-tree survivor.
-- Durable worker recovery, upstream/fork permission refusal, no-fix, Kimi failure, PR view and CI acceptance.
-- Deterministic package identity, new-file install and hash-checked rollback; PowerShell syntax and preview paths.
+- Real AppContainer runtime-shaped ACL denial, engineering write, stdout/stderr, exact child timeout, no process-tree survivor and paced/fast direct-write overrun detection.
+- Durable worker recovery, cancellation before selection and after Kimi, upstream/fork permission refusal, no-fix, Kimi failure, PR view and CI acceptance.
+- Deterministic package identity, new-file install and allowlisted/hash-checked rollback; PowerShell syntax, preview paths and rollback of both new Tasks on receipt-write failure using synthetic Task cmdlets.
 
 Physical Intel SMTP delivery, Kimi/GitHub authentication, Task registration and agent activation are separate acceptance gates and remain **NOT_RUN** until individually authorized and evidenced.

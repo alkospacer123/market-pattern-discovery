@@ -138,3 +138,72 @@ def test_tool_inventory_detects_every_file_difference(tmp_path):
                             capture_output=True, text=True, timeout=30)
     assert result.returncode != 0
     assert (destination / "a.dll").is_file()
+
+
+def test_rollback_rejects_package_path_traversal(tmp_path):
+    package, _ = extract(tmp_path)
+    target = tmp_path / "target"
+    backup = tmp_path / "backup"
+    script = package / "deployment" / "Install-V20Monitor.ps1"
+    result = powershell(script, "-mode", "install", "-PackageRoot", package,
+                        "-BackupRoot", backup, "-InstallRoot", target, "-SkipTasks")
+    assert result.returncode == 0, result.stdout + result.stderr
+    document = json.loads((backup / "backup.json").read_text())
+    allowed = document.pop("allowed_package_paths")
+    assert allowed
+    (backup / "backup.json").write_text(json.dumps(document), encoding="utf-8")
+    result = powershell(script, "-mode", "rollback", "-BackupRoot", backup,
+                        "-InstallRoot", target, "-SkipTasks")
+    assert result.returncode != 0
+    assert (target / "v20-preview-d80f2446" / "v20_monitor.py").is_file()
+    document["allowed_package_paths"] = allowed
+    document["records"][0]["package_path"] = "panel/../../decoy"
+    (backup / "backup.json").write_text(json.dumps(document), encoding="utf-8")
+    decoy = target / "decoy"
+    decoy.mkdir()
+    result = powershell(script, "-mode", "rollback", "-BackupRoot", backup,
+                        "-InstallRoot", target, "-SkipTasks")
+    assert result.returncode != 0
+    assert decoy.is_dir()
+
+
+def test_task_receipt_failure_rolls_back_both_new_tasks_without_real_registration(tmp_path):
+    package, _ = extract(tmp_path)
+    script = package / "deployment" / "Register-V20MonitorTasks.ps1"
+    code = r"""
+$ErrorActionPreference='Stop'
+Import-Module Microsoft.PowerShell.Utility -Force -ErrorAction Stop
+$text=Get-Content -LiteralPath 'SCRIPT_PATH' -Raw
+$match=[regex]::Match($text,'(?ms)^try\{\r?\n    Register-ScheduledTask.*?^\}catch\{.*?^\}')
+if(-not $match.Success){throw 'REGISTRATION_BLOCK_NOT_FOUND'}
+$global:registered=@()
+$global:removed=@()
+function Register-ScheduledTask {
+    [CmdletBinding()]param($TaskName,$TaskPath,$InputObject,$User,$Password)
+    $global:registered+=@($TaskName)
+}
+function Unregister-ScheduledTask {
+    [CmdletBinding()]param($TaskName,$TaskPath,$Confirm)
+    $global:removed+=@($TaskName)
+}
+function write-task-receipt {throw 'SYNTHETIC_RECEIPT_FAILURE'}
+$monitorName='ControlCenter-V20-Monitor'
+$diagnosticsName='ControlCenter-V20-Diagnostics'
+$monitorTask=[pscustomobject]@{}
+$diagnosticsTask=[pscustomobject]@{}
+$monitorUser='disposable\monitor'
+$diagnosticsUser='disposable\diagnostics'
+$monitorCredential=[pscustomobject]@{password='not-a-secret'}
+$monitorCredential|Add-Member -MemberType ScriptMethod -Name GetNetworkCredential -Value {[pscustomobject]@{Password='not-a-secret'}}
+$diagnosticsCredential=$monitorCredential
+$monitorCreated=$false
+$diagnosticsCreated=$false
+$failure=$null
+try{. ([scriptblock]::Create($match.Value))}catch{$failure=$_.Exception.Message}
+if($failure -cne 'SYNTHETIC_RECEIPT_FAILURE'){throw ('RECEIPT_FAILURE_NOT_PROPAGATED: '+$failure)}
+if(($global:registered -join ',') -cne 'ControlCenter-V20-Monitor,ControlCenter-V20-Diagnostics'){throw 'UNEXPECTED_FIXTURE_REGISTRATION'}
+if(($global:removed -join ',') -cne 'ControlCenter-V20-Diagnostics,ControlCenter-V20-Monitor'){throw 'NEW_TASKS_NOT_ROLLED_BACK'}
+""".replace("SCRIPT_PATH", str(script))
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", code],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr

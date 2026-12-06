@@ -118,6 +118,13 @@ def prune_incidents(state, keep=128):
 
 def reconcile_state(state, outbox_root, requests_root):
     outbox_root = Path(outbox_root)
+    daily_date = state.get("daily_enqueued_date")
+    if daily_date:
+        name = sha256(("daily:" + daily_date).encode("ascii")).hexdigest() + ".json"
+        if not any((outbox_root.parent / folder / name).exists()
+                   for folder in ("outbox", "sent", "unknown", "failed")):
+            previous = parse_time(daily_date + "T00:00:00+00:00").date() - timedelta(days=1)
+            state["daily_enqueued_date"] = previous.isoformat()
     for incident in state["incidents"].values():
         if incident.get("alerted"):
             name = sha256(("alert:" + incident["incident_id"]).encode("ascii")).hexdigest() + ".json"
@@ -588,16 +595,26 @@ def enqueue_agent_requests(root, events):
 def cancel_agent_request(root, incident_id):
     with file_gate(Path(root).parent / "agent.lock") as acquired:
         if not acquired:
+            pending = Path(root) / "cancel-pending"
+            pending.mkdir(parents=True, exist_ok=True)
+            atomic_json(pending / (incident_id + ".json"),
+                        {"schema_id": "cc.v20.cancel-request.v1", "request_id": incident_id,
+                         "status": "CANCEL_REQUESTED",
+                         "cancel_requested_at": datetime.now(timezone.utc).isoformat()})
             return "BUSY"
         path = Path(root) / (incident_id + ".json")
+        pending = Path(root) / "cancel-pending" / (incident_id + ".json")
         if not path.exists():
+            if pending.exists():
+                pending.unlink()
             return "ABSENT"
         value = read_json(path, 131072)
         if value.get("status") == "QUEUED":
             value["status"] = "CANCELLED"
             value["cancelled_at"] = datetime.now(timezone.utc).isoformat()
             atomic_json(path, value)
-            return "CANCELLED"
+        if pending.exists() and value.get("status") != "RUNNING":
+            pending.unlink()
         return value.get("status")
 
 
