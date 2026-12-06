@@ -187,14 +187,16 @@ def prepare_incident(policy, incident, request_id):
     return dict(policy, appcontainer=profile)
 
 
-def sandbox_command(policy, incident, executable, arguments, timeout, name, *, max_working_bytes=None):
+def sandbox_command(policy, incident, executable, arguments, timeout, name, *, max_working_bytes=None,
+                    max_home_bytes=None):
     stdout = incident / (name + "-stdout.txt")
     stderr = incident / (name + "-stderr.txt")
     code = run_appcontainer(policy["appcontainer"], executable, arguments, incident,
                             stdout, stderr, capabilities=("internetClient",),
                             timeout_seconds=timeout, python_executable=policy["python_executable"],
                             child_script=Path(__file__).with_name("sandbox_child.py"),
-                            max_working_bytes=max_working_bytes or 8 * 1024 ** 3)
+                            max_working_bytes=max_working_bytes or 8 * 1024 ** 3,
+                            additional_watch_limits=((policy["agent_home"], max_home_bytes or 8 * 1024 ** 3),))
     return {"code": code, "stdout": stdout.read_bytes()[:1048576],
             "stderr": stderr.read_bytes()[:1048576]}
 
@@ -212,8 +214,16 @@ def verify_git_identity(policy, incident):
         ["config", "--global", "--get-regexp", "^credential\\..*helper$"], 45, "git-identity")
     if result["code"] != 0:
         raise ValueError("GIT_CREDENTIAL_BINDING_UNAVAILABLE")
-    text = result["stdout"].decode("utf-8", errors="replace")
-    if not re.fullmatch(r"(?:credential\.https://github\.com\.helper[ \t]+!gh auth git-credential|helper\s*=\s*!gh auth git-credential)", text.strip()):
+    text = result["stdout"].decode("utf-8", errors="strict")
+    expected = "credential.https://github.com.helper"
+    helpers = {}
+    for line in text.splitlines():
+        key, _, value = line.partition(" ")
+        if key in helpers or key not in (expected, "credential.helper"):
+            raise ValueError("GIT_CREDENTIAL_BINDING_INVALID")
+        helpers[key] = value.strip()
+    if (set(helpers) != {expected, "credential.helper"}
+            or helpers[expected] != "!gh auth git-credential" or helpers["credential.helper"]):
         raise ValueError("GIT_CREDENTIAL_BINDING_INVALID")
     return True
 
@@ -291,7 +301,7 @@ def recover_stale(requests_root):
     return recovered
 
 
-def apply_cancel_pending(requests_root):
+def apply_cancel_pending(requests_root, *, finish_running=False):
     root = Path(requests_root) / "cancel-pending"
     if not root.is_dir():
         return
@@ -301,13 +311,18 @@ def apply_cancel_pending(requests_root):
             marker.unlink()
             continue
         request = read_json(request_path)
-        if request.get("status") == "QUEUED":
+        cancelled_at = read_json(marker)["cancel_requested_at"]
+        if request.get("status") in ("QUEUED", "COMPLETED") or finish_running and request.get("status") == "RUNNING":
             request["status"] = "CANCELLED"
+            request["cancelled_at"] = cancelled_at
+            request["failure"] = "CANCELLED_BY_RECOVERY"
             request["finished_at"] = utc_now()
+            if "pr_verified" in request:
+                request["pr_verified"] = False
             atomic_json(request_path, request)
             marker.unlink()
         elif request.get("status") == "RUNNING":
-            request["cancel_requested_at"] = read_json(marker)["cancel_requested_at"]
+            request["cancel_requested_at"] = cancelled_at
             atomic_json(request_path, request)
         else:
             marker.unlink()
@@ -371,9 +386,11 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 request["failure"] = "AGENT_RESULT_INCOMPLETE" if result["code"] == 0 else "KIMI_EXIT_" + str(result["code"])
             request["finished_at"] = utc_now()
             atomic_json(path, request)
+            apply_cancel_pending(requests_root, finish_running=True)
+            request = read_json(path)
             return {"result": request["status"], "request_id": request["request_id"],
-                    "failure": request["failure"], "pr_url": request["pr_url"],
-                    "pr_verified": request["pr_verified"]}
+                    "failure": request["failure"], "pr_url": request.get("pr_url"),
+                    "pr_verified": request.get("pr_verified", False)}
         except Exception as error:
             request["status"] = "FAILED"
             request["failure"] = type(error).__name__

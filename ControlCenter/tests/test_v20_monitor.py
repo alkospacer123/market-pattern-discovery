@@ -506,3 +506,52 @@ def test_pending_requests_include_running_for_restart_recovery(tmp_path):
     mon.atomic_json(tmp_path / ("a" * 24 + ".json"), request)
     assert [path.name for path in tmp_path.glob("*.json")] == ["a" * 24 + ".json"]
     assert cli.queued_requests(tmp_path) == [tmp_path / ("a" * 24 + ".json")]
+
+
+def test_cancel_busy_reconciles_already_completed_request(tmp_path):
+    event = {"incident_id": "a" * 24, "at": NOW.isoformat(), "robot": "V20_SHALLOW",
+             "kind": "FAULT", "code": "FAULT_FINAM", "evidence": {}}
+    document = mon.agent_request(event)
+    document.update(status="COMPLETED", pr_verified=True)
+    mon.atomic_json(tmp_path / ("a" * 24 + ".json"), document)
+    with mon.file_gate(tmp_path.parent / "agent.lock"):
+        assert mon.cancel_agent_request(tmp_path, event["incident_id"]) == "BUSY"
+    result = mon.read_json(tmp_path / ("a" * 24 + ".json"))
+    assert result["status"] == "CANCELLED"
+    assert result["failure"] == "CANCELLED_BY_RECOVERY"
+    assert result["pr_verified"] is False
+
+
+def test_restart_reconciles_recovery_committed_before_request_cancellation(tmp_path, monkeypatch):
+    paths = {"monitor": tmp_path / "monitoring", "history": tmp_path / "history",
+             "outbox": tmp_path / "outbox", "requests": tmp_path / "requests",
+             "audit": tmp_path / "audit.jsonl", "policy": tmp_path / "policy.json",
+             "activation": tmp_path / "activation.json"}
+    def faulty(now):
+        return {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                              code="FAULT_FINAM") for robot in mon.ROBOTS}
+    def healthy(now):
+        return {robot: report(now) for robot in mon.ROBOTS}
+    for now in (NOW, NOW + timedelta(minutes=30)):
+        cli.run_once(paths=paths, now=now, refresh=lambda: "READONLY_EXPORT_PASS",
+                     receiver=faulty, policy=cli.default_policy(), activation=False)
+    def interrupted(*args):
+        raise RuntimeError("synthetic monitor crash after state commit")
+    monkeypatch.setattr(cli, "cancel_agent_request", interrupted)
+    with pytest.raises(RuntimeError, match="synthetic monitor crash"):
+        cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
+                     refresh=lambda: "READONLY_EXPORT_PASS", receiver=healthy,
+                     policy=cli.default_policy(), activation=False)
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert state["robots"]["V20_SHALLOW"]["active_incident_id"] is None
+    request_path = next(paths["requests"].glob("*.json"))
+    assert mon.read_json(request_path)["status"] == "QUEUED"
+    monkeypatch.setattr(cli, "cancel_agent_request", mon.cancel_agent_request)
+    def forbidden_start(name):
+        raise AssertionError("recovered incident must not restart engineering")
+    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=90),
+                          refresh=lambda: "READONLY_EXPORT_PASS", receiver=healthy,
+                          starter=forbidden_start, policy=dict(cli.default_policy(), agent_enabled=True),
+                          activation={})
+    assert result["agent"] == "NOT_REQUESTED"
+    assert mon.read_json(request_path)["status"] == "CANCELLED"

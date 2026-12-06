@@ -170,7 +170,11 @@ def test_appcontainer_direct_file_watchdog_kills_on_limit(tmp_path):
     acl(python_root, "/grant:r", f"*{package}:(OI)(CI)RX")
     child_script = tmp_path / "sandbox_child.py"
     shutil.copy2(Path(sandbox.__file__).with_name("sandbox_child.py"), child_script)
+    home = tmp_path / "home"
+    home.mkdir()
+    acl(home, "/grant:r", f"*{package}:(OI)(CI)F")
     baseline = sandbox._directory_size(tmp_path)
+    home_limit = sandbox._directory_size(home) + 1024 * 1024
     source = "import time;f=open('large.bin','wb');" \
              "[(f.write(b'x'*262144),f.flush(),time.sleep(.1)) for _ in range(16)];f.close()"
     try:
@@ -178,7 +182,8 @@ def test_appcontainer_direct_file_watchdog_kills_on_limit(tmp_path):
             profile, str(python_root / "python.exe"), ["-I", "-B", "-c", source], tmp_path,
             tmp_path / "stdout.txt", tmp_path / "stderr.txt", timeout_seconds=20,
             python_executable=str(python_root / "python.exe"), child_script=child_script,
-            max_working_bytes=baseline + 1024 * 1024)
+            max_working_bytes=baseline + 1024 * 1024,
+            additional_watch_limits=((home, home_limit),))
         assert result == 125
         assert (tmp_path / "large.bin").stat().st_size < 16 * 262144
         result = sandbox.run_appcontainer(
@@ -186,7 +191,20 @@ def test_appcontainer_direct_file_watchdog_kills_on_limit(tmp_path):
             ["-I", "-B", "-c", "open('fast.bin','wb').write(b'x'*8388608)"], tmp_path,
             tmp_path / "fast-stdout.txt", tmp_path / "fast-stderr.txt", timeout_seconds=20,
             python_executable=str(python_root / "python.exe"), child_script=child_script,
-            max_working_bytes=baseline + 1024 * 1024)
+            max_working_bytes=baseline + 1024 * 1024,
+            additional_watch_limits=((home, home_limit),))
+        assert result == 125
+        isolated_work = tmp_path / "home-watch-work"
+        isolated_work.mkdir()
+        acl(isolated_work, "/grant:r", f"*{package}:(OI)(CI)F")
+        result = sandbox.run_appcontainer(
+            profile, str(python_root / "python.exe"),
+            ["-I", "-B", "-c",
+             "import pathlib,sys;(pathlib.Path(sys.argv[1])/'home-large.bin').write_bytes(b'x'*8388608)",
+             str(home)], isolated_work,
+            isolated_work / "home-stdout.txt", isolated_work / "home-stderr.txt", timeout_seconds=20,
+            python_executable=str(python_root / "python.exe"), child_script=child_script,
+            max_working_bytes=1024 * 1024, additional_watch_limits=((home, home_limit),))
         assert result == 125
     finally:
         sandbox.delete_profile(profile)

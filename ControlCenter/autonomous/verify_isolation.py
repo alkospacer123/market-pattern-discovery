@@ -9,7 +9,7 @@ import uuid
 from activation import CHECKS, digest, validate_activation
 from engineering_agent import (atomic_json, load_policy, prepare_incident, sandbox_command,
                                scrub_environment, verify_github_barrier)
-from sandbox import package_sid
+from sandbox import package_sid, _directory_size
 
 RUNTIME_PUBLIC = (
     "C:/Control Center/v20-preview-d80f2446/v20_app.py",
@@ -37,11 +37,17 @@ def verify(policy_path, *, approve=False, activation_path=None):
     checks["output_bounded"] = (overflow["code"] == 125
         and (incident / "output-overflow-stdout.txt").stat().st_size <= 1024 * 1024 + 20)
     powershell = Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    incident_limit = _directory_size(incident) + 1024 * 1024
+    home_limit = _directory_size(policy["agent_home"]) + 1024 * 1024
     direct = sandbox_command(incident_policy, incident, str(powershell),
         ["-NoProfile", "-NonInteractive", "-Command",
          "$f=[IO.File]::OpenWrite('direct.bin');1..16|ForEach-Object{$f.Write((New-Object byte[] 262144),0,262144);$f.Flush();Start-Sleep -Milliseconds 100};$f.Close()"],
-        30, "disk-overflow", max_working_bytes=1024 * 1024)
-    checks["disk_watchdog"] = direct["code"] == 125
+        30, "disk-overflow", max_working_bytes=incident_limit, max_home_bytes=home_limit)
+    home_direct = sandbox_command(incident_policy, incident, str(powershell),
+        ["-NoProfile", "-NonInteractive", "-Command",
+         "$f=[IO.File]::OpenWrite((Join-Path $env:HOME 'direct-home.bin'));1..16|ForEach-Object{$f.Write((New-Object byte[] 262144),0,262144);$f.Flush();Start-Sleep -Milliseconds 100};$f.Close()"],
+        30, "home-disk-overflow", max_working_bytes=incident_limit, max_home_bytes=home_limit)
+    checks["disk_watchdog"] = direct["code"] == 125 and home_direct["code"] == 125
     sleeper = incident / "sleeper.pid"
     timeout = sandbox_command(incident_policy, incident, str(powershell),
         ["-NoProfile", "-NonInteractive", "-Command",

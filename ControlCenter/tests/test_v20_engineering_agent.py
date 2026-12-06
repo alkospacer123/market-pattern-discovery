@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -114,7 +115,7 @@ def test_worker_completes_pr_only_after_view_and_ci(tmp_path, monkeypatch):
         if name == "github-fork":
             return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":true,"maintain":false,"admin":false}}', "stderr": b""}
         if name == "git-identity":
-            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential", "stderr": b""}
+            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""}
         if name == "kimi":
             return {"code": 0, "stdout": ("Done " + url).encode(), "stderr": b""}
         if name == "pr-view":
@@ -145,7 +146,7 @@ def test_worker_no_fix_is_explicit_and_needs_no_pr(tmp_path, monkeypatch):
         if name == "github-fork":
             return {"code": 0, "stdout": b'{"permissions":{"push":true}}', "stderr": b""}
         if name == "git-identity":
-            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential", "stderr": b""}
+            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""}
         if name == "kimi":
             return {"code": 0, "stdout": b"NO_FIX_REQUIRED: transient self-recovered", "stderr": b""}
         raise AssertionError("PR verification must not run")
@@ -164,7 +165,7 @@ def test_worker_kimi_failure_does_not_create_or_verify_pr(tmp_path, monkeypatch)
         if name == "github-fork":
             return {"code": 0, "stdout": b'{"permissions":{"push":true}}', "stderr": b""}
         if name == "git-identity":
-            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential", "stderr": b""}
+            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""}
         if name == "kimi":
             return {"code": 1, "stdout": b"failed", "stderr": b""}
         raise AssertionError("PR verification must not run")
@@ -227,12 +228,36 @@ def test_prepare_incident_valid_path_invokes_icacls_without_name_error(tmp_path,
 
 def test_git_identity_accepts_real_config_output_and_rejects_manager(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
-        "code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential", "stderr": b""})
+        "code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""})
     assert worker.verify_git_identity(policy(tmp_path), tmp_path) is True
     monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
         "code": 0, "stdout": b"credential.helper=manager", "stderr": b""})
     with pytest.raises(ValueError, match="GIT_CREDENTIAL_BINDING_INVALID"):
         worker.verify_git_identity(policy(tmp_path), tmp_path)
+
+
+def test_scrubbed_git_config_passes_real_git_identity_guard(tmp_path):
+    panel = Path(__file__).parents[1]
+    script = (
+        "import shutil,subprocess,sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(0,{str(panel)!r})\n"
+        "from autonomous import engineering_agent as worker\n"
+        "root=Path(sys.argv[1])\n"
+        "policy={'agent_home':str(root/'home'),'kimi_executable':str(root/'kimi.exe')}\n"
+        "(root/'home').mkdir()\n"
+        "worker.scrub_environment(policy,root/'incident')\n"
+        "policy['git_executable']=shutil.which('git')\n"
+        "def run(policy,incident,executable,arguments,timeout,name):\n"
+        "    result=subprocess.run([executable,*arguments],capture_output=True,timeout=timeout)\n"
+        "    return {'code':result.returncode,'stdout':result.stdout,'stderr':result.stderr}\n"
+        "worker.sandbox_command=run\n"
+        "print(worker.verify_git_identity(policy,root/'incident'))\n"
+    )
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(tmp_path)],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "True"
 
 
 def test_cancel_pending_marks_queued_request_cancelled(tmp_path):
@@ -247,27 +272,40 @@ def test_cancel_pending_marks_queued_request_cancelled(tmp_path):
     assert not (pending / request_path.name).exists()
 
 
-def test_cancel_pending_after_kimi_prevents_false_completion(tmp_path, monkeypatch):
+@pytest.mark.parametrize("late", [False, True])
+def test_cancel_pending_covers_kimi_and_terminal_write(tmp_path, monkeypatch, late):
     monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
     monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
+    def mark(root):
+        pending = root / "cancel-pending"
+        pending.mkdir(exist_ok=True)
+        mon.atomic_json(pending / ("a" * 24 + ".json"),
+                        {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
+                         "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
     def fake(policy, incident, executable, arguments, timeout, name):
         if name == "github-upstream":
             return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":false,"maintain":false,"admin":false}}', "stderr": b""}
         if name == "github-fork":
             return {"code": 0, "stdout": b'{"permissions":{"push":true}}', "stderr": b""}
         if name == "git-identity":
-            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential", "stderr": b""}
+            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""}
         if name == "kimi":
-            pending = incident.parent.parent / "requests" / "cancel-pending"
-            pending.mkdir()
-            mon.atomic_json(pending / ("a" * 24 + ".json"),
-                            {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
-                             "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
+            if not late:
+                mark(incident.parent.parent / "requests")
             return {"code": 0, "stdout": b"NO_FIX_REQUIRED: recovered", "stderr": b""}
         raise AssertionError("recovered incident must not publish or verify a PR")
     monkeypatch.setattr(worker, "sandbox_command", fake)
+    if late:
+        original_atomic = worker.atomic_json
+        def mark_before_terminal(path, value):
+            if value.get("status") == "COMPLETED":
+                mark(path.parent)
+            original_atomic(path, value)
+        monkeypatch.setattr(worker, "atomic_json", mark_before_terminal)
+    request_path = request(tmp_path)
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
-                               activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
     assert result["result"] == "CANCELLED"
     assert result["failure"] == "CANCELLED_BY_RECOVERY"
     assert result["pr_verified"] is False
+    assert mon.read_json(request_path)["status"] == "CANCELLED"
