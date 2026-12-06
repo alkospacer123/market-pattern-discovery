@@ -279,22 +279,62 @@ def build_prompt(policy, request):
 
 
 def verify_pr(policy, incident, url, request_id):
+    match = re.fullmatch(re.escape("https://github.com/" + policy["upstream"] + "/pull/") + r"([1-9][0-9]*)", url)
+    if not match:
+        raise ValueError("PR_IDENTITY_MISMATCH")
     view = sandbox_command(policy, incident, policy["gh_executable"],
-        ["pr", "view", url, "--json", "url,state,isDraft,headRefName,headRepositoryOwner,headRepository,baseRefName,baseRepository"], 60, "pr-view")
+        ["pr", "view", url, "--json", "url,state,isDraft,headRefName,headRefOid,headRepositoryOwner,headRepository,baseRefName,baseRefOid"], 60, "pr-view")
     if view["code"] != 0:
         raise ValueError("PR_VIEW_FAILED")
     document = json.loads(view["stdout"])
+    head_sha = document.get("headRefOid")
     if (document.get("url") != url or document.get("state") != "OPEN" or document.get("isDraft") is not True
             or document.get("baseRefName") != "main"
-            or document.get("baseRepository", {}).get("nameWithOwner") != policy["upstream"]
             or document.get("headRepositoryOwner", {}).get("login") != policy["fork_owner"]
             or document.get("headRepository", {}).get("name") != policy["fork"].split("/", 1)[1]
-            or not document.get("headRefName", "").startswith("agent/" + request_id + "-")):
+            or not document.get("headRefName", "").startswith("agent/" + request_id + "-")
+            or type(head_sha) is not str or not re.fullmatch(r"[a-f0-9]{40}", head_sha)):
         raise ValueError("PR_IDENTITY_MISMATCH")
     checks = sandbox_command(policy, incident, policy["gh_executable"],
                              ["pr", "checks", url], 60, "pr-checks")
     if checks["code"] != 0:
         raise ValueError("PR_CI_NOT_PASS")
+    ci = sandbox_command(policy, incident, policy["gh_executable"],
+        ["api", "repos/" + policy["upstream"] + "/commits/" + head_sha + "/check-runs?per_page=100",
+         "--paginate", "--slurp"], 60, "pr-ci-checks")
+    if ci["code"] != 0:
+        raise ValueError("PR_CI_NOT_PASS")
+    pages = json.loads(ci["stdout"])
+    if type(pages) is not list:
+        raise ValueError("PR_CI_NOT_PASS")
+    latest = {}
+    for page in pages:
+        if type(page) is not dict or type(page.get("check_runs")) is not list:
+            raise ValueError("PR_CI_NOT_PASS")
+        for run in page["check_runs"]:
+            if (type(run) is not dict or run.get("head_sha") != head_sha
+                    or type(run.get("name")) is not str or not run["name"]
+                    or type(run.get("id")) is not int):
+                raise ValueError("PR_CI_NOT_PASS")
+            if run["name"] not in latest or run["id"] > latest[run["name"]]["id"]:
+                latest[run["name"]] = run
+    if (not latest or any(run.get("status") != "completed" or run.get("conclusion") not in ("success", "skipped")
+                          for run in latest.values())):
+        raise ValueError("PR_CI_NOT_PASS")
+    metadata = sandbox_command(policy, incident, policy["gh_executable"],
+        ["api", "repos/" + policy["upstream"] + "/pulls/" + match.group(1)], 60, "pr-api")
+    if metadata["code"] != 0:
+        raise ValueError("PR_IDENTITY_UNAVAILABLE")
+    pull = json.loads(metadata["stdout"])
+    base = pull.get("base") or {}
+    head = pull.get("head") or {}
+    base_repo = base.get("repo") or {}
+    head_repo = head.get("repo") or {}
+    if (pull.get("html_url") != url or pull.get("state") != "open" or pull.get("draft") is not True
+            or base.get("ref") != "main" or base_repo.get("full_name") != policy["upstream"]
+            or head.get("ref") != document["headRefName"] or head.get("sha") != head_sha
+            or head_repo.get("full_name") != policy["fork"]):
+        raise ValueError("PR_IDENTITY_MISMATCH")
     return True
 
 

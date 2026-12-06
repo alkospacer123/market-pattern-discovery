@@ -23,6 +23,7 @@ CODE = re.compile(r"[A-Z][A-Z0-9_]{0,99}")
 IDS = re.compile(r"[a-z0-9-]{1,80}")
 MAX_STATE_BYTES = 1024 * 1024
 MAX_OUTBOX_FILES = 256
+MAX_DAILY_EVENTS = 100
 
 
 @contextmanager
@@ -106,7 +107,7 @@ def append_jsonl(path, value):
 
 def initial_state():
     return {"schema_id": STATE_SCHEMA, "robots": {}, "incidents": {},
-            "daily_enqueued_date": None}
+            "daily_enqueued_date": None, "daily_delivery": None}
 
 
 def load_state(path):
@@ -114,12 +115,14 @@ def load_state(path):
     if not path.exists():
         return initial_state()
     value = read_json(path)
-    if (type(value) is not dict or set(value) != {"schema_id", "robots", "incidents",
-            "daily_enqueued_date"} or value["schema_id"] != STATE_SCHEMA
+    required = {"schema_id", "robots", "incidents", "daily_enqueued_date"}
+    if (type(value) is not dict or not required <= set(value)
+            or not set(value) <= required | {"daily_delivery"} or value["schema_id"] != STATE_SCHEMA
             or type(value["robots"]) is not dict or type(value["incidents"]) is not dict
             or not set(value["robots"]) <= set(ROBOTS) | {MONITOR}
             or value["daily_enqueued_date"] is not None
-            and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value["daily_enqueued_date"])):
+            and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value["daily_enqueued_date"])
+            or value.get("daily_delivery") not in (None, "QUEUED", "DISABLED", "OUTBOX_FULL")):
         raise ValueError("MONITOR_STATE_INVALID")
     return value
 
@@ -135,7 +138,7 @@ def prune_incidents(state, keep=128):
 def reconcile_state(state, outbox_root, requests_root):
     outbox_root = Path(outbox_root)
     daily_date = state.get("daily_enqueued_date")
-    if daily_date:
+    if daily_date and state.get("daily_delivery") not in ("DISABLED", "OUTBOX_FULL"):
         name = sha256(("daily:" + daily_date).encode("ascii")).hexdigest() + ".json"
         if not any((outbox_root.parent / folder / name).exists()
                    for folder in ("outbox", "sent", "unknown", "failed")):
@@ -147,7 +150,7 @@ def reconcile_state(state, outbox_root, requests_root):
                 and request_path.exists()
                 and read_json(request_path, 131072).get("status") in ("QUEUED", "RUNNING", "COMPLETED")):
             cancel_agent_request(requests_root, incident["incident_id"])
-        if incident.get("alerted"):
+        if incident.get("alerted") and incident.get("alert_delivery") not in ("DISABLED", "OUTBOX_FULL"):
             name = sha256(("alert:" + incident["incident_id"]).encode("ascii")).hexdigest() + ".json"
             if not any((outbox_root.parent / folder / name).exists()
                        for folder in ("outbox", "sent", "unknown", "failed")):
@@ -372,14 +375,16 @@ def daily_due(state, now):
 
 
 def daily_event(state, history, now):
-    local = now.astimezone(MSK)
     date = _daily_slot(now).isoformat()
     state["daily_enqueued_date"] = date
+    state["daily_delivery"] = None
     cutoff = now - timedelta(hours=24)
     recent = [event for event in history if parse_time(event["at"]) >= cutoff]
     active = [incident for incident in state["incidents"].values() if incident.get("active")]
+    suppressed = sum(event.get("notification_status") in ("DISABLED", "OUTBOX_FULL") for event in recent)
+    displayed = recent[-MAX_DAILY_EVENTS:]
     lines = [f"Control Center — ежедневный отчёт за {date} (18:00 МСК)", "",
-             f"Сформирован: {utc_text(now)}; событий за 24 ч: {len(recent)}; активных инцидентов: {len(active)}",
+             f"Сформирован: {utc_text(now)}; событий за 24 ч: {len(recent)}; активных инцидентов: {len(active)}; email DISABLED/OUTBOX_FULL: {suppressed}",
              "Отчёт сформирован детерминированным кодом, без участия ИИ.", ""]
     for robot in ROBOTS:
         current = state["robots"].get(robot, {}).get("assessment")
@@ -392,8 +397,11 @@ def daily_event(state, history, now):
     lines.extend(["", "Инциденты за 24 часа:"])
     if not recent:
         lines.append("  нет")
-    for event in recent:
-        lines.append(f"  {event['at']} {event['type']} {event['robot']} {event['kind']} {event['code']}")
+    if len(displayed) < len(recent):
+        lines.append(f"  Показаны последние {len(displayed)} из {len(recent)}; полная история сохранена в JSONL.")
+    for event in displayed:
+        suffix = " email=" + event["notification_status"] if event.get("notification_status") else ""
+        lines.append(f"  {event['at']} {event['type']} {event['robot']} {event['kind']} {event['code']}{suffix}")
     lines.extend(["", "Позиции, заявки, SLTP и финансовый результат этим отчётом не подтверждаются.",
                   "Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось."])
     return {"event_id": "daily:" + date, "type": "DAILY", "robot": MONITOR,
@@ -416,15 +424,21 @@ def notification(event, now):
 def enqueue_notifications(root, events, now):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
+    overflow = []
     for event in events:
         if event["type"] not in ("ALERT", "RECOVERY", "DAILY", "SUPERSEDED"):
             continue
         path = root / (sha256(event["event_id"].encode("ascii")).hexdigest() + ".json")
         if path.exists():
+            event["notification_status"] = "QUEUED"
             continue
         if len(list(root.glob("*.json"))) >= MAX_OUTBOX_FILES:
-            raise ValueError("MONITOR_OUTBOX_FULL")
+            event["notification_status"] = "OUTBOX_FULL"
+            overflow.append(event["event_id"])
+            continue
+        event["notification_status"] = "QUEUED"
         atomic_json(path, notification(event, now))
+    return overflow
 
 
 def read_history(path, maximum=2048):
@@ -480,10 +494,14 @@ def smtp_deliver(policy, document, *, smtp_factory=None, timeout=15):
     stage = "connect"
     client = None
     try:
-        client = factory(policy["host"], policy["port"], timeout=timeout)
+        context = ssl.create_default_context()
+        if policy["security"] == "ssl":
+            client = factory(policy["host"], policy["port"], timeout=timeout, context=context)
+        else:
+            client = factory(policy["host"], policy["port"], timeout=timeout)
         stage = "starttls"
         if policy["security"] == "starttls":
-            client.starttls(context=ssl.create_default_context())
+            client.starttls(context=context)
         stage = "login"
         if policy.get("username"):
             client.login(policy["username"], policy["password"])
@@ -497,7 +515,9 @@ def smtp_deliver(policy, document, *, smtp_factory=None, timeout=15):
                 raise smtplib.SMTPResponseException(code, text)
         stage = "data"
         try:
-            client.data(message.as_string())
+            code, text = client.data(message.as_string())
+            if not 200 <= code < 300:
+                return "RETRY" if 400 <= code < 500 else "FAILED"
         except smtplib.SMTPDataError as error:
             return "RETRY" if 400 <= error.smtp_code < 500 else "FAILED"
         except Exception:
@@ -545,6 +565,7 @@ def process_outbox(root, policy, *, smtp_factory=None, limit=4):
         existing = _delivery_existing(root, path, document["event_id"])
         if existing is not None:
             {"sent": sent, "unknown": unknown, "failed": failed}[existing].append(document["event_id"])
+            path.unlink()
             continue
         if document.get("delivery_stage") == "SENDING":
             destination = root.parent / "unknown" / path.name

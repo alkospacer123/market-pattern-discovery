@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import smtplib
+import ssl
 import subprocess
 import sys
 
@@ -142,13 +143,16 @@ def test_daily_report_is_deterministic_and_deduplicated():
 
 
 class FakeSMTP:
-    def __init__(self, *, fail_mail=False, fail_data=False, disconnect=False):
+    def __init__(self, *, fail_mail=False, fail_data=False, disconnect=False, data_response=None):
         self.fail_mail = fail_mail
         self.fail_data = fail_data
         self.disconnect = disconnect
+        self.data_response = data_response
+        self.tls_context = None
         self.calls = []
 
     def starttls(self, context):
+        self.tls_context = context
         self.calls.append("starttls")
 
     def login(self, username, password):
@@ -168,7 +172,7 @@ class FakeSMTP:
         if self.fail_data:
             raise smtplib.SMTPDataError(self.fail_data if isinstance(self.fail_data, int) else 554, b"no")
         self.calls.append("data")
-        return 250, b"queued"
+        return self.data_response or (250, b"queued")
 
     def quit(self):
         self.calls.append("quit")
@@ -230,6 +234,39 @@ def test_smtp_data_rejection_is_terminal(tmp_path):
     assert len(list((root.parent / "failed").glob("*.json"))) == 1
 
 
+@pytest.mark.parametrize("code, expected", [(451, "retry"), (554, "failed")])
+def test_smtp_direct_data_response_is_never_misclassified_as_sent(tmp_path, code, expected):
+    root = tmp_path / "outbox"
+    root.mkdir()
+    document = notification()
+    mon.atomic_json(root / "message.json", document)
+    result = mon.process_outbox(root, policy(),
+                                smtp_factory=lambda *args, **kwargs: FakeSMTP(data_response=(code, b"no")))
+    assert result[expected] == [document["event_id"]]
+    assert result["sent"] == []
+    if expected == "retry":
+        assert mon.read_json(root / "message.json")["attempts"] == 1
+    else:
+        assert not list(root.glob("*.json"))
+        assert len(list((root.parent / "failed").glob("*.json"))) == 1
+
+
+@pytest.mark.parametrize("mode", ["ssl", "starttls"])
+def test_smtp_both_tls_modes_verify_certificate_and_hostname(tmp_path, monkeypatch, mode):
+    captured = {}
+    smtp = FakeSMTP()
+    def factory(*args, **kwargs):
+        captured.update(kwargs)
+        return smtp
+    monkeypatch.setattr(mon.smtplib, "SMTP_SSL" if mode == "ssl" else "SMTP", factory)
+    result = mon.smtp_deliver(dict(policy(), security=mode), notification())
+    assert result == "SENT"
+    context = smtp.tls_context if mode == "starttls" else captured.get("context")
+    assert context is not None
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+
+
 def test_control_event_reader_is_bounded_and_typed(tmp_path):
     path = tmp_path / "audit.jsonl"
     rows = [{"schema": "cc.v20.audit.v1", "utc": NOW.isoformat(), "robot": "v20-shallow",
@@ -257,7 +294,12 @@ def test_run_once_persists_state_and_email_is_independent(tmp_path):
     assert calls == ["refresh"]
     assert (tmp_path / "monitoring" / "state.json").is_file()
     assert result["delivery"]["disabled"] == ["daily:2026-12-05"]
-    assert len(list(paths["outbox"].glob("*.json"))) == 1
+    assert result["delivery"]["suppressed"] == ["daily:2026-12-05"]
+    assert not list(paths["outbox"].glob("*.json"))
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert state["daily_delivery"] == "DISABLED"
+    history = next(paths["history"].glob("*.jsonl"))
+    assert mon.read_history(history)[0]["notification_status"] == "DISABLED"
     second = cli.run_once(paths=paths, now=NOW,
         refresh=lambda: "READONLY_EXPORT_PASS",
         receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
@@ -578,3 +620,144 @@ def test_lock_free_reconcile_cancels_completed_request(tmp_path):
     assert result["failure"] == "CANCELLED_BY_RECOVERY"
     assert result["pr_verified"] is False
     assert not (pending / ("a" * 24 + ".json")).exists()
+
+
+def disposable_paths(root):
+    return {"monitor": root / "monitoring", "history": root / "history",
+            "outbox": root / "outbox", "requests": root / "requests",
+            "audit": root / "audit.jsonl", "policy": root / "policy.json",
+            "activation": root / "activation.json"}
+
+
+def test_disabled_email_never_accumulates_outbox_or_loses_incident_history(tmp_path):
+    paths = disposable_paths(tmp_path)
+    for index in range(260):
+        def receiver(now, index=index):
+            return {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                                  code=f"FAULT_{index}") for robot in mon.ROBOTS}
+        result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30 * index),
+                              refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver,
+                              policy=cli.default_policy(), activation=False)
+        assert result["result"] == "MONITOR_PASS"
+    assert not list(paths["outbox"].glob("*.json"))
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert len(state["incidents"]) <= 130
+    assert sum(incident["active"] for incident in state["incidents"].values()) == 1
+    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30 * 260),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                                           code="FAULT_259") for robot in mon.ROBOTS},
+        policy=cli.default_policy(), activation=False, force_daily=True)
+    assert result["delivery"]["suppressed"] == [result["events"][-1]]
+    assert result["events"][-1].startswith("daily:")
+    records = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert sum(event["type"] == "ALERT" for event in records) == 260
+    assert sum(event["type"] == "SUPERSEDED" for event in records) == 259
+    daily = next(event for event in records if event["type"] == "DAILY")
+    assert "активных инцидентов: 1" in daily["body"]
+    assert "email DISABLED/OUTBOX_FULL:" in daily["body"]
+    assert all(event.get("notification_status") == "DISABLED"
+               for event in records if event["type"] in ("ALERT", "RECOVERY", "SUPERSEDED", "DAILY"))
+    template = notification()
+    for index in range(mon.MAX_OUTBOX_FILES):
+        document = dict(template, event_id=f"disabled-old-{index}",
+                        message_id=f"disabled-old-{index}@control-center.local")
+        mon.atomic_json(paths["outbox"] / (f"{index:064x}.json"), document)
+    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30 * 260, days=1),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
+        policy=cli.default_policy(), activation=False)
+    assert result["result"] == "MONITOR_PASS"
+    assert len(list(paths["outbox"].glob("*.json"))) == mon.MAX_OUTBOX_FILES
+    assert result["delivery"]["suppressed"]
+    assert mon.load_state(paths["monitor"] / "state.json")["daily_delivery"] == "DISABLED"
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert rows[-1]["type"] == "DAILY" and rows[-1]["notification_status"] == "DISABLED"
+
+
+def test_full_outbox_with_smtp_down_never_blocks_monitoring_or_history(tmp_path):
+    paths = disposable_paths(tmp_path)
+    smtp = FakeSMTP(fail_mail=451)
+    factory = lambda *args, **kwargs: smtp
+    for offset in (0, 30):
+        cli.run_once(paths=paths, now=NOW + timedelta(minutes=offset), refresh=lambda: "READONLY_EXPORT_FAILED",
+                     receiver=lambda now: {}, policy=policy(), activation=False, smtp_factory=factory)
+    template = notification()
+    for index in range(mon.MAX_OUTBOX_FILES - 1):
+        document = dict(template, event_id=f"old-{index}", message_id=f"old-{index}@control-center.local")
+        mon.atomic_json(paths["outbox"] / (f"{index:064x}.json"), document)
+    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now, result="FAULT", code="FAULT_FINAM") for robot in mon.ROBOTS},
+        policy=policy(), activation=False, smtp_factory=factory, force_daily=True)
+    assert result["result"] == "MONITOR_PASS"
+    assert result["delivery"]["suppressed"] == result["events"]
+    assert len(list(paths["outbox"].glob("*.json"))) == mon.MAX_OUTBOX_FILES
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert state["daily_delivery"] == "OUTBOX_FULL"
+    assert len(state["incidents"]) == 4
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert sum(event["type"] == "ALERT" for event in rows) == 4
+    assert sum(event["type"] == "RECOVERY" for event in rows) == 1
+    assert sum(event["type"] == "DAILY" for event in rows) == 1
+    cli.run_once(paths=paths, now=NOW + timedelta(minutes=90),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now, result="FAULT", code="FAULT_FINAM") for robot in mon.ROBOTS},
+        policy=policy(), activation=False, smtp_factory=factory)
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert sum(event["type"] == "DAILY" for event in rows) == 1
+    assert sum(event["type"] == "ALERT" for event in rows) == 4
+    requests = [mon.read_json(path) for path in paths["requests"].glob("*.json")]
+    assert sum(request["status"] == "QUEUED" for request in requests) == 3
+    assert sum(request["status"] == "CANCELLED" for request in requests) == 1
+
+
+def test_terminal_duplicate_is_removed_without_smtp_retry(tmp_path):
+    root = tmp_path / "outbox"
+    root.mkdir()
+    document = notification()
+    mon.atomic_json(root / "duplicate.json", document)
+    terminal = tmp_path / "sent"
+    terminal.mkdir()
+    mon.atomic_json(terminal / "duplicate.json", document)
+    result = mon.process_outbox(root, policy(), smtp_factory=lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("duplicate terminal notification must not be sent")))
+    assert result["sent"] == [document["event_id"]]
+    assert not list(root.glob("*.json"))
+    assert (terminal / "duplicate.json").is_file()
+
+
+def test_daily_report_is_bounded_and_marks_suppressed_notifications():
+    history = [{"at": NOW.isoformat(), "type": "ALERT", "robot": "V20_SHALLOW",
+                "kind": "FAULT", "code": f"FAULT_{index:03d}",
+                "notification_status": "OUTBOX_FULL"} for index in range(mon.MAX_DAILY_EVENTS + 20)]
+    event = mon.daily_event(mon.initial_state(), history, NOW)
+    assert "событий за 24 ч: 120" in event["body"]
+    assert event["body"].count(" email=OUTBOX_FULL") == mon.MAX_DAILY_EVENTS
+    assert "FAULT_000" not in event["body"]
+    assert "FAULT_119" in event["body"]
+    assert "полная история сохранена" in event["body"]
+    assert len(event["body"].encode("utf-8")) < 131072
+
+
+def test_diagnostics_timeout_does_not_block_history_or_email(tmp_path):
+    paths = disposable_paths(tmp_path)
+    smtp = FakeSMTP()
+    def receiver(now):
+        faults = {"V20_SHALLOW"} if now == NOW else set(mon.ROBOTS)
+        return {robot: report(now, result="FAULT" if robot in faults else "PASS",
+                              code="FAULT_FINAM") for robot in mon.ROBOTS}
+    email_policy = dict(policy(), agent_enabled=True, diagnostics_task=cli.DIAGNOSTICS_TASK)
+    cli.run_once(paths=paths, now=NOW, refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver,
+                 policy=email_policy, activation={}, smtp_factory=lambda *args, **kwargs: smtp)
+    def timeout(name):
+        raise subprocess.TimeoutExpired("synthetic", 10)
+    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30),
+        refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver, starter=timeout,
+        policy=email_policy, activation={}, smtp_factory=lambda *args, **kwargs: smtp)
+    assert result["result"] == "MONITOR_PASS"
+    assert result["agent"] == "START_FAILED"
+    assert len(result["delivery"]["sent"]) == 2
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert sum(event["type"] == "ALERT" for event in rows) == 3
+    assert sum(event["type"] == "AGENT_REQUEST" for event in rows) == 1

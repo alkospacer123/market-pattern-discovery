@@ -49,6 +49,25 @@ def request(tmp_path):
     return root / (event["incident_id"] + ".json")
 
 
+def valid_pr_view(url, **updates):
+    value = {"url": url, "state": "OPEN", "isDraft": True,
+             "headRefName": "agent/" + "a" * 24 + "-fix", "headRefOid": "1" * 40,
+             "headRepositoryOwner": {"login": "engineering"},
+             "headRepository": {"name": "fork", "nameWithOwner": "engineering/fork"},
+             "baseRefName": "main", "baseRefOid": "2" * 40}
+    value.update(updates)
+    return value
+
+
+def valid_pr_api(url, **updates):
+    value = {"html_url": url, "state": "open", "draft": True,
+             "base": {"ref": "main", "repo": {"full_name": worker.UPSTREAM}},
+             "head": {"ref": "agent/" + "a" * 24 + "-fix", "sha": "1" * 40,
+                      "repo": {"full_name": "engineering/fork"}}}
+    value.update(updates)
+    return value
+
+
 def test_policy_and_prompt_require_fork_and_full_engineering_flow(tmp_path):
     value = policy(tmp_path)
     assert worker.load_policy(mon_write(tmp_path / "policy.json", value), enforce_paths=False) == value
@@ -119,21 +138,25 @@ def test_worker_completes_pr_only_after_view_and_ci(tmp_path, monkeypatch):
         if name == "kimi":
             return {"code": 0, "stdout": ("Done " + url).encode(), "stderr": b""}
         if name == "pr-view":
-            return {"code": 0, "stdout": json.dumps({"url": url, "state": "OPEN", "isDraft": True,
-                                                      "headRefName": "agent/" + "a" * 24 + "-fix",
-                                                      "headRepositoryOwner": {"login": "engineering"},
-                                                      "headRepository": {"name": "fork"},
-                                                      "baseRefName": "main",
-                                                      "baseRepository": {"nameWithOwner": worker.UPSTREAM}}).encode(), "stderr": b""}
+            assert "baseRepository" not in arguments[-1]
+            assert "baseRefOid" in arguments[-1] and "headRefOid" in arguments[-1]
+            return {"code": 0, "stdout": json.dumps(valid_pr_view(url)).encode(), "stderr": b""}
         if name == "pr-checks":
             return {"code": 0, "stdout": b"all checks pass", "stderr": b""}
+        if name == "pr-ci-checks":
+            assert arguments[1].endswith("/commits/" + "1" * 40 + "/check-runs?per_page=100")
+            runs = [{"name": "Windows CI", "id": 1, "head_sha": "1" * 40,
+                     "status": "completed", "conclusion": "success"}]
+            return {"code": 0, "stdout": json.dumps([{"check_runs": runs}]).encode(), "stderr": b""}
+        if name == "pr-api":
+            return {"code": 0, "stdout": json.dumps(valid_pr_api(url)).encode(), "stderr": b""}
         raise AssertionError(name)
     monkeypatch.setattr(worker, "sandbox_command", fake)
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
     assert result == {"result": "COMPLETED", "request_id": "a" * 24, "failure": None,
                       "pr_url": url, "pr_verified": True}
-    assert outputs == ["github-upstream", "github-fork", "git-identity", "kimi", "pr-view", "pr-checks"]
+    assert outputs == ["github-upstream", "github-fork", "git-identity", "kimi", "pr-view", "pr-checks", "pr-ci-checks", "pr-api"]
     document = json.loads(request(tmp_path).read_text()) if request(tmp_path).exists() else None
 
 
@@ -179,9 +202,8 @@ def test_pr_identity_mismatch_is_rejected_before_ci(tmp_path, monkeypatch):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/999"
     def fake(policy, incident, executable, arguments, timeout, name):
         assert name == "pr-view"
-        return {"code": 0, "stdout": json.dumps({"url": url, "state": "OPEN", "isDraft": True,
-            "headRefName": "agent/" + "a" * 24 + "-fix", "headRepositoryOwner": {"login": "someone-else"},
-            "headRepository": {"name": "fork"}}).encode(), "stderr": b""}
+        return {"code": 0, "stdout": json.dumps(valid_pr_view(
+            url, headRepositoryOwner={"login": "someone-else"})).encode(), "stderr": b""}
     monkeypatch.setattr(worker, "sandbox_command", fake)
     with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
@@ -204,12 +226,44 @@ def test_pr_base_branch_mismatch_is_rejected(tmp_path, monkeypatch):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/1000"
     def fake(policy, incident, executable, arguments, timeout, name):
         assert name == "pr-view"
-        return {"code": 0, "stdout": json.dumps({"url": url, "state": "OPEN", "isDraft": True,
-            "headRefName": "agent/" + "a" * 24 + "-fix", "headRepositoryOwner": {"login": "engineering"},
-            "headRepository": {"name": "fork"}, "baseRefName": "feature",
-            "baseRepository": {"nameWithOwner": worker.UPSTREAM}}).encode(), "stderr": b""}
+        return {"code": 0, "stdout": json.dumps(valid_pr_view(
+            url, baseRefName="feature")).encode(), "stderr": b""}
     monkeypatch.setattr(worker, "sandbox_command", fake)
     with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
+        worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
+
+
+@pytest.mark.parametrize("scenario, expected", [
+    ("BASE_REPO", "PR_IDENTITY_MISMATCH"),
+    ("STALE_HEAD", "PR_CI_NOT_PASS"),
+    ("PENDING", "PR_CI_NOT_PASS"),
+    ("NO_RUNS", "PR_CI_NOT_PASS"),
+])
+def test_pr_rest_identity_and_exact_head_ci_are_enforced(tmp_path, monkeypatch, scenario, expected):
+    url = "https://github.com/" + worker.UPSTREAM + "/pull/1001"
+    def fake(policy, incident, executable, arguments, timeout, name):
+        if name == "pr-view":
+            assert "baseRepository" not in arguments
+            return {"code": 0, "stdout": json.dumps(valid_pr_view(url)).encode(), "stderr": b""}
+        if name == "pr-checks":
+            return {"code": 0, "stdout": b"reported checks pass", "stderr": b""}
+        if name == "pr-ci-checks":
+            if scenario == "NO_RUNS":
+                runs = []
+            else:
+                runs = [{"name": "Windows CI", "id": 1,
+                         "head_sha": "2" * 40 if scenario == "STALE_HEAD" else "1" * 40,
+                         "status": "in_progress" if scenario == "PENDING" else "completed",
+                         "conclusion": None if scenario == "PENDING" else "success"}]
+            return {"code": 0, "stdout": json.dumps([{"check_runs": runs}]).encode(), "stderr": b""}
+        if name == "pr-api":
+            assert scenario == "BASE_REPO"
+            document = valid_pr_api(url)
+            document["base"]["repo"]["full_name"] = "someone-else/repository"
+            return {"code": 0, "stdout": json.dumps(document).encode(), "stderr": b""}
+        raise AssertionError(name)
+    monkeypatch.setattr(worker, "sandbox_command", fake)
+    with pytest.raises(ValueError, match=expected):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
 
 

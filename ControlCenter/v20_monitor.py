@@ -17,7 +17,7 @@ from cc.manual_gate import export_gate
 from cc.v20_dpapi import unprotect_file
 from cc.v20_file_gate import file_gate
 from cc.v20_manual_export import refresh_once
-from cc.v20_monitor import (AGENT_SCHEMA, CODE, append_jsonl, cancel_agent_request,
+from cc.v20_monitor import (AGENT_SCHEMA, CODE, MAX_OUTBOX_FILES, append_jsonl, cancel_agent_request,
     daily_due, daily_event, enqueue_agent_requests, enqueue_notifications, load_state,
     merge_delivery, process_cycle, process_outbox, prune_history, read_control_events, read_history,
     read_json, smtp_deliver)
@@ -149,17 +149,25 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
         history.extend(events)
         if force_daily or daily_due(state, now):
             events.append(daily_event(state, history, now))
+        delivery = None
+        suppressed = []
+        if policy.get("email_enabled"):
+            if len(list(Path(paths["outbox"]).glob("*.json"))) >= MAX_OUTBOX_FILES:
+                delivery = process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory)
+            suppressed = enqueue_notifications(paths["outbox"], events, now)
+        else:
+            for event in events:
+                if event["type"] in ("ALERT", "RECOVERY", "DAILY", "SUPERSEDED"):
+                    event["notification_status"] = "DISABLED"
+                    suppressed.append(event["event_id"])
+        for event in events:
+            if event["type"] == "ALERT":
+                state["incidents"][event["incident_id"]]["alert_delivery"] = event["notification_status"]
+            elif event["type"] == "DAILY":
+                state["daily_delivery"] = event["notification_status"]
         state_path = Path(paths["monitor"]) / "state.json"
         from cc.v20_monitor import atomic_json
         atomic_json(state_path, state)
-        delivery = None
-        try:
-            enqueue_notifications(paths["outbox"], events, now)
-        except ValueError as outbox_error:
-            if str(outbox_error) != "MONITOR_OUTBOX_FULL":
-                raise
-            delivery = process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory)
-            enqueue_notifications(paths["outbox"], events, now)
         enqueue_agent_requests(paths["requests"], events)
         for event in events:
             if event["type"] in ("RECOVERY", "SUPERSEDED"):
@@ -171,13 +179,19 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
             if policy.get("agent_enabled") and activation is not False:
                 activation = activation if activation is not None else agent_activation(paths["activation"])
                 if activation is not None:
-                    result = starter(policy["diagnostics_task"])
-                    agent_start = "STARTED" if result == 0 else "START_FAILED_" + str(result)
+                    try:
+                        result = starter(policy["diagnostics_task"])
+                        agent_start = "STARTED" if result == 0 else "START_FAILED_" + str(result)
+                    except (OSError, subprocess.TimeoutExpired):
+                        agent_start = "START_FAILED"
                 else:
                     agent_start = "NOT_ACTIVATED"
             else:
                 agent_start = "NOT_ACTIVATED"
         delivery = merge_delivery(delivery, process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory))
+        delivery["suppressed"] = suppressed
+        if not policy.get("email_enabled"):
+            delivery["disabled"] += suppressed
         prune_history(paths["history"])
         return {"result": "MONITOR_PASS" if error is None else "MONITOR_SOURCE_ERROR",
                 "source_error": error, "events": [event["event_id"] for event in events],
