@@ -107,7 +107,8 @@ def append_jsonl(path, value):
 
 def initial_state():
     return {"schema_id": STATE_SCHEMA, "robots": {}, "incidents": {},
-            "daily_enqueued_date": None, "daily_delivery": None, "pending_history": []}
+            "daily_enqueued_date": None, "daily_delivery": None,
+            "pending_history": [], "pending_notifications": []}
 
 
 def load_state(path):
@@ -117,7 +118,7 @@ def load_state(path):
     value = read_json(path)
     required = {"schema_id", "robots", "incidents", "daily_enqueued_date"}
     if (type(value) is not dict or not required <= set(value)
-            or not set(value) <= required | {"daily_delivery", "pending_history"}
+            or not set(value) <= required | {"daily_delivery", "pending_history", "pending_notifications"}
             or value["schema_id"] != STATE_SCHEMA
             or type(value["robots"]) is not dict or type(value["incidents"]) is not dict
             or not set(value["robots"]) <= set(ROBOTS) | {MONITOR}
@@ -125,7 +126,9 @@ def load_state(path):
             and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value["daily_enqueued_date"])
             or value.get("daily_delivery") not in (None, "QUEUED", "DISABLED", "OUTBOX_FULL")
             or type(value.get("pending_history", [])) is not list
-            or len(value.get("pending_history", [])) > 64):
+            or len(value.get("pending_history", [])) > 64
+            or type(value.get("pending_notifications", [])) is not list
+            or len(value.get("pending_notifications", [])) > 64):
         raise ValueError("MONITOR_STATE_INVALID")
     return value
 

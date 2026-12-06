@@ -1,5 +1,6 @@
 """Autonomous V20 monitor entrypoint; no Streamlit or operator-control imports."""
 from datetime import datetime, timezone
+from hashlib import sha256
 import argparse
 import json
 import os
@@ -127,6 +128,17 @@ def replay_pending_history(state, history_root, state_path):
     atomic_json(state_path, state)
 
 
+def replay_pending_notifications(state, outbox_root, state_path):
+    pending = state.get("pending_notifications", [])
+    if not pending:
+        return
+    for event in pending:
+        path = Path(outbox_root) / (sha256(event["event_id"].encode("ascii")).hexdigest() + ".json")
+        commit_notification_plan([(path, event)], parse_time(event["at"]))
+    state["pending_notifications"] = []
+    atomic_json(state_path, state)
+
+
 def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_diagnostics,
              paths=None, policy=None, activation=None, smtp_factory=None, force_daily=False):
     paths = paths or monitor_paths()
@@ -139,6 +151,7 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
         state_path = Path(paths["monitor"]) / "state.json"
         state = load_state(state_path)
         replay_pending_history(state, paths["history"], state_path)
+        replay_pending_notifications(state, paths["outbox"], state_path)
         from cc.v20_monitor import reconcile_state
         reconcile_state(state, paths["outbox"], paths["requests"])
         error = None
@@ -186,10 +199,14 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
                 state["incidents"][event["incident_id"]]["alert_delivery"] = event["notification_status"]
             elif event["type"] == "DAILY":
                 state["daily_delivery"] = event["notification_status"]
+        state["pending_notifications"] = [event for _, event in planned]
         state.setdefault("pending_history", []).extend(events)
         atomic_json(state_path, state)
         replay_pending_history(state, paths["history"], state_path)
         commit_notification_plan(planned, now)
+        if planned:
+            state["pending_notifications"] = []
+            atomic_json(state_path, state)
         enqueue_agent_requests(paths["requests"], events)
         for event in events:
             if event["type"] in ("RECOVERY", "SUPERSEDED"):

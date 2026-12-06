@@ -855,3 +855,54 @@ def test_suppressed_daily_is_replayed_after_crash_and_counts_current_cycle(tmp_p
     assert rows[0]["notification_status"] == "DISABLED"
     assert "email DISABLED/OUTBOX_FULL: 1" in rows[0]["body"]
     assert not list(paths["outbox"].glob("*.json"))
+
+
+@pytest.mark.parametrize("mode", ["RECOVERY", "SUPERSEDED"])
+@pytest.mark.parametrize("after_write", [False, True])
+def test_crash_around_outbox_preserves_recovery_and_superseded(tmp_path, monkeypatch, mode, after_write):
+    paths = disposable_paths(tmp_path)
+    smtp = FakeSMTP()
+    def faulty(code):
+        return lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                                         code=code) for robot in mon.ROBOTS}
+    healthy = lambda now: {robot: report(now) for robot in mon.ROBOTS}
+    cli.run_once(paths=paths, now=NOW, refresh=lambda: "READONLY_EXPORT_PASS",
+                 receiver=faulty("FAULT_FIRST"), policy=policy(), activation=False,
+                 smtp_factory=lambda *args, **kwargs: smtp)
+    original_commit = cli.commit_notification_plan
+    original_atomic = cli.atomic_json
+    state_path = paths["monitor"] / "state.json"
+    if after_write:
+        def crash_after_outbox(path, value):
+            if Path(path) == state_path and value.get("pending_notifications") == []:
+                raise RuntimeError("synthetic crash after outbox")
+            original_atomic(path, value)
+        monkeypatch.setattr(cli, "atomic_json", crash_after_outbox)
+    else:
+        def crash_before_outbox(*args):
+            raise RuntimeError("synthetic crash before outbox")
+        monkeypatch.setattr(cli, "commit_notification_plan", crash_before_outbox)
+    with pytest.raises(RuntimeError, match="synthetic crash"):
+        cli.run_once(paths=paths, now=NOW + timedelta(minutes=30),
+                     refresh=lambda: "READONLY_EXPORT_PASS",
+                     receiver=healthy if mode == "RECOVERY" else faulty("FAULT_SECOND"),
+                     policy=policy(), activation=False, smtp_factory=lambda *args, **kwargs: smtp)
+    state = mon.load_state(state_path)
+    assert state["pending_history"] == []
+    assert len(state["pending_notifications"]) == (1 if mode == "RECOVERY" else 2)
+    assert len(list(paths["outbox"].glob("*.json"))) == (len(state["pending_notifications"]) if after_write else 0)
+    monkeypatch.setattr(cli, "commit_notification_plan", original_commit)
+    monkeypatch.setattr(cli, "atomic_json", original_atomic)
+    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=healthy if mode == "RECOVERY" else faulty("FAULT_SECOND"),
+        policy=policy(), activation=False, smtp_factory=lambda *args, **kwargs: smtp)
+    assert result["result"] == "MONITOR_PASS"
+    state = mon.load_state(state_path)
+    assert state["pending_notifications"] == []
+    assert len(state["incidents"]) == (1 if mode == "RECOVERY" else 2)
+    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert sum(event["type"] == "ALERT" for event in rows) == (1 if mode == "RECOVERY" else 2)
+    assert sum(event["type"] == mode for event in rows) == 1
+    assert smtp.calls.count("data") == (2 if mode == "RECOVERY" else 3)
+    assert len(list((tmp_path / "sent").glob("*.json"))) == (2 if mode == "RECOVERY" else 3)
