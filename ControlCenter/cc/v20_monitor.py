@@ -10,6 +10,7 @@ import smtplib
 import ssl
 
 from .v20_contract import ROBOTS, heartbeat_health
+from .v20_file_gate import file_gate
 
 MSK = timezone(timedelta(hours=3))
 MONITOR = "CC_MONITOR"
@@ -64,6 +65,8 @@ def atomic_json(path, value):
     path = Path(path)
     data = (json.dumps(value, sort_keys=True, indent=2, ensure_ascii=True,
                        allow_nan=False) + "\n").encode("ascii")
+    if len(data) > MAX_STATE_BYTES:
+        raise ValueError("MONITOR_JSON_TOO_LARGE")
     temporary = path.with_name(path.name + ".tmp-" + str(os.getpid()))
     try:
         with temporary.open("xb") as stream:
@@ -103,6 +106,28 @@ def load_state(path):
             and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value["daily_enqueued_date"])):
         raise ValueError("MONITOR_STATE_INVALID")
     return value
+
+
+def prune_incidents(state, keep=128):
+    closed = sorted((incident for incident in state["incidents"].values()
+                     if not incident.get("active")),
+                    key=lambda incident: incident.get("closed_at") or "", reverse=True)
+    for incident in closed[keep:]:
+        state["incidents"].pop(incident["incident_id"], None)
+
+
+def reconcile_state(state, outbox_root, requests_root):
+    outbox_root = Path(outbox_root)
+    for incident in state["incidents"].values():
+        if incident.get("alerted"):
+            name = sha256(("alert:" + incident["incident_id"]).encode("ascii")).hexdigest() + ".json"
+            if not any((outbox_root.parent / folder / name).exists()
+                       for folder in ("outbox", "sent", "unknown", "failed")):
+                incident["alerted"] = False
+        if incident.get("agent_requested") and not (Path(requests_root) /
+                (incident["incident_id"] + ".json")).exists():
+            incident["agent_requested"] = False
+    prune_incidents(state)
 
 
 def confirmed_armed(report, now):
@@ -171,7 +196,7 @@ def assess_report(robot, report, now, previous=None, control_events=()):
         return assessment(robot, "TASK", "TASK_" + report.get("task_state", "UNKNOWN"),
                           report, now, alert_after=1)
     if confirmed_halted(report, now):
-        was_armed = previous and previous.get("kind") in ("ARMED", "HEALTHY")
+        was_armed = previous and previous.get("kill_switch") == "ARMED"
         expected = False
         if was_armed:
             before = parse_time(previous["observed_at"]) - timedelta(seconds=5)
@@ -242,6 +267,11 @@ def process_assessment(state, current, now):
     else:
         if active and active.get("active"):
             _close(active, now, "SUPERSEDED")
+            if active.get("alerted"):
+                events.append({"event_id": "superseded:" + active["incident_id"],
+                               "type": "SUPERSEDED", "robot": robot,
+                               "incident_id": active["incident_id"], "kind": active["kind"],
+                               "code": active["code"], "at": utc_text(now), "evidence": current})
         incident_id = _incident_id(robot, current["kind"], current["code"], utc_text(now))
         incident = {"incident_id": incident_id, "robot": robot, "kind": current["kind"],
                     "code": current["code"], "first_seen": utc_text(now), "last_seen": utc_text(now),
@@ -284,7 +314,7 @@ def process_cycle(state, reports, now, *, refresh_error=None, control_events=())
 
 def incident_mail(event):
     robot = event["robot"]
-    title = "ВОССТАНОВЛЕНИЕ" if event["type"] == "RECOVERY" else "АВАРИЯ"
+    title = "ВОССТАНОВЛЕНИЕ" if event["type"] == "RECOVERY" else "ИНЦИДЕНТ ЗАМЕНЁН" if event["type"] == "SUPERSEDED" else "АВАРИЯ"
     evidence = event["evidence"]
     lines = [f"{title}: {robot} / {event['kind']} / {event['code']}", "",
              f"Время события: {event['at']}",
@@ -295,18 +325,27 @@ def incident_mail(event):
              f"Цикл: {evidence.get('cycle')} · последний код: {evidence.get('last_error_code')}", "",
              "Это локальное наблюдение V20/CC, не подтверждение FINAM FLAT, заявок или SLTP.",
              "Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось."]
-    return ("CC RECOVERY" if event["type"] == "RECOVERY" else "CC ALERT") + \
+    return ("CC RECOVERY" if event["type"] == "RECOVERY" else "CC INCIDENT" if event["type"] == "SUPERSEDED" else "CC ALERT") + \
         f" {robot} {event['code']}", "\n".join(lines) + "\n"
 
 
-def daily_due(state, now):
+def _daily_slot(now):
     local = now.astimezone(MSK)
-    return (local.hour, local.minute) >= (18, 0) and state["daily_enqueued_date"] != local.date().isoformat()
+    return local.date() if local.hour >= 18 else (local - timedelta(days=1)).date()
+
+
+def daily_due(state, now):
+    slot = _daily_slot(now).isoformat()
+    if state["daily_enqueued_date"] == slot:
+        return False
+    if state["daily_enqueued_date"] is None:
+        return now.astimezone(MSK).hour >= 18
+    return state["daily_enqueued_date"] < slot
 
 
 def daily_event(state, history, now):
     local = now.astimezone(MSK)
-    date = local.date().isoformat()
+    date = _daily_slot(now).isoformat()
     state["daily_enqueued_date"] = date
     cutoff = now - timedelta(hours=24)
     recent = [event for event in history if parse_time(event["at"]) >= cutoff]
@@ -350,14 +389,14 @@ def enqueue_notifications(root, events, now):
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     for event in events:
-        if event["type"] not in ("ALERT", "RECOVERY", "DAILY"):
+        if event["type"] not in ("ALERT", "RECOVERY", "DAILY", "SUPERSEDED"):
             continue
-        existing = list(root.glob("*.json"))
-        if len(existing) >= MAX_OUTBOX_FILES:
-            raise ValueError("MONITOR_OUTBOX_FULL")
         path = root / (sha256(event["event_id"].encode("ascii")).hexdigest() + ".json")
-        if not path.exists():
-            atomic_json(path, notification(event, now))
+        if path.exists():
+            continue
+        if len(list(root.glob("*.json"))) >= MAX_OUTBOX_FILES:
+            raise ValueError("MONITOR_OUTBOX_FULL")
+        atomic_json(path, notification(event, now))
 
 
 def read_history(path, maximum=2048):
@@ -431,11 +470,13 @@ def smtp_deliver(policy, document, *, smtp_factory=None, timeout=15):
         stage = "data"
         try:
             client.data(message.as_string())
-        except smtplib.SMTPDataError:
-            return "FAILED"
+        except smtplib.SMTPDataError as error:
+            return "RETRY" if 400 <= error.smtp_code < 500 else "FAILED"
         except Exception:
             return "UNKNOWN"
         return "SENT"
+    except smtplib.SMTPResponseException as error:
+        return "FAILED" if error.smtp_code >= 500 else "RETRY"
     except Exception:
         return "RETRY"
     finally:
@@ -449,16 +490,53 @@ def smtp_deliver(policy, document, *, smtp_factory=None, timeout=15):
                     pass
 
 
+def _delivery_existing(root, path, event_id):
+    found = []
+    for folder in ("sent", "unknown", "failed"):
+        destination = root.parent / folder / path.name
+        if destination.exists():
+            document = read_json(destination, 131072)
+            if document.get("event_id") != event_id:
+                raise ValueError("MONITOR_DELIVERY_RECORD_CONFLICT")
+            found.append(folder)
+    if len(found) > 1:
+        raise ValueError("MONITOR_DELIVERY_STATE_CONFLICT")
+    return found[0] if found else None
+
+
 def process_outbox(root, policy, *, smtp_factory=None, limit=4):
     root = Path(root)
     sent, retry, unknown, failed, disabled = [], [], [], [], []
-    for path in sorted(root.glob("*.json"))[:limit]:
+    priority = {"DAILY": 0, "ALERT": 1, "RECOVERY": 2, "SUPERSEDED": 3}
+    documents = []
+    for path in root.glob("*.json"):
         document = read_json(path, 131072)
+        documents.append((priority.get(document["type"], 4), document["queued_at"], document["event_id"], path))
+    for _, _, _, path in sorted(documents)[:limit]:
+        document = read_json(path, 131072)
+        existing = _delivery_existing(root, path, document["event_id"])
+        if existing is not None:
+            {"sent": sent, "unknown": unknown, "failed": failed}[existing].append(document["event_id"])
+            continue
+        if document.get("delivery_stage") == "SENDING":
+            destination = root.parent / "unknown" / path.name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists():
+                raise ValueError("MONITOR_DELIVERY_RECORD_EXISTS")
+            os.replace(path, destination)
+            unknown.append(document["event_id"])
+            continue
+        document["delivery_stage"] = "SENDING"
+        atomic_json(path, document)
         result = smtp_deliver(policy, document, smtp_factory=smtp_factory)
+        document["delivery_stage"] = result
+        if result == "DISABLED":
+            atomic_json(path, document)
         if result == "RETRY":
             document["attempts"] += 1
             if document["attempts"] >= 10:
                 result = "FAILED"
+                document["delivery_stage"] = result
             else:
                 atomic_json(path, document)
         if result == "SENT":
@@ -472,13 +550,22 @@ def process_outbox(root, policy, *, smtp_factory=None, limit=4):
         if destination is not None:
             destination.parent.mkdir(parents=True, exist_ok=True)
             if destination.exists():
-                raise ValueError("MONITOR_DELIVERY_RECORD_EXISTS")
-            os.replace(path, destination)
+                existing_document = read_json(destination, 131072)
+                if existing_document.get("event_id") != document["event_id"]:
+                    raise ValueError("MONITOR_DELIVERY_RECORD_CONFLICT")
+            else:
+                os.replace(path, destination)
         for collection, match in ((sent, "SENT"), (retry, "RETRY"), (unknown, "UNKNOWN"),
                                   (failed, "FAILED"), (disabled, "DISABLED")):
             if result == match:
                 collection.append(document["event_id"])
     return {"sent": sent, "retry": retry, "unknown": unknown, "failed": failed, "disabled": disabled}
+
+
+def merge_delivery(left, right):
+    if left is None:
+        return right
+    return {key: left.get(key, []) + right.get(key, []) for key in ("sent", "retry", "unknown", "failed", "disabled")}
 
 
 def agent_request(event):
@@ -499,14 +586,19 @@ def enqueue_agent_requests(root, events):
 
 
 def cancel_agent_request(root, incident_id):
-    path = Path(root) / (incident_id + ".json")
-    if not path.exists():
-        return
-    value = read_json(path, 131072)
-    if value.get("status") == "QUEUED":
-        value["status"] = "CANCELLED"
-        value["cancelled_at"] = datetime.now(timezone.utc).isoformat()
-        atomic_json(path, value)
+    with file_gate(Path(root).parent / "agent.lock") as acquired:
+        if not acquired:
+            return "BUSY"
+        path = Path(root) / (incident_id + ".json")
+        if not path.exists():
+            return "ABSENT"
+        value = read_json(path, 131072)
+        if value.get("status") == "QUEUED":
+            value["status"] = "CANCELLED"
+            value["cancelled_at"] = datetime.now(timezone.utc).isoformat()
+            atomic_json(path, value)
+            return "CANCELLED"
+        return value.get("status")
 
 
 def prune_history(root, keep=35):

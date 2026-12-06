@@ -7,7 +7,7 @@ import re
 SCHEMA = "cc.v20.engineering-activation.v1"
 CHECKS = {"runtime_read_denied", "runtime_write_denied", "engineering_write_allowed",
           "process_tree_timeout", "github_upstream_read_only", "github_fork_write",
-          "kimi_smoke", "gh_smoke"}
+          "git_credentials_bound", "kimi_smoke", "gh_smoke"}
 
 
 def read_json(path, maximum=16384):

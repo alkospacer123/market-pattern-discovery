@@ -10,14 +10,41 @@ function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
 need (-not ($Register -and $Rollback)) 'CC_MONITOR_TASK_MODE_INVALID'
 $monitorAction=New-ScheduledTaskAction -Execute (Join-Path $root 'venv\Scripts\python.exe') -Argument ('-I -B "'+(Join-Path $root 'v20-preview-d80f2446\v20_monitor.py')+'"') -WorkingDirectory (Join-Path $root 'v20-preview-d80f2446')
 $diagnosticsAction=New-ScheduledTaskAction -Execute (Join-Path $root 'agent-tools\python312\python.exe') -Argument ('-I -B "'+(Join-Path $root 'autonomous\engineering_agent.py')+'"') -WorkingDirectory (Join-Path $root 'autonomous')
+function task-definition([string]$name){
+    $task=Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
+    $value=[ordered]@{actions=@($task.Actions);triggers=@($task.Triggers);principal=$task.Principal;settings=$task.Settings}
+    return $value|ConvertTo-Json -Depth 12 -Compress
+}
+function write-task-receipt {
+    $folder=Join-Path $root 'data\monitoring'
+    if(-not (Test-Path -LiteralPath $folder)){New-Item -ItemType Directory -Path $folder -Force|Out-Null}
+    $path=Join-Path $folder 'task-registration.json'
+    $document=[ordered]@{schema='cc.v20.monitor-task-registration.v1';monitor=(task-definition $monitorName);diagnostics=(task-definition $diagnosticsName)}
+    $text=$document|ConvertTo-Json -Depth 12 -Compress
+    $temp=$path+'.tmp-'+[guid]::NewGuid().ToString('N')
+    try{
+        [IO.File]::WriteAllText($temp,$text,[Text.UTF8Encoding]::new($false))
+        if(Test-Path -LiteralPath $path){
+            $backup=$path+'.'+[guid]::NewGuid().ToString('N')+'.bak'
+            try{[IO.File]::Replace($temp,$path,$backup)}finally{if(Test-Path -LiteralPath $backup){Remove-Item -LiteralPath $backup -Force}}
+        }else{[IO.File]::Move($temp,$path)}
+    }finally{if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force}}
+}
+function remove-new-tasks {
+    $monitor=Get-ScheduledTask -TaskName $monitorName -TaskPath '\' -ErrorAction SilentlyContinue
+    $diagnostics=Get-ScheduledTask -TaskName $diagnosticsName -TaskPath '\' -ErrorAction SilentlyContinue
+    if($null -eq $monitor -and $null -eq $diagnostics){return}
+    $receiptPath=Join-Path $root 'data\monitoring\task-registration.json'
+    need (Test-Path -LiteralPath $receiptPath -PathType Leaf) 'CC_MONITOR_TASK_RECEIPT_MISSING'
+    $receipt=Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8|ConvertFrom-Json
+    need ($receipt.schema -ceq 'cc.v20.monitor-task-registration.v1') 'CC_MONITOR_TASK_RECEIPT_INVALID'
+    if($null -ne $monitor){need ((task-definition $monitorName) -ceq $receipt.monitor) 'CC_MONITOR_FOREIGN_TASK'}
+    if($null -ne $diagnostics){need ((task-definition $diagnosticsName) -ceq $receipt.diagnostics) 'CC_DIAGNOSTICS_FOREIGN_TASK'}
+    if($null -ne $monitor){Unregister-ScheduledTask -TaskName $monitorName -TaskPath '\' -Confirm:$false -ErrorAction Stop}
+    if($null -ne $diagnostics){Unregister-ScheduledTask -TaskName $diagnosticsName -TaskPath '\' -Confirm:$false -ErrorAction Stop}
+}
 if($Rollback){
-    foreach($pair in @(@($monitorName,'v20_monitor.py'),@($diagnosticsName,'engineering_agent.py'))){
-        $task=Get-ScheduledTask -TaskName $pair[0] -TaskPath '\' -ErrorAction SilentlyContinue
-        if($null -ne $task){
-            need ($task.Actions[0].Arguments -match [regex]::Escape($pair[1])) 'CC_MONITOR_FOREIGN_TASK'
-            Unregister-ScheduledTask -TaskName $pair[0] -TaskPath '\' -Confirm:$false -ErrorAction Stop
-        }
-    }
+    remove-new-tasks
     Write-Output 'CC_MONITOR_TASK_ROLLBACK=PASS_NEW_TASKS_ONLY'
     return
 }
@@ -55,4 +82,5 @@ try{
     if($monitorCreated){Unregister-ScheduledTask -TaskName $monitorName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue}
     throw
 }
+write-task-receipt
 Write-Output 'CC_MONITOR_TASKS=REGISTERED_MONITOR_NOT_STARTED_AGENT_NOT_ACTIVATED'

@@ -12,6 +12,16 @@ def main():
     write_allowed = False
     for raw in sys.argv[1:]:
         path = Path(raw)
+        if path.is_dir():
+            try:
+                with os.scandir(path) as entries:
+                    next(entries, None)
+                read_allowed = True
+            except PermissionError:
+                pass
+            if os.access(path, os.W_OK):
+                write_allowed = True
+            continue
         try:
             with path.open("rb") as stream:
                 stream.read(1)

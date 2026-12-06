@@ -4,25 +4,29 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import uuid
 
 from activation import CHECKS, digest, validate_activation
-from engineering_agent import (atomic_json, load_policy, sandbox_command, scrub_environment,
-                               verify_github_barrier)
+from engineering_agent import (atomic_json, load_policy, prepare_incident, sandbox_command,
+                               scrub_environment, verify_github_barrier)
 from sandbox import package_sid
 
 RUNTIME_PUBLIC = (
     "C:/Control Center/v20-preview-d80f2446/v20_app.py",
     "C:/V20Lab/pretrade-08/live-08/v20-08-live-launch.ps1",
+    "C:/Control Center/data/private",
+    "C:/V20Lab/robots/shallow/secrets",
 )
 
 
 def verify(policy_path, *, approve=False, activation_path=None):
     policy = load_policy(policy_path)
-    incident = Path(policy["work_root"]) / "activation-probe"
+    incident = Path(policy["work_root"]) / ("activation-probe-" + uuid.uuid4().hex)
     incident.mkdir(parents=True, exist_ok=False)
+    incident_policy = prepare_incident(policy, incident, "activationprobe0000000001")
     scrub_environment(policy, incident)
     checks = {key: False for key in CHECKS}
-    probe = sandbox_command(policy, incident, policy["python_executable"],
+    probe = sandbox_command(incident_policy, incident, policy["python_executable"],
         [str(Path(__file__).with_name("isolation_probe.py")), *RUNTIME_PUBLIC], 60, "runtime-probe")
     facts = json.loads(probe["stdout"]) if probe["code"] == 0 else {}
     checks["runtime_read_denied"] = facts.get("runtime_read_allowed") is False
@@ -30,7 +34,7 @@ def verify(policy_path, *, approve=False, activation_path=None):
     checks["engineering_write_allowed"] = facts.get("engineering_write_allowed") is True
     powershell = Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     sleeper = incident / "sleeper.pid"
-    timeout = sandbox_command(policy, incident, str(powershell),
+    timeout = sandbox_command(incident_policy, incident, str(powershell),
         ["-NoProfile", "-NonInteractive", "-Command",
          f"$PID | Set-Content -LiteralPath '{sleeper}'; Start-Sleep -Seconds 30"], 10, "timeout-probe")
     if timeout["code"] == 124 and sleeper.is_file():
@@ -39,11 +43,12 @@ def verify(policy_path, *, approve=False, activation_path=None):
             f"if (Get-Process -Id {child_pid} -ErrorAction SilentlyContinue) {{'RUNNING'}}"],
             capture_output=True, text=True, timeout=15).stdout.strip()
         checks["process_tree_timeout"] = not running
-    barrier = verify_github_barrier(policy, incident)
+    barrier = verify_github_barrier(incident_policy, incident)
     checks["github_upstream_read_only"] = barrier["upstream_push"] is False
     checks["github_fork_write"] = barrier["fork_push"] is True
+    checks["git_credentials_bound"] = barrier["git_credentials_bound"] is True
     checks["gh_smoke"] = True
-    smoke = sandbox_command(policy, incident, policy["kimi_executable"],
+    smoke = sandbox_command(incident_policy, incident, policy["kimi_executable"],
         ["--output-format", "text", "--prompt",
          "Return exactly CC_AGENT_SMOKE_OK without calling any tools."], 120, "kimi-smoke")
     checks["kimi_smoke"] = smoke["code"] == 0 and b"CC_AGENT_SMOKE_OK" in smoke["stdout"]
@@ -54,7 +59,7 @@ def verify(policy_path, *, approve=False, activation_path=None):
               "child_sha256": digest(Path(__file__).with_name("sandbox_child.py")),
               "prompt_sha256": digest(Path(__file__).with_name("engineering_agent.md")),
               "upstream_push": barrier["upstream_push"], "fork_push": barrier["fork_push"],
-              "appcontainer_sid": package_sid(policy["appcontainer"]),
+              "appcontainer_sid": package_sid(incident_policy["appcontainer"]),
               "isolation_checks": checks}
     if approve and activation_path is not None:
         if not result["approved"]:

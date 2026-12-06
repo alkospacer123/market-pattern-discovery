@@ -19,7 +19,7 @@ from cc.v20_file_gate import file_gate
 from cc.v20_manual_export import refresh_once
 from cc.v20_monitor import (AGENT_SCHEMA, CODE, append_jsonl, cancel_agent_request,
     daily_due, daily_event, enqueue_agent_requests, enqueue_notifications, load_state,
-    process_cycle, process_outbox, prune_history, read_control_events, read_history,
+    merge_delivery, process_cycle, process_outbox, prune_history, read_control_events, read_history,
     read_json, smtp_deliver)
 from cc.v20_receiver import acquire
 
@@ -77,7 +77,10 @@ def agent_activation(path, autonomous_root=AUTONOMOUS_ROOT):
     path = Path(path)
     if not path.exists():
         return None
-    from autonomous.activation import validate_activation
+    root = str(autonomous_root)
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from activation import validate_activation
     return validate_activation(path, autonomous_root)
 
 
@@ -117,6 +120,8 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
         if not acquired:
             return {"result": "MONITOR_BUSY"}
         state = load_state(Path(paths["monitor"]) / "state.json")
+        from cc.v20_monitor import reconcile_state
+        reconcile_state(state, paths["outbox"], paths["requests"])
         error = None
         if refresh is not None:
             with export_gate() as gate:
@@ -144,14 +149,21 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
         history.extend(events)
         if force_daily or daily_due(state, now):
             events.append(daily_event(state, history, now))
-        enqueue_notifications(paths["outbox"], events, now)
-        enqueue_agent_requests(paths["requests"], events)
-        for event in events:
-            if event["type"] == "RECOVERY":
-                cancel_agent_request(paths["requests"], event["incident_id"])
         state_path = Path(paths["monitor"]) / "state.json"
         from cc.v20_monitor import atomic_json
         atomic_json(state_path, state)
+        delivery = None
+        try:
+            enqueue_notifications(paths["outbox"], events, now)
+        except ValueError as outbox_error:
+            if str(outbox_error) != "MONITOR_OUTBOX_FULL":
+                raise
+            delivery = process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory)
+            enqueue_notifications(paths["outbox"], events, now)
+        enqueue_agent_requests(paths["requests"], events)
+        for event in events:
+            if event["type"] in ("RECOVERY", "SUPERSEDED"):
+                cancel_agent_request(paths["requests"], event["incident_id"])
         for event in events:
             append_jsonl(Path(paths["history"]) / ("monitor-" + now.astimezone(timezone.utc).strftime("%Y%m%d") + ".jsonl"), event)
         agent_start = "NOT_REQUESTED"
@@ -165,7 +177,7 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
                     agent_start = "NOT_ACTIVATED"
             else:
                 agent_start = "NOT_ACTIVATED"
-        delivery = process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory)
+        delivery = merge_delivery(delivery, process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory))
         prune_history(paths["history"])
         return {"result": "MONITOR_PASS" if error is None else "MONITOR_SOURCE_ERROR",
                 "source_error": error, "events": [event["event_id"] for event in events],

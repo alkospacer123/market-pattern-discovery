@@ -7,6 +7,7 @@
   "python_executable": "C:/Control Center/agent-tools/python312/python.exe",
   "kimi_executable": "C:/Control Center/agent-tools/kimi/kimi.exe",
   "gh_executable": "C:/Control Center/agent-tools/gh/gh.exe",
+  "git_executable": "C:/Control Center/agent-tools/git/cmd/git.exe",
   "work_root": "C:/Control Center/data/engineering/incidents",
   "agent_home": "C:/Control Center/data/engineering/home",
   "timeout_seconds": 5400

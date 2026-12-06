@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 AUTONOMOUS_ROOT = Path(__file__).resolve().parent
@@ -11,7 +12,7 @@ if str(AUTONOMOUS_ROOT) not in sys.path:
     sys.path.insert(0, str(AUTONOMOUS_ROOT))
 
 from activation import validate_activation
-from sandbox import run_appcontainer
+from sandbox import run_appcontainer, package_sid
 from contextlib import contextmanager
 
 POLICY_SCHEMA = "cc.v20.engineering-policy.v1"
@@ -88,7 +89,7 @@ def atomic_json(path, value):
 def load_policy(path, *, enforce_paths=True):
     value = read_json(path, 16384)
     fields = {"schema_id", "upstream", "fork", "fork_owner", "appcontainer",
-              "python_executable", "kimi_executable", "gh_executable", "work_root",
+              "python_executable", "kimi_executable", "gh_executable", "git_executable", "work_root",
               "agent_home", "timeout_seconds"}
     if type(value) is not dict or set(value) != fields or value["schema_id"] != POLICY_SCHEMA:
         raise ValueError("ENGINEERING_POLICY_INVALID")
@@ -101,7 +102,7 @@ def load_policy(path, *, enforce_paths=True):
             or not 300 <= value["timeout_seconds"] <= 7200):
         raise ValueError("ENGINEERING_POLICY_INVALID")
     if enforce_paths:
-        for key in ("python_executable", "kimi_executable", "gh_executable"):
+        for key in ("python_executable", "kimi_executable", "gh_executable", "git_executable"):
             path = Path(value[key])
             if not path.is_absolute() or PRODUCTION_TOOLS not in path.parents or path.is_symlink():
                 raise ValueError("ENGINEERING_TOOL_PATH_INVALID")
@@ -131,6 +132,8 @@ def scrub_environment(policy, incident):
     home = Path(policy["agent_home"])
     temporary = incident / "temp"
     temporary.mkdir(parents=True, exist_ok=True)
+    git_config = home / "gitconfig"
+    git_config.write_text('[credential "https://github.com"]\n    helper = !gh auth git-credential\n[credential]\n    helper =\n', encoding="ascii")
     systemroot = os.environ.get("SYSTEMROOT", os.environ.get("SystemRoot", r"C:\Windows"))
     production = PRODUCTION_TOOLS in Path(policy["kimi_executable"]).parents
     git_root = PRODUCTION_TOOLS / "git" if production else Path(r"C:\Program Files\Git")
@@ -145,10 +148,42 @@ def scrub_environment(policy, incident):
         "APPDATA": str(home / "roaming"), "LOCALAPPDATA": str(home / "local"),
         "KIMI_CODE_HOME": str(home / "kimi"), "GH_CONFIG_DIR": str(home / "gh"),
         "TEMP": str(temporary), "TMP": str(temporary), "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_TERMINAL_PROMPT": "0", "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1",
+        "GIT_CONFIG_GLOBAL": str(git_config), "GIT_TERMINAL_PROMPT": "0",
+        "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1",
         "TERM": "dumb", "KIMI_DISABLE_CRON": "1"})
     for key in ("roaming", "local", "kimi", "gh"):
         (home / key).mkdir(parents=True, exist_ok=True)
+
+
+def assert_no_reparse(path, boundary):
+    path, boundary = Path(path), Path(boundary)
+    if boundary != path and boundary not in path.parents:
+        raise ValueError("ENGINEERING_INCIDENT_OUTSIDE_WORK_ROOT")
+    current = path
+    while True:
+        info = os.lstat(current)
+        if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & 0x400:
+            raise ValueError("ENGINEERING_INCIDENT_REPARSE")
+        if current == boundary:
+            return
+        current = current.parent
+
+
+def prepare_incident(policy, incident, request_id):
+    assert_no_reparse(incident, policy["work_root"])
+    profile = policy["appcontainer"] + "." + request_id
+    if len(profile) > 64:
+        raise ValueError("ENGINEERING_PROFILE_NAME_INVALID")
+    sid = package_sid(profile)
+    for path, rights in ((incident, "F"), (Path(policy["agent_home"]), "F"),
+                         (Path(policy["kimi_executable"]).parents[1], "RX"),
+                         (Path(__file__).parent, "RX")):
+        result = subprocess.run(["icacls.exe", str(path), "/grant:r", f"*{sid}:(OI)(CI){rights}"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=30, check=False)
+        if result.returncode != 0:
+            raise ValueError("ENGINEERING_ACL_GRANT_FAILED")
+    return dict(policy, appcontainer=profile)
 
 
 def sandbox_command(policy, incident, executable, arguments, timeout, name):
@@ -170,6 +205,18 @@ def github_json(policy, incident, endpoint, name):
     return json.loads(result["stdout"])
 
 
+def verify_git_identity(policy, incident):
+    result = sandbox_command(policy, incident, policy["git_executable"],
+        ["config", "--global", "--get-regexp", "^credential\\..*helper$"], 45, "git-identity")
+    if result["code"] != 0:
+        raise ValueError("GIT_CREDENTIAL_BINDING_UNAVAILABLE")
+    text = result["stdout"].decode("utf-8", errors="replace")
+    if ("helper = !gh auth git-credential" not in text
+            and "helper=!gh auth git-credential" not in text):
+        raise ValueError("GIT_CREDENTIAL_BINDING_INVALID")
+    return True
+
+
 def verify_github_barrier(policy, incident):
     upstream = github_json(policy, incident, "repos/" + policy["upstream"], "github-upstream")
     fork = github_json(policy, incident, "repos/" + policy["fork"], "github-fork")
@@ -181,7 +228,8 @@ def verify_github_barrier(policy, incident):
             or upstream_permissions.get("admin") is not False
             or fork_permissions.get("push") is not True):
         raise ValueError("GITHUB_BARRIER_INVALID")
-    return {"upstream_push": False, "fork_push": True}
+    verify_git_identity(policy, incident)
+    return {"upstream_push": False, "fork_push": True, "git_credentials_bound": True}
 
 
 def build_prompt(policy, request):
@@ -206,11 +254,13 @@ def build_prompt(policy, request):
 
 def verify_pr(policy, incident, url, request_id):
     view = sandbox_command(policy, incident, policy["gh_executable"],
-        ["pr", "view", url, "--json", "url,state,isDraft,headRefName,headRepositoryOwner,headRepository"], 60, "pr-view")
+        ["pr", "view", url, "--json", "url,state,isDraft,headRefName,headRepositoryOwner,headRepository,baseRefName,baseRepository"], 60, "pr-view")
     if view["code"] != 0:
         raise ValueError("PR_VIEW_FAILED")
     document = json.loads(view["stdout"])
     if (document.get("url") != url or document.get("state") != "OPEN" or document.get("isDraft") is not True
+            or document.get("baseRefName") != "main"
+            or document.get("baseRepository", {}).get("nameWithOwner") != policy["upstream"]
             or document.get("headRepositoryOwner", {}).get("login") != policy["fork_owner"]
             or document.get("headRepository", {}).get("name") != policy["fork"].split("/", 1)[1]
             or not document.get("headRefName", "").startswith("agent/" + request_id + "-")):
@@ -264,16 +314,15 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
         atomic_json(path, request)
         incident = Path(policy["work_root"]) / request["request_id"]
         incident.mkdir(parents=True, exist_ok=True)
-        if incident.is_symlink():
-            raise ValueError("ENGINEERING_INCIDENT_LINK")
+        incident_policy = prepare_incident(policy, incident, request["request_id"])
         scrub_environment(policy, incident)
         try:
             request["phase"] = "GITHUB_VERIFY"
             atomic_json(path, request)
-            barrier = verify_github_barrier(policy, incident)
+            barrier = verify_github_barrier(incident_policy, incident)
             request["phase"] = "KIMI_STARTED"
             atomic_json(path, request)
-            result = sandbox_command(policy, incident, policy["kimi_executable"],
+            result = sandbox_command(incident_policy, incident, policy["kimi_executable"],
                 ["--output-format", "text", "--prompt", build_prompt(policy, request)],
                 policy["timeout_seconds"], "kimi")
             text = result["stdout"].decode("utf-8", errors="replace")
@@ -283,7 +332,7 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
             if result["code"] == 0 and request["pr_url"]:
                 request["phase"] = "PR_VERIFY"
                 atomic_json(path, request)
-                request["pr_verified"] = verify_pr(policy, incident, request["pr_url"], request["request_id"])
+                request["pr_verified"] = verify_pr(incident_policy, incident, request["pr_url"], request["request_id"])
             no_fix = result["code"] == 0 and "NO_FIX_REQUIRED" in text
             if result["code"] == 0 and (no_fix or request["pr_verified"]):
                 request["status"] = "COMPLETED"

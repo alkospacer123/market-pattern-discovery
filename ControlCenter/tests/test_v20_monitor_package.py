@@ -79,8 +79,62 @@ def test_full_install_and_hash_checked_rollback_in_disposable_root(tmp_path):
     assert result.returncode != 0
     assert changed.read_bytes() == b"changed"
     changed.write_bytes(original)
+    backup_original = (backup / "backup.json").read_bytes()
+    decoy = tmp_path / "decoy.txt"
+    decoy.write_text("must-survive", encoding="ascii")
+    tampered = json.loads(backup_original)
+    tampered["records"][0]["target"] = str(decoy)
+    (backup / "backup.json").write_text(json.dumps(tampered), encoding="utf-8")
+    result = powershell(script, "-mode", "rollback", "-BackupRoot", backup,
+                        "-InstallRoot", target, "-SkipTasks")
+    assert result.returncode != 0
+    assert decoy.is_file() and changed.is_file()
+    (backup / "backup.json").write_bytes(backup_original)
     result = powershell(script, "-mode", "rollback", "-BackupRoot", backup,
                         "-InstallRoot", target, "-SkipTasks")
     assert result.returncode == 0, result.stdout + result.stderr
     assert not changed.exists()
     assert (target / "data" / "private" / "v20-monitor-policy.json").is_file()
+
+
+def test_email_atomic_function_allows_policy_update(tmp_path):
+    package, _ = extract(tmp_path)
+    script = package / "deployment" / "Set-V20MonitorEmail.ps1"
+    destination = tmp_path / "policy.json"
+    destination.write_bytes(b"old")
+    code = (
+        "$text=Get-Content -LiteralPath '" + str(script) + "' -Raw;"
+        "$start=$text.IndexOf('function write-atomic');$end=$text.IndexOf('write-atomic $blobPath');"
+        ". ([scriptblock]::Create($text.Substring($start,$end-$start)));"
+        "write-atomic '" + str(destination) + "' ([byte[]](110,101,119));"
+        "if((Get-Content -LiteralPath '" + str(destination) + "' -Raw) -cne 'new'){exit 1}"
+    )
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", code],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert destination.read_bytes() == b"new"
+
+
+def test_tool_inventory_detects_every_file_difference(tmp_path):
+    package, _ = extract(tmp_path)
+    script = package / "deployment" / "Install-V20Monitor.ps1"
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "a.dll").write_bytes(b"a")
+    (source / "b.dat").write_bytes(b"b")
+    destination = tmp_path / "destination"
+    code = (
+        "$text=Get-Content -LiteralPath '" + str(script) + "' -Raw;"
+        "foreach($name in @('need','hash','tool-inventory','copy-tool-tree')){"
+        "$match=[regex]::Match($text,'(?ms)^function '+$name+'\\([^\\r\\n]+\\)\\{.*?^\\}');"
+        "if(-not $match.Success){throw 'MISSING_FUNCTION '+$name};"
+        ". ([scriptblock]::Create($match.Value))};"
+        "copy-tool-tree '" + str(source) + "' '" + str(destination) + "' @();"
+        "$bad=Join-Path '" + str(destination) + "' 'b.dat';"
+        "Set-Content -LiteralPath $bad -Value 'changed' -NoNewline;"
+        "copy-tool-tree '" + str(source) + "' '" + str(destination) + "' @()"
+    )
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", code],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0
+    assert (destination / "a.dll").is_file()

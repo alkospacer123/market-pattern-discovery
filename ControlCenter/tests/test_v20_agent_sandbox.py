@@ -92,3 +92,68 @@ def test_appcontainer_timeout_kills_process_tree(tmp_path):
         assert not running.strip(), running
     finally:
         sandbox.delete_profile(profile)
+
+
+def test_incident_profiles_have_disjoint_access(tmp_path):
+    first = "CC-Incident-A-" + uuid.uuid4().hex
+    second = "CC-Incident-B-" + uuid.uuid4().hex
+    first_sid = sandbox.package_sid(first)
+    second_sid = sandbox.package_sid(second)
+    user = current_sid()
+    work_a = tmp_path / "incident-a"
+    work_b = tmp_path / "incident-b"
+    work_a.mkdir()
+    work_b.mkdir()
+    canary = work_a / "canary.txt"
+    canary.write_text("unchanged", encoding="ascii")
+    acl(tmp_path, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F",
+        f"*{first_sid}:(IO)(X)", f"*{second_sid}:(IO)(X)")
+    acl(work_a, "/grant:r", f"*{first_sid}:(OI)(CI)F")
+    acl(work_b, "/grant:r", f"*{second_sid}:(OI)(CI)F")
+    python_root = tmp_path / "python"
+    shutil.copytree(sys.base_prefix, python_root)
+    acl(python_root, "/grant:r", f"*{first_sid}:(OI)(CI)RX", f"*{second_sid}:(OI)(CI)RX")
+    child_script = work_b / "sandbox_child.py"
+    shutil.copy2(Path(sandbox.__file__).with_name("sandbox_child.py"), child_script)
+    script = (
+        f"type \"{canary}\" >nul 2>&1 && exit /b 20 & "
+        f"echo blocked > \"{canary}\" 2>nul && exit /b 21 & "
+        "echo ok > own.txt || exit /b 10 & echo INCIDENT_ISOLATION=PASS"
+    )
+    try:
+        result = sandbox.run_appcontainer(
+            second, str(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe"),
+            ["/d", "/s", "/c", script], work_b,
+            work_b / "stdout.txt", work_b / "stderr.txt", timeout_seconds=20,
+            python_executable=str(python_root / "python.exe"), child_script=child_script)
+        assert result == 0, (work_b / "stderr.txt").read_text(errors="replace")
+        assert "INCIDENT_ISOLATION=PASS" in (work_b / "stdout.txt").read_text()
+        assert (work_b / "own.txt").is_file()
+        assert canary.read_text(encoding="ascii") == "unchanged"
+    finally:
+        sandbox.delete_profile(first)
+        sandbox.delete_profile(second)
+
+
+def test_appcontainer_output_is_bounded(tmp_path):
+    profile = "CC-Output-Test-" + uuid.uuid4().hex
+    package = sandbox.package_sid(profile)
+    user = current_sid()
+    acl(tmp_path, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F", f"*{package}:(IO)(X)")
+    acl(tmp_path, "/grant:r", f"*{package}:(OI)(CI)F")
+    python_root = tmp_path / "python"
+    shutil.copytree(sys.base_prefix, python_root)
+    acl(python_root, "/grant:r", f"*{package}:(OI)(CI)RX")
+    child_script = tmp_path / "sandbox_child.py"
+    shutil.copy2(Path(sandbox.__file__).with_name("sandbox_child.py"), child_script)
+    try:
+        result = sandbox.run_appcontainer(
+            profile, str(python_root / "python.exe"),
+            ["-I", "-B", "-c", "import sys;sys.stdout.write('x'*2000000)"], tmp_path,
+            tmp_path / "stdout.txt", tmp_path / "stderr.txt", timeout_seconds=20,
+            python_executable=str(python_root / "python.exe"), child_script=child_script)
+        assert result == 125
+        assert (tmp_path / "stdout.txt").stat().st_size <= 1024 * 1024 + 20
+        assert (tmp_path / "stderr.txt").stat().st_size <= 1024 * 1024
+    finally:
+        sandbox.delete_profile(profile)

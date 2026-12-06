@@ -51,21 +51,53 @@ function grant([string]$path,[string]$sid,[string]$rights){
     & icacls.exe $path /grant:r ('*'+$sid+':(OI)(CI)'+$rights) | Out-Null
     need ($LASTEXITCODE -eq 0) 'CC_MONITOR_ACL_FAILED'
 }
+function tool-inventory([string]$source){
+    $base=(Resolve-Path -LiteralPath $source).Path
+    $result=@{}
+    Get-ChildItem -LiteralPath $base -Recurse -File | ForEach-Object {
+        need (-not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)) 'CC_MONITOR_TOOL_REPARSE'
+        $relative=$_.FullName.Substring($base.Length).TrimStart('\')
+        $result[$relative]=(hash $_.FullName)
+    }
+    return $result
+}
 function copy-tool-tree([string]$source,[string]$destination,[string[]]$pins){
+    need (Test-Path -LiteralPath $source -PathType Container) 'CC_MONITOR_TOOL_SOURCE_MISSING'
+    $expected=tool-inventory $source
     if(Test-Path -LiteralPath $destination){
-        foreach($pin in $pins){need ((hash (Join-Path $destination $pin)) -ceq (hash (Join-Path $source $pin))) 'CC_MONITOR_TOOL_IDENTITY_MISMATCH'}
+        $actual=tool-inventory $destination
+        need ($actual.Count -eq $expected.Count) 'CC_MONITOR_TOOL_IDENTITY_MISMATCH'
+        foreach($name in $expected.Keys){need ($actual[$name] -ceq $expected[$name]) 'CC_MONITOR_TOOL_IDENTITY_MISMATCH'}
         return
     }
-    need (Test-Path -LiteralPath $source -PathType Container) 'CC_MONITOR_TOOL_SOURCE_MISSING'
     Copy-Item -LiteralPath $source -Destination $destination -Recurse -ErrorAction Stop
-    foreach($pin in $pins){need ((hash (Join-Path $destination $pin)) -ceq (hash (Join-Path $source $pin))) 'CC_MONITOR_TOOL_COPY_MISMATCH'}
+    $actual=tool-inventory $destination
+    need ($actual.Count -eq $expected.Count) 'CC_MONITOR_TOOL_COPY_MISMATCH'
+    foreach($name in $expected.Keys){need ($actual[$name] -ceq $expected[$name]) 'CC_MONITOR_TOOL_COPY_MISMATCH'}
+}
+function task-definition([string]$name){
+    $task=Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
+    $value=[ordered]@{actions=@($task.Actions);triggers=@($task.Triggers);principal=$task.Principal;settings=$task.Settings}
+    return $value|ConvertTo-Json -Depth 12 -Compress
 }
 function remove-new-tasks {
-    $map=@{'ControlCenter-V20-Monitor'='v20_monitor.py';'ControlCenter-V20-Diagnostics'='engineering_agent.py'}
-    foreach($name in $map.Keys){
+    $names=@('ControlCenter-V20-Monitor','ControlCenter-V20-Diagnostics')
+    $tasks=@{}
+    $found=$false
+    foreach($name in $names){
         $task=Get-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction SilentlyContinue
-        if($null -ne $task){
-            need (($task.Actions[0].Arguments -match [regex]::Escape($map[$name]))) 'CC_MONITOR_FOREIGN_TASK'
+        $tasks[$name]=$task
+        if($null -ne $task){$found=$true}
+    }
+    if(-not $found){return}
+    $receiptPath=Join-Path $root 'data\monitoring\task-registration.json'
+    need (Test-Path -LiteralPath $receiptPath -PathType Leaf) 'CC_MONITOR_TASK_RECEIPT_MISSING'
+    $receipt=Get-Content -LiteralPath $receiptPath -Raw -Encoding UTF8|ConvertFrom-Json
+    need ($receipt.schema -ceq 'cc.v20.monitor-task-registration.v1') 'CC_MONITOR_TASK_RECEIPT_INVALID'
+    foreach($name in $names){
+        if($null -ne $tasks[$name]){
+            $expected=if($name -ceq 'ControlCenter-V20-Monitor'){$receipt.monitor}else{$receipt.diagnostics}
+            need ((task-definition $name) -ceq $expected) 'CC_MONITOR_FOREIGN_TASK'
             Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false -ErrorAction Stop
         }
     }
@@ -77,16 +109,19 @@ need (Test-Path -LiteralPath $manifestPath -PathType Leaf) 'CC_MONITOR_MANIFEST_
 $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 if($mode -eq 'rollback'){
     need ($manifest.schema -ceq 'cc.v20.monitor-backup.v1') 'CC_MONITOR_BACKUP_INVALID'
+    need ($manifest.install_root -ceq $root) 'CC_MONITOR_BACKUP_ROOT_MISMATCH'
     $records=@($manifest.records)
     foreach($record in $records){
+        $current=target $record.package_path
+        need ($record.target -ceq $current) 'CC_MONITOR_BACKUP_TARGET_MISMATCH'
         if(-not $record.existed){
-            $current=$record.target
             if(Test-Path -LiteralPath $current){need ((hash $current) -ceq $record.new_sha256) 'CC_MONITOR_ROLLBACK_TARGET_CHANGED'}
         }
     }
     foreach($record in $records){
-        if(-not $record.existed -and (Test-Path -LiteralPath $record.target)){
-            Remove-Item -LiteralPath $record.target -Force -ErrorAction Stop
+        if(-not $record.existed){
+            $current=target $record.package_path
+            if(Test-Path -LiteralPath $current){Remove-Item -LiteralPath $current -Force -ErrorAction Stop}
         }
     }
     if(-not $SkipTasks){remove-new-tasks}
@@ -112,7 +147,7 @@ if($mode -eq 'preview'){
 }
 need ($PSBoundParameters.ContainsKey('BackupRoot') -and -not (Test-Path -LiteralPath $BackupRoot)) 'CC_MONITOR_BACKUP_ROOT_INVALID'
 New-Item -ItemType Directory -Path $BackupRoot -ErrorAction Stop|Out-Null
-$backup=[ordered]@{schema='cc.v20.monitor-backup.v1';package_manifest_sha256=(hash $manifestPath);records=$rows}
+$backup=[ordered]@{schema='cc.v20.monitor-backup.v1';install_root=$root;package_manifest_sha256=(hash $manifestPath);records=$rows}
 $backupText=$backup|ConvertTo-Json -Depth 6
 [IO.File]::WriteAllText((Join-Path $BackupRoot 'backup.json'),$backupText,[Text.UTF8Encoding]::new($false))
 need ((hash (Join-Path $BackupRoot 'backup.json')).Length -eq 64) 'CC_MONITOR_BACKUP_WRITE_FAILED'
@@ -151,7 +186,6 @@ if($ProvisionAgent){
         grant $folder $packageSid 'RX'
     }
     grant $engineering $panelSid 'F'
-    grant $engineering $packageSid 'F'
     $kimiHome=Join-Path $engineering 'home\kimi'
     if(-not (Test-Path -LiteralPath $kimiHome)){New-Item -ItemType Directory -Path $kimiHome -Force|Out-Null}
     $kimiConfig=Join-Path $kimiHome 'config.toml'

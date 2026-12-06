@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import smtplib
+import subprocess
+import sys
 
 import pytest
 
@@ -154,7 +156,7 @@ class FakeSMTP:
 
     def mail(self, sender):
         if self.fail_mail:
-            return 550, b"no"
+            return self.fail_mail if isinstance(self.fail_mail, int) else 550, b"no"
         return 250, b"ok"
 
     def rcpt(self, recipient):
@@ -164,7 +166,7 @@ class FakeSMTP:
         if self.disconnect:
             raise smtplib.SMTPServerDisconnected("lost")
         if self.fail_data:
-            raise smtplib.SMTPDataError(554, b"no")
+            raise smtplib.SMTPDataError(self.fail_data if isinstance(self.fail_data, int) else 554, b"no")
         self.calls.append("data")
         return 250, b"queued"
 
@@ -203,7 +205,7 @@ def test_smtp_success_and_deduplicated_outbox(tmp_path):
 def test_smtp_envelope_failure_retries_next_run_without_duplicate(tmp_path):
     document = notification()
     mon.atomic_json(tmp_path / "message.json", document)
-    result = mon.process_outbox(tmp_path, policy(), smtp_factory=lambda *args, **kwargs: FakeSMTP(fail_mail=True))
+    result = mon.process_outbox(tmp_path, policy(), smtp_factory=lambda *args, **kwargs: FakeSMTP(fail_mail=451))
     assert result["retry"] == [document["event_id"]]
     assert json.loads((tmp_path / "message.json").read_text())["attempts"] == 1
     assert not (tmp_path.parent / "unknown").exists()
@@ -219,11 +221,13 @@ def test_smtp_unknown_after_data_is_not_blindly_retried(tmp_path):
 
 
 def test_smtp_data_rejection_is_terminal(tmp_path):
-    document = notification()
-    mon.atomic_json(tmp_path / "message.json", document)
-    result = mon.process_outbox(tmp_path, policy(), smtp_factory=lambda *args, **kwargs: FakeSMTP(fail_data=True))
+    document = dict(notification(), event_id="alert:" + "d" * 24, incident_id="d" * 24)
+    root = tmp_path / "terminal-outbox"
+    root.mkdir(parents=True)
+    mon.atomic_json(root / "message.json", document)
+    result = mon.process_outbox(root, policy(), smtp_factory=lambda *args, **kwargs: FakeSMTP(fail_data=True))
     assert result["failed"] == [document["event_id"]]
-    assert len(list((tmp_path.parent / "failed").glob("*.json"))) == 1
+    assert len(list((root.parent / "failed").glob("*.json"))) == 1
 
 
 def test_control_event_reader_is_bounded_and_typed(tmp_path):
@@ -252,7 +256,7 @@ def test_run_once_persists_state_and_email_is_independent(tmp_path):
     assert result["agent"] == "NOT_REQUESTED"
     assert calls == ["refresh"]
     assert (tmp_path / "monitoring" / "state.json").is_file()
-    assert result["delivery"]["disabled"] == ["daily:2026-12-06"]
+    assert result["delivery"]["disabled"] == ["daily:2026-12-05"]
     assert len(list(paths["outbox"].glob("*.json"))) == 1
     second = cli.run_once(paths=paths, now=NOW,
         refresh=lambda: "READONLY_EXPORT_PASS",
@@ -313,3 +317,171 @@ def test_receiver_exception_becomes_source_incident_not_process_crash(tmp_path):
     assert result["source_error"] == "RECEIVER_UNAVAILABLE"
     state = mon.load_state(paths["monitor"] / "state.json")
     assert state["robots"][mon.MONITOR]["assessment"]["kind"] == "SOURCE"
+
+
+def test_armed_pending_then_halted_is_unexpected_not_recovery():
+    state = mon.initial_state()
+    mon.process_cycle(state, {"V20_SHALLOW": report(NOW, result="PENDING", code="ENTRY_ACK_AWAIT_BROKER_FILL")}, NOW)
+    later = NOW + timedelta(minutes=30)
+    events = mon.process_cycle(state, {"V20_SHALLOW": report(later, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES")}, later)
+    assert [event["type"] for event in events] == ["ALERT"]
+    assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "HALTED_UNEXPECTED"
+
+
+def test_fault_then_halted_is_unexpected_not_recovery():
+    state = mon.initial_state()
+    mon.process_cycle(state, {"V20_SHALLOW": report(NOW, result="FAULT", code="FAULT_FINAM")}, NOW)
+    later = NOW + timedelta(minutes=30)
+    events = mon.process_cycle(state, {"V20_SHALLOW": report(later, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES")}, later)
+    assert [event["type"] for event in events] == ["SUPERSEDED", "ALERT"]
+    assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "HALTED_UNEXPECTED"
+
+
+def test_agent_activation_imports_from_installed_sibling_layout(tmp_path):
+    from autonomous.activation import CHECKS, digest
+    autonomous = tmp_path / "autonomous"
+    autonomous.mkdir()
+    (autonomous / "activation.py").write_text((Path(__file__).parents[1] / "autonomous" / "activation.py").read_text())
+    value = {"schema_id": "cc.v20.engineering-activation.v1", "approved": True,
+             "upstream_push": False, "fork_push": True, "appcontainer_sid": "S-1-15-2-1-2-3-4",
+             "isolation_checks": {key: True for key in CHECKS}}
+    for key, name in (("policy_sha256", "agent-policy.json"), ("worker_sha256", "engineering_agent.py"),
+                      ("sandbox_sha256", "sandbox.py"), ("child_sha256", "sandbox_child.py"),
+                      ("prompt_sha256", "engineering_agent.md")):
+        (autonomous / name).write_text(name)
+        value[key] = digest(autonomous / name)
+    receipt = tmp_path / "activation.json"
+    mon.atomic_json(receipt, value)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    panel = Path(__file__).parents[1]
+    script = "import json,sys;sys.path.insert(0,r'" + str(panel) + "');import v20_monitor as cli;print(json.dumps(cli.agent_activation(r'" + str(receipt) + "',r'" + str(autonomous) + "')['approved']))"
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", script], cwd=outside,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.strip() == "true"
+
+
+def test_superseded_emits_replacement_and_cancels_old_request(tmp_path):
+    state = mon.initial_state()
+    mon.process_cycle(state, {"V20_SHALLOW": report(NOW, result="FAULT", code="FAULT_FIRST")}, NOW)
+    later = NOW + timedelta(minutes=30)
+    events = mon.process_cycle(state, {"V20_SHALLOW": report(later, result="FAULT", code="FAULT_SECOND")}, later)
+    assert [event["type"] for event in events] == ["SUPERSEDED", "ALERT"]
+    assert events[0]["event_id"].startswith("superseded:")
+    old_id = events[0]["incident_id"]
+    mon.enqueue_agent_requests(tmp_path, [{"event_id": "agent:" + old_id, "type": "AGENT_REQUEST",
+        "robot": "V20_SHALLOW", "incident_id": old_id, "kind": "FAULT", "code": "FAULT_FIRST",
+        "at": NOW.isoformat(), "evidence": {}}])
+    mon.cancel_agent_request(tmp_path, old_id)
+    assert mon.read_json(tmp_path / (old_id + ".json"))["status"] == "CANCELLED"
+
+
+def test_cancel_agent_request_shares_worker_lock(tmp_path):
+    event = {"event_id": "agent:" + "b" * 24, "type": "AGENT_REQUEST", "robot": "V20_SHALLOW",
+             "incident_id": "b" * 24, "kind": "FAULT", "code": "FAULT_FINAM",
+             "at": NOW.isoformat(), "evidence": {}}
+    mon.enqueue_agent_requests(tmp_path, [event])
+    with mon.file_gate(tmp_path.parent / "agent.lock") as acquired:
+        assert acquired is True
+        assert mon.cancel_agent_request(tmp_path, event["incident_id"]) == "BUSY"
+    assert mon.cancel_agent_request(tmp_path, event["incident_id"]) == "CANCELLED"
+
+
+def test_reconcile_restores_missing_side_effects_and_prunes_closed(tmp_path):
+    state = mon.initial_state()
+    for index in range(140):
+        incident_id = f"{index:024x}"
+        state["incidents"][incident_id] = {"incident_id": incident_id, "active": False,
+            "closed_at": f"2026-01-{index % 28 + 1:02d}T00:00:00+00:00",
+            "alerted": True, "agent_requested": True}
+    state["incidents"]["active"] = {"incident_id": "active", "active": True,
+        "alerted": True, "agent_requested": True}
+    (tmp_path / "requests").mkdir()
+    (tmp_path / "outbox").mkdir()
+    mon.atomic_json(tmp_path / "requests" / "active.json", {})
+    mon.atomic_json(tmp_path / "outbox" / (mon.sha256("alert:active".encode("ascii")).hexdigest() + ".json"), {})
+    mon.reconcile_state(state, tmp_path / "outbox", tmp_path / "requests")
+    assert len(state["incidents"]) == 129
+    assert state["incidents"]["active"]["alerted"] is True
+    assert all(not incident.get("alerted") for incident in state["incidents"].values() if not incident["active"])
+    assert all(not incident.get("agent_requested") for incident in state["incidents"].values() if not incident["active"])
+
+
+def test_outbox_duplicate_is_allowed_at_capacity(tmp_path):
+    document = notification()
+    mon.atomic_json(tmp_path / (mon.sha256(document["event_id"].encode("ascii")).hexdigest() + ".json"), document)
+    for index in range(mon.MAX_OUTBOX_FILES - 1):
+        mon.atomic_json(tmp_path / (f"{index:064x}" + ".json"), dict(document, event_id=f"event-{index}"))
+    event = {"event_id": document["event_id"], "type": "ALERT", "robot": "V20_SHALLOW",
+             "incident_id": "a" * 24, "kind": "FAULT", "code": "FAULT_FINAM",
+             "at": NOW.isoformat(), "evidence": {}}
+    mon.enqueue_notifications(tmp_path, [event], NOW)
+    assert len(list(tmp_path.glob("*.json"))) == mon.MAX_OUTBOX_FILES
+
+
+def test_smtp_sending_stage_is_unknown_without_retry(tmp_path):
+    document = dict(notification(), event_id="alert:" + "c" * 24, incident_id="c" * 24, delivery_stage="SENDING")
+    root = tmp_path / "sending-outbox"
+    root.mkdir(parents=True)
+    mon.atomic_json(root / "message.json", document)
+    result = mon.process_outbox(root, policy(), smtp_factory=lambda *args, **kwargs: (_ for _ in ()).throw(
+        AssertionError("SMTP must not be called after an unknown crash")))
+    assert result["unknown"] == [document["event_id"]]
+    assert not list(root.glob("*.json"))
+
+
+def test_smtp_4xx_retries_and_5xx_is_terminal(tmp_path):
+    first = notification()
+    first_root = tmp_path / "first" / "outbox"
+    first_root.mkdir(parents=True)
+    mon.atomic_json(first_root / "message.json", first)
+    result = mon.process_outbox(first_root, policy(), smtp_factory=lambda *args, **kwargs: FakeSMTP(fail_data=451))
+    assert result["retry"] == [first["event_id"]]
+    second = notification()
+    second_root = tmp_path / "second" / "outbox"
+    second_root.mkdir(parents=True)
+    mon.atomic_json(second_root / "message.json", second)
+    result = mon.process_outbox(second_root, policy(), smtp_factory=lambda *args, **kwargs: FakeSMTP(fail_data=550))
+    assert result["failed"] == [second["event_id"]]
+    third = notification()
+    third_root = tmp_path / "third" / "outbox"
+    third_root.mkdir(parents=True)
+    mon.atomic_json(third_root / "message.json", third)
+    result = mon.process_outbox(third_root, policy(), smtp_factory=lambda *args, **kwargs: FakeSMTP(fail_mail=550))
+    assert result["failed"] == [third["event_id"]]
+
+
+def test_daily_catchup_uses_slot_date_not_current_date():
+    state = mon.initial_state()
+    assert not mon.daily_due(state, NOW.replace(hour=21, minute=7))
+    state["daily_enqueued_date"] = "2026-12-05"
+    assert mon.daily_due(state, NOW.replace(hour=21, minute=7))
+    event = mon.daily_event(state, [], NOW.replace(hour=21, minute=7))
+    assert event["event_id"] == "daily:2026-12-06"
+    state["daily_enqueued_date"] = "2026-12-06"
+    assert not mon.daily_due(state, NOW.replace(hour=21, minute=7))
+    next_day = NOW + timedelta(days=1, hours=3)
+    assert mon.daily_due(state, next_day)
+    next_event = mon.daily_event(state, [], next_day)
+    assert next_event["event_id"] == "daily:2026-12-07"
+
+
+def test_full_outbox_is_drained_before_new_daily(tmp_path):
+    paths = {"monitor": tmp_path / "monitoring", "history": tmp_path / "history",
+             "outbox": tmp_path / "outbox", "requests": tmp_path / "requests",
+             "audit": tmp_path / "audit.jsonl", "policy": tmp_path / "policy.json",
+             "activation": tmp_path / "activation.json"}
+    paths["outbox"].mkdir(parents=True)
+    template = notification()
+    for index in range(mon.MAX_OUTBOX_FILES):
+        document = dict(template, event_id="old-" + str(index), message_id="old-" + str(index) + "@control-center.local")
+        mon.atomic_json(paths["outbox"] / (f"{index:064x}.json"), document)
+    smtp = FakeSMTP()
+    result = cli.run_once(paths=paths, now=NOW,
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
+        policy=policy(), activation=False, smtp_factory=lambda *args, **kwargs: smtp,
+        force_daily=True)
+    assert result["result"] == "MONITOR_PASS"
+    assert "daily:2026-12-05" in result["delivery"]["sent"]

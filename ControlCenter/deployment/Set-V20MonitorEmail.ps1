@@ -39,7 +39,12 @@ function write-atomic([string]$path,[byte[]]$data){
     try{
         $stream=[IO.File]::Open($temp,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
         $stream.Write($data,0,$data.Length);$stream.Flush($true);$stream.Dispose();$stream=$null
-        [IO.File]::Move($temp,$path)
+        if(Test-Path -LiteralPath $path -PathType Leaf){
+            $backup=$path+'.'+[guid]::NewGuid().ToString('N')+'.bak'
+            try{[IO.File]::Replace($temp,$path,$backup)}finally{
+                if(Test-Path -LiteralPath $backup){Remove-Item -LiteralPath $backup -Force}
+            }
+        }else{[IO.File]::Move($temp,$path)}
     }finally{
         if($null -ne $stream){$stream.Dispose()}
         if(Test-Path -LiteralPath $temp){Remove-Item -LiteralPath $temp -Force}
