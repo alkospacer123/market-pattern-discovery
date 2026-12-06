@@ -12,7 +12,17 @@ Set-StrictMode -Version Latest
 Import-Module Microsoft.PowerShell.Utility -Force -ErrorAction Stop
 $root=$InstallRoot
 function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
-function hash([string]$path){return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
+function hash([string]$path){
+    $sha=[Security.Cryptography.SHA256]::Create()
+    $stream=$null
+    try{
+        $stream=[IO.File]::OpenRead($path)
+        return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-','').ToLowerInvariant()
+    }finally{
+        if($null -ne $stream){$stream.Dispose()}
+        $sha.Dispose()
+    }
+}
 function target([string]$path){
     if($path.StartsWith('panel/')){return Join-Path $root ('v20-preview-d80f2446\'+$path.Substring(6).Replace('/','\'))}
     if($path.StartsWith('autonomous/')){return Join-Path $root ($path.Replace('/','\'))}
