@@ -209,7 +209,7 @@ jobs:
           assert len(pg10_4_overnight_paths)==16 and pg10_4_overnight_paths<=pg10_2_paths
           assert len(pg10_4_cc_pins)==3 and pg10_4_cc_pins<=active_source
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
-          assert len(pg10_2_paths)==74
+          assert len(pg10_2_paths)==75
           workflows={
               '.github/workflows/controlcenter-cc03-windows-native.yml',
               '.github/workflows/controlcenter-docs-only.yml',
