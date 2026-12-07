@@ -1,6 +1,6 @@
 # V20 Control Center — autonomous monitoring and engineering
 
-Status: **Stage-1 files installed on Intel (20/20 identities); SMTP DELIVERY PASS confirmed by owner after one SENT email-test; Tasks PREVIEW defines :07/:37 and daily 18:00 MSK, but paired Register is blocked because existing non-admin ccpanel is disabled; no Tasks registered; email_enabled=true; agent_enabled=false; agent not activated**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence, registration blocker and rollback limits are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
+Status: **Stage-1 files installed on Intel (20/20 identities); SMTP DELIVERY PASS confirmed by owner; Tasks PREVIEW defines :07/:37 and daily 18:00 MSK; existing non-admin ccpanel enabled with unchanged groups, but Register failed with password expired (0x80070532), automatic rollback removed the new monitor, no diagnostics/receipt/new Tasks remain; agent_enabled=false; agent not activated**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and next password-reset gate are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
 
 ## Boundaries
 
