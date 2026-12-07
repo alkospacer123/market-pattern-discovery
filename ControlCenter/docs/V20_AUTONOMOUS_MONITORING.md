@@ -1,6 +1,6 @@
 # V20 Control Center — autonomous monitoring and engineering
 
-Status: **Stage-1 files installed on Intel (20/20 identities); stage-2 SMTP reconfigured under alkos CurrentUser DPAPI (`smtp.yandex.ru:465`, SSL); one no-DATA check passed AUTH 235, MAIL FROM 250, RCPT TO 250 with RSET 250; previous AUTH 535 resolved without code change; no DATA or new email-test, post-remediation delivery not tested; no Tasks registered; email_enabled=true; agent_enabled=false; agent not activated**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and rollout limits are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
+Status: **Stage-1 files installed on Intel (20/20 identities); SMTP DELIVERY PASS confirmed by owner after one SENT email-test; Tasks PREVIEW defines :07/:37 and daily 18:00 MSK, but paired Register is blocked because existing non-admin ccpanel is disabled; no Tasks registered; email_enabled=true; agent_enabled=false; agent not activated**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence, registration blocker and rollback limits are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
 
 ## Boundaries
 
