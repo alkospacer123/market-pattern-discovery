@@ -189,7 +189,10 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
             daily_planned, daily_suppressed = plan_notifications(paths["outbox"], [placeholder],
                 enabled=policy.get("email_enabled"), reserved=[path for path, _ in planned])
             daily = daily_event(state, history, now,
-                                notification_status=placeholder["notification_status"])
+                                notification_status=placeholder["notification_status"],
+                                agent_status={"enabled": policy.get("agent_enabled"),
+                                              "receipt": Path(paths["activation"]).is_file()},
+                                include_html=True)
             events.append(daily)
             if daily_planned:
                 planned.append((daily_planned[0][0], daily))
@@ -200,7 +203,8 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
             elif event["type"] == "DAILY":
                 state["daily_delivery"] = event["notification_status"]
         state["pending_notifications"] = [event for _, event in planned]
-        state.setdefault("pending_history", []).extend(events)
+        state.setdefault("pending_history", []).extend(
+            {key: value for key, value in event.items() if key != "body_html"} for event in events)
         atomic_json(state_path, state)
         replay_pending_history(state, paths["history"], state_path)
         commit_notification_plan(planned, now)

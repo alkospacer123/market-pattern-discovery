@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from email.parser import Parser
 import json
 import os
 from pathlib import Path
@@ -983,3 +984,180 @@ def test_operator_pause_with_fault_cycle_is_not_an_incident():
                          "robot": "v20-shallow", "phase": "finished", "result": "verified_pause"},))
     assert events == []
     assert state["robots"]["V20_SHALLOW"]["assessment"]["healthy"] is True
+
+
+class CaptureSMTP(FakeSMTP):
+    def data(self, message):
+        self.message = message
+        return super().data(message)
+
+
+def delivered_message(document):
+    smtp = CaptureSMTP()
+    result = mon.smtp_deliver(policy(), document, smtp_factory=lambda *args, **kwargs: smtp)
+    assert result == "SENT"
+    return Parser().parsestr(smtp.message)
+
+
+def test_multipart_alternative_and_legacy_plain_fallback():
+    document = notification()
+    message = delivered_message(document)
+    assert message.get_content_type() == "multipart/alternative"
+    parts = message.get_payload()
+    assert [part.get_content_type() for part in parts] == ["text/plain", "text/html"]
+    assert "FAULT_FINAM" in parts[0].get_payload(decode=True).decode("utf-8")
+    assert "FAULT_FINAM" in parts[1].get_payload(decode=True).decode("utf-8")
+    assert "06.12.2026 15:00:00 МСК" in parts[0].get_payload(decode=True).decode("utf-8")
+    assert ".000000" not in parts[0].get_payload(decode=True).decode("utf-8")
+    legacy = {key: value for key, value in document.items() if key != "body_html"}
+    legacy_message = delivered_message(legacy)
+    assert legacy_message.get_content_type() == "text/plain"
+    assert "FAULT_FINAM" in legacy_message.get_payload(decode=True).decode("utf-8")
+
+
+def daily_html_fixture():
+    state = mon.initial_state()
+    mon.process_cycle(state, {
+        "V20_SHALLOW": report(NOW),
+        "V20_OBV": report(NOW, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES"),
+        "V20_INSIDE": report(NOW),
+    }, NOW)
+    first = mon.process_cycle(state, {
+        "V20_SHALLOW": report(NOW + timedelta(minutes=30)),
+        "V20_OBV": report(NOW + timedelta(minutes=30), switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES"),
+        "V20_INSIDE": report(NOW + timedelta(minutes=30), result="FAULT", code="FAULT_DAILY"),
+    }, NOW + timedelta(minutes=30))
+    second = mon.process_cycle(state, {
+        "V20_SHALLOW": report(NOW + timedelta(minutes=60)),
+        "V20_OBV": report(NOW + timedelta(minutes=60), switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES"),
+        "V20_INSIDE": report(NOW + timedelta(minutes=60), result="FAULT", code="FAULT_DAILY"),
+    }, NOW + timedelta(minutes=60))
+    due = NOW.replace(hour=15)
+    event = mon.daily_event(state, first + second, due, notification_status="QUEUED",
+                            agent_status={"enabled": True, "receipt": False}, include_html=True)
+    return event, state
+
+
+def test_daily_html_has_required_sections_colors_and_msk():
+    event, state = daily_html_fixture()
+    html = event["body_html"]
+    plain = event["body"]
+    assert event["event_id"] == "daily:2026-12-06"
+    for value in ("Shallow", "OBV", "Inside", "ARMED", "HALTED", "FAULT", "FAULT_DAILY",
+                  "heartbeat", "Task / kill switch", "Активные инциденты", "События за 24 часа",
+                  "MONITOR_OK", "READONLY_EXPORT_PASS", "agent_enabled=true", "activation receipt=absent"):
+        assert value in html, value
+    assert 'class="badge good">ARMED' in html
+    assert 'class="badge muted">HALTED' in html
+    assert 'class="badge bad">FAULT' in html
+    assert 'class="badge warn">agent_enabled=true' in html
+    assert "06.12.2026 18:00:00 МСК" in html
+    assert ".000000" not in html and ".000000" not in plain
+    assert "Активные инциденты" in plain and "agent_enabled=true" in plain
+    assert "http://" not in html and "https://" not in html and "<script" not in html
+    assert "body_html" not in mon.daily_event(state, [], NOW)
+
+
+def test_daily_html_is_bounded_and_contains_only_latest_events():
+    history = [{"at": NOW.isoformat(), "type": "ALERT", "robot": "V20_SHALLOW",
+                "kind": "FAULT", "code": f"FAULT_{index:03d}",
+                "notification_status": "OUTBOX_FULL"} for index in range(mon.MAX_DAILY_EVENTS + 20)]
+    event = mon.daily_event(mon.initial_state(), history, NOW, include_html=True)
+    html = event["body_html"]
+    assert "FAULT_000" not in html
+    assert "FAULT_119" in html
+    assert "Показаны последние 100 из 120" in html
+    assert len(html.encode("utf-8")) < 131072
+    document = mon.notification(event, NOW)
+    assert len(json.dumps(document, ensure_ascii=True).encode("ascii")) < 131072
+
+
+@pytest.mark.parametrize("event_type,tone,title", [
+    ("ALERT", "bad", "АВАРИЯ"),
+    ("RECOVERY", "good", "ВОССТАНОВЛЕНИЕ"),
+    ("SUPERSEDED", "warn", "ИНЦИДЕНТ ЗАМЕНЁН"),
+])
+def test_incident_html_variants_escape_dynamic_values(event_type, tone, title):
+    event = {"event_id": event_type.lower() + ":" + "a" * 24, "type": event_type,
+             "robot": "V20_SHALLOW", "incident_id": "a" * 24, "kind": "FAULT",
+             "code": "FAULT_<script>alert(\"code\")</script>", "at": NOW.isoformat(),
+             "evidence": {"observed_at": NOW.isoformat(), "heartbeat_at": NOW.isoformat(),
+                          "task_state": "RUNNING", "kill_switch": "ARMED", "cycle": 10,
+                          "last_error_code": "FAULT_<script>alert(\"code\")</script>",
+                          "positions_local": None, "stops_local": None, "unresolved_local": None,
+                          "events": [{"at": NOW.isoformat(), "cycle": 10, "result": "FAULT",
+                                      "code": "FAULT_<script>alert(\"code\")</script>"}]}}
+    document = mon.notification(event, NOW)
+    html = document["body_html"]
+    assert title in html
+    assert f'class="badge {tone}">FAULT' in html
+    assert "FAULT_&lt;script&gt;" in html
+    assert "<script" not in html
+    assert "06.12.2026 15:00:00 МСК" in html and ".000000" not in html
+    assert "a" * 24 in html and "RUNNING" in html and "ARMED" in html
+    assert "не broker proof" in html and "Последние события цикла" in html
+
+
+def test_run_once_daily_html_is_only_in_outbox_not_state_or_history(tmp_path):
+    paths = disposable_paths(tmp_path)
+    smtp = FakeSMTP()
+    email_policy = dict(policy(), agent_enabled=True, diagnostics_task=cli.DIAGNOSTICS_TASK)
+    result = cli.run_once(paths=paths, now=NOW.replace(hour=15),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
+        policy=email_policy, activation=False,
+        smtp_factory=lambda *args, **kwargs: smtp, force_daily=True)
+    assert result["result"] == "MONITOR_PASS"
+    sent = list((tmp_path / "sent").glob("*.json"))
+    assert len(sent) == 1
+    document = mon.read_json(sent[0])
+    assert "Control Center" in document["body_html"]
+    assert "agent_enabled=true" in document["body_html"]
+    assert "activation receipt=absent" in document["body_html"]
+    assert "body_html" not in document["body"]
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert state["pending_history"] == []
+    assert b'"body_html"' not in (paths["monitor"] / "state.json").read_bytes()
+    history = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert history and all("body_html" not in event for event in history)
+
+
+def test_crash_before_daily_outbox_replays_html_without_duplicate(tmp_path, monkeypatch):
+    paths = disposable_paths(tmp_path)
+    smtp = FakeSMTP()
+    email_policy = dict(policy(), agent_enabled=True, diagnostics_task=cli.DIAGNOSTICS_TASK)
+    def crash_before_outbox(*args):
+        raise RuntimeError("synthetic crash before daily outbox")
+    monkeypatch.setattr(cli, "commit_notification_plan", crash_before_outbox)
+    with pytest.raises(RuntimeError, match="synthetic crash before daily outbox"):
+        cli.run_once(paths=paths, now=NOW.replace(hour=15),
+            refresh=lambda: "READONLY_EXPORT_PASS",
+            receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
+            policy=email_policy, activation=False,
+            smtp_factory=lambda *args, **kwargs: smtp, force_daily=True)
+    state = mon.load_state(paths["monitor"] / "state.json")
+    pending_daily = next(event for event in state["pending_notifications"] if event["type"] == "DAILY")
+    assert "body_html" in pending_daily
+    assert not list(paths["outbox"].glob("*.json"))
+    history = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert len([event for event in history if event["type"] == "DAILY"]) == 1
+    assert all("body_html" not in event for event in history)
+    assert smtp.calls == []
+    monkeypatch.setattr(cli, "commit_notification_plan", mon.commit_notification_plan)
+    result = cli.run_once(paths=paths, now=NOW.replace(hour=15),
+        refresh=lambda: "READONLY_EXPORT_PASS",
+        receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
+        policy=email_policy, activation=False,
+        smtp_factory=lambda *args, **kwargs: smtp)
+    assert result["result"] == "MONITOR_PASS"
+    sent = list((tmp_path / "sent").glob("*.json"))
+    assert len(sent) == 1
+    document = mon.read_json(sent[0])
+    assert "body_html" in document and "Ежедневный отчёт" in document["body_html"]
+    assert smtp.calls.count("data") == 1
+    history = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    assert len([event for event in history if event["type"] == "DAILY"]) == 1
+    assert all("body_html" not in event for event in history)
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert state["pending_notifications"] == [] and state["pending_history"] == []
+    assert b'"body_html"' not in (paths["monitor"] / "state.json").read_bytes()

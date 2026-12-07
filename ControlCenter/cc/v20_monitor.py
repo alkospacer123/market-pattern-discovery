@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from hashlib import sha256
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -51,6 +52,16 @@ def parse_time(value):
     if result.tzinfo is None:
         raise ValueError("MONITOR_TIME_NAIVE")
     return result.astimezone(timezone.utc)
+
+
+def _msk(value):
+    if value in (None, ""):
+        return "—"
+    try:
+        parsed = value if isinstance(value, datetime) else parse_time(value)
+        return parsed.astimezone(MSK).strftime("%d.%m.%Y %H:%M:%S МСК")
+    except (TypeError, ValueError):
+        return str(value)
 
 
 def _pairs(items):
@@ -362,15 +373,120 @@ def process_cycle(state, reports, now, *, refresh_error=None, control_events=())
     return events
 
 
+_ROBOT_LABELS = {"V20_SHALLOW": "Shallow", "V20_OBV": "OBV", "V20_INSIDE": "Inside",
+                 "CC_MONITOR": "Monitor"}
+_EMAIL_CSS = """
+body{margin:0;background:#f3f5f7;color:#17202a;font-family:Arial,Helvetica,sans-serif}
+.container{max-width:640px;margin:0 auto;padding:12px}
+.card{background:#ffffff;border:1px solid #d9dfe6;border-radius:8px;padding:12px;margin:10px 0}
+h1{font-size:20px;line-height:1.25;margin:4px 0 10px}h2{font-size:16px;margin:0 0 8px}
+p{margin:6px 0}.small{font-size:11px;color:#52606d}.robot-id{font-size:8px;word-break:normal}
+.code{font-family:Consolas,monospace;word-break:break-word}
+.reason{font-family:Consolas,monospace;font-size:17px;font-weight:bold;word-break:break-word;margin:8px 0}
+.badge{display:inline-block;padding:2px 6px;border-radius:4px;font-size:12px;font-weight:bold}
+.good{background:#e7f6ec;color:#176b35}.warn{background:#fff4ce;color:#7a5300}
+.bad{background:#fde8e8;color:#a61b1b}.muted{background:#eceff1;color:#455a64}
+table{border-collapse:collapse;width:100%;table-layout:fixed}
+th,td{padding:5px;border-bottom:1px solid #e2e6ea;text-align:left;vertical-align:top;font-size:12px;word-wrap:break-word}
+th{font-weight:bold}.summary td{border-bottom:0;padding:4px}
+@media(prefers-color-scheme:dark){
+body{background:#111418!important;color:#e6e9ed!important}.card{background:#1b2027!important;border-color:#38404a!important}
+th,td{border-color:#38404a!important}.small{color:#b0bac5!important}
+.good{background:#123c28!important;color:#7ee2a5!important}.warn{background:#4a3a10!important;color:#ffd978!important}
+.bad{background:#4b1f24!important;color:#ff9d9d!important}.muted{background:#2c333b!important;color:#c4ccd5!important}
+}
+@media(max-width:480px){.container{padding:6px}.card{padding:8px}h1{font-size:18px}th,td{font-size:11px;padding:3px}}
+"""
+
+
+def _h(value):
+    return escape("—" if value is None else str(value), quote=True)
+
+
+def _badge(value, tone):
+    return f'<span class="badge {tone}">{_h(value)}</span>'
+
+
+def _detail(label, value):
+    return f"<tr><th>{_h(label)}</th><td>{_h(value)}</td></tr>"
+
+
+def _email_page(title, content):
+    return ("<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<meta name=\"color-scheme\" content=\"light dark\">"
+            "<meta name=\"supported-color-schemes\" content=\"light dark\">"
+            f"<title>{_h(title)}</title><style>{_EMAIL_CSS}</style></head><body>"
+            f"<div class=\"container\">{content}</div></body></html>")
+
+
+def _incident_title(event):
+    return "ВОССТАНОВЛЕНИЕ" if event["type"] == "RECOVERY" else \
+        "ИНЦИДЕНТ ЗАМЕНЁН" if event["type"] == "SUPERSEDED" else "АВАРИЯ"
+
+
+def _assessment_tone(current, incident=None):
+    if not current:
+        return "muted"
+    if (incident and incident.get("active") and incident.get("alerted")
+            and incident.get("kind") == current.get("kind")
+            and incident.get("code") == current.get("code")):
+        return "bad"
+    if current.get("healthy") is True:
+        return "muted" if current.get("kind") == "HALTED" else "good"
+    if current.get("kind") in ("UNKNOWN", "SOURCE") and not incident:
+        return "muted"
+    return "warn"
+
+
+def _incident_html(event):
+    title = _incident_title(event)
+    tone = "good" if event["type"] == "RECOVERY" else "warn" if event["type"] == "SUPERSEDED" else "bad"
+    evidence = event.get("evidence") or {}
+    robot = event["robot"]
+    label = _ROBOT_LABELS.get(robot, robot)
+    content = [
+        f'<div class="card"><div class="small">Control Center · {_h(title)}</div>'
+        f'<h1>{_h(label)}</h1><div class="small code">{_h(robot)}</div>'
+        f'<p>{_badge(event["kind"], tone)}</p><div class="reason">{_h(event["code"])}</div></div>',
+        '<div class="card"><h2>Диагностика</h2><table>',
+        _detail("Время события", _msk(event["at"])),
+        _detail("Incident ID", event["incident_id"]),
+        _detail("observed_at", _msk(evidence.get("observed_at"))),
+        _detail("heartbeat_at", _msk(evidence.get("heartbeat_at"))),
+        _detail("Task", evidence.get("task_state")),
+        _detail("kill switch", evidence.get("kill_switch")),
+        _detail("Cycle", evidence.get("cycle")),
+        _detail("Последний код", evidence.get("last_error_code")),
+    ]
+    for key, label_text in (("positions_local", "positions_local (не broker proof)"),
+                            ("stops_local", "stops_local (не broker proof)"),
+                            ("unresolved_local", "unresolved_local (не broker proof)")):
+        if key in evidence:
+            content.append(_detail(label_text, evidence.get(key)))
+    content.append("</table></div>")
+    diagnostics = list(evidence.get("events") or ())[-5:]
+    if diagnostics:
+        content.append('<div class="card"><h2>Последние события цикла</h2><table>'
+                       "<tr><th>Время</th><th>Cycle</th><th>Результат</th><th>Код</th></tr>")
+        for item in diagnostics:
+            content.append(f'<tr><td>{_h(_msk(item.get("at")))}</td><td>{_h(item.get("cycle"))}</td>'
+                           f'<td>{_h(item.get("result"))}</td><td class="code">{_h(item.get("code"))}</td></tr>')
+        content.append("</table></div>")
+    content.append('<div class="card small">Локальное наблюдение V20/CC, не подтверждение FINAM FLAT, '
+                   "заявок или SLTP.<br>Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось.</div>")
+    return _email_page(f"{title} · {label}", "".join(content))
+
+
 def incident_mail(event):
     robot = event["robot"]
-    title = "ВОССТАНОВЛЕНИЕ" if event["type"] == "RECOVERY" else "ИНЦИДЕНТ ЗАМЕНЁН" if event["type"] == "SUPERSEDED" else "АВАРИЯ"
+    title = _incident_title(event)
     evidence = event["evidence"]
     lines = [f"{title}: {robot} / {event['kind']} / {event['code']}", "",
-             f"Время события: {event['at']}",
+             f"Время события: {_msk(event['at'])}",
              f"Инцидент: {event['incident_id']}",
-             f"observed_at: {evidence.get('observed_at')}",
-             f"heartbeat_at: {evidence.get('heartbeat_at')}",
+             f"observed_at: {_msk(evidence.get('observed_at'))}",
+             f"heartbeat_at: {_msk(evidence.get('heartbeat_at'))}",
              f"Task: {evidence.get('task_state')} · kill switch: {evidence.get('kill_switch')}",
              f"Цикл: {evidence.get('cycle')} · последний код: {evidence.get('last_error_code')}", "",
              "Это локальное наблюдение V20/CC, не подтверждение FINAM FLAT, заявок или SLTP.",
@@ -397,7 +513,85 @@ def daily_event_id(now):
     return "daily:" + _daily_slot(now).isoformat()
 
 
-def daily_event(state, history, now, *, notification_status=None):
+def _daily_html(state, recent, displayed, active, suppressed, now, date,
+                notification_status, agent_status):
+    status = agent_status or {}
+    enabled = status.get("enabled")
+    receipt = status.get("receipt")
+    enabled_text = "UNKNOWN" if enabled is None else str(enabled).lower()
+    receipt_text = "UNKNOWN" if receipt is None else "present" if receipt else "absent"
+    agent_tone = "good" if enabled and receipt else "warn" if enabled else "muted"
+    monitor = state["robots"].get(MONITOR, {}).get("assessment")
+    monitor_id = state["robots"].get(MONITOR, {}).get("active_incident_id")
+    monitor_incident = state["incidents"].get(monitor_id) if monitor_id else None
+    monitor_tone = _assessment_tone(monitor, monitor_incident)
+    content = [
+        f'<div class="card"><div class="small">Control Center · 18:00 МСК</div>'
+        f'<h1>Ежедневный отчёт · {_h(date)}</h1>'
+        f'<p class="small">Сформирован: {_h(_msk(now))}; детерминированный код, без участия ИИ.</p>'
+        '<table class="summary"><tr><th>События за 24 ч</th><th>Активные инциденты</th><th>Email DISABLED/OUTBOX_FULL</th></tr>'
+        f'<tr><td>{len(recent)}</td><td>{len(active)}</td><td>{suppressed}</td></tr></table>'
+        f'<p class="small">daily notification={_h(notification_status)}</p></div>',
+        '<div class="card"><h2>Мониторинг и агент</h2><table>',
+    ]
+    if monitor:
+        content.append(f'<tr><th>Мониторинг</th><td>{_badge(monitor["kind"], monitor_tone)} '
+                       f'<span class="code">{_h(monitor["code"])}</span></td></tr>')
+    else:
+        content.append(f'<tr><th>Мониторинг</th><td>{_badge("НЕТ ДАННЫХ", "muted")}</td></tr>')
+    content.append(f'<tr><th>Агент</th><td>{_badge("agent_enabled=" + enabled_text, agent_tone)} '
+                   f'<span class="code">activation receipt={_h(receipt_text)}</span><br>'
+                   '<span class="small">Указано наличие receipt, не новая проверка активации.</span></td></tr></table></div>')
+    content.append('<div class="card"><h2>Состояние роботов</h2><table>'
+                   '<tr><th>Робот</th><th>Состояние / код</th><th>observed / heartbeat</th>'
+                   '<th>Task / kill switch</th><th>Cycle</th></tr>')
+    for robot in ROBOTS:
+        current = state["robots"].get(robot, {}).get("assessment")
+        label = _ROBOT_LABELS.get(robot, robot)
+        content.append(f'<tr><td><strong>{_h(label)}</strong><br><span class="small robot-id">{_h(robot)}</span></td>')
+        if not current:
+            content.append(f'<td>{_badge("НЕТ ДАННЫХ", "muted")}</td><td>—</td><td>—</td><td>—</td></tr>')
+            continue
+        incident_id = state["robots"].get(robot, {}).get("active_incident_id")
+        incident = state["incidents"].get(incident_id) if incident_id else None
+        tone = _assessment_tone(current, incident)
+        content.append(f'<td>{_badge(current["kind"], tone)}<br><span class="code">{_h(current["code"])}</span></td>'
+                       f'<td>{_h(_msk(current.get("observed_at")))}<br><span class="small">heartbeat: {_h(_msk(current.get("heartbeat_at")))}</span></td>'
+                       f'<td>{_h(current.get("task_state"))}<br>{_h(current.get("kill_switch"))}</td>'
+                       f'<td>{_h(current.get("cycle"))}</td></tr>')
+    content.append('</table></div><div class="card"><h2>Активные инциденты</h2>')
+    if not active:
+        content.append(f'<p>{_badge("НЕТ АКТИВНЫХ ИНЦИДЕНТОВ", "good")}</p>')
+    else:
+        content.append('<table><tr><th>Последнее наблюдение</th><th>Робот</th><th>Код</th><th>Count</th></tr>')
+        for incident in active:
+            tone = "bad" if incident.get("alerted") else "warn"
+            content.append(f'<tr><td>{_h(_msk(incident.get("last_seen")))}</td>'
+                           f'<td>{_h(_ROBOT_LABELS.get(incident["robot"], incident["robot"]))}</td>'
+                           f'<td>{_badge(incident["kind"], tone)}<br><span class="code">{_h(incident["code"])}</span></td>'
+                           f'<td>{_h(incident.get("count"))}</td></tr>')
+        content.append('</table>')
+    content.append('</div><div class="card"><h2>События за 24 часа</h2>')
+    if not displayed:
+        content.append('<p class="small">Нет событий.</p>')
+    else:
+        if len(displayed) < len(recent):
+            content.append(f'<p class="small">Показаны последние {len(displayed)} из {len(recent)}; полная история сохранена в JSONL.</p>')
+        content.append('<table><tr><th>Время</th><th>Тип</th><th>Робот</th><th>Код</th><th>Email</th></tr>')
+        for event in displayed:
+            tone = "bad" if event["type"] == "ALERT" else "good" if event["type"] == "RECOVERY" else \
+                "warn" if event["type"] in ("SUPERSEDED", "AGENT_REQUEST") else "muted"
+            content.append(f'<tr><td>{_h(_msk(event["at"]))}</td><td>{_badge(event["type"], tone)}</td>'
+                           f'<td>{_h(_ROBOT_LABELS.get(event["robot"], event["robot"]))}</td>'
+                           f'<td class="code">{_h(event["kind"])}<br>{_h(event["code"])}</td>'
+                           f'<td>{_h(event.get("notification_status"))}</td></tr>')
+        content.append('</table>')
+    content.append('</div><div class="card small">Позиции, заявки, SLTP и финансовый результат отчётом не подтверждаются.'
+                   '<br>Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось.</div>')
+    return _email_page(f"Control Center · Daily {date}", "".join(content))
+
+
+def daily_event(state, history, now, *, notification_status=None, agent_status=None, include_html=False):
     date = _daily_slot(now).isoformat()
     state["daily_enqueued_date"] = date
     state["daily_delivery"] = None
@@ -408,42 +602,66 @@ def daily_event(state, history, now, *, notification_status=None):
     suppressed = (sum(event.get("notification_status") in ("DISABLED", "OUTBOX_FULL") for event in recent)
                   + int(notification_status in ("DISABLED", "OUTBOX_FULL")))
     displayed = recent[-MAX_DAILY_EVENTS:]
+    status = agent_status or {}
+    enabled = status.get("enabled")
+    receipt = status.get("receipt")
+    enabled_text = "UNKNOWN" if enabled is None else str(enabled).lower()
+    receipt_text = "UNKNOWN" if receipt is None else "present" if receipt else "absent"
+    monitor = state["robots"].get(MONITOR, {}).get("assessment")
+    monitor_text = f"{monitor['kind']} / {monitor['code']}" if monitor else "НЕТ ДАННЫХ"
     lines = [f"Control Center — ежедневный отчёт за {date} (18:00 МСК)", "",
-             f"Сформирован: {utc_text(now)}; событий за 24 ч: {len(recent)}; активных инцидентов: {len(active)}; email DISABLED/OUTBOX_FULL: {suppressed}",
-             "Отчёт сформирован детерминированным кодом, без участия ИИ.", ""]
+             f"Сформирован: {_msk(now)}; событий за 24 ч: {len(recent)}; активных инцидентов: {len(active)}; email DISABLED/OUTBOX_FULL: {suppressed}",
+             "Отчёт сформирован детерминированным кодом, без участия ИИ.",
+             f"Мониторинг: {monitor_text}",
+             f"Агент: agent_enabled={enabled_text}; activation receipt={receipt_text}", ""]
     for robot in ROBOTS:
         current = state["robots"].get(robot, {}).get("assessment")
         if not current:
             lines.append(f"{robot}: НЕТ ДАННЫХ")
             continue
         lines.extend([f"{robot}: {current['kind']} / {current['code']}",
-                      f"  observed_at={current.get('observed_at')} heartbeat_at={current.get('heartbeat_at')}",
+                      f"  observed_at={_msk(current.get('observed_at'))} heartbeat_at={_msk(current.get('heartbeat_at'))}",
                       f"  Task={current.get('task_state')} switch={current.get('kill_switch')} cycle={current.get('cycle')}"])
-    lines.extend(["", "Инциденты за 24 часа:"])
+    lines.extend(["", "Активные инциденты:"])
+    if not active:
+        lines.append("  нет")
+    for incident in active:
+        lines.append(f"  {_msk(incident['last_seen'])} {incident['robot']} {incident['kind']} "
+                     f"{incident['code']} count={incident['count']}")
+    lines.extend(["", "События за 24 часа:"])
     if not recent:
         lines.append("  нет")
     if len(displayed) < len(recent):
         lines.append(f"  Показаны последние {len(displayed)} из {len(recent)}; полная история сохранена в JSONL.")
     for event in displayed:
         suffix = " email=" + event["notification_status"] if event.get("notification_status") else ""
-        lines.append(f"  {event['at']} {event['type']} {event['robot']} {event['kind']} {event['code']}{suffix}")
+        lines.append(f"  {_msk(event['at'])} {event['type']} {event['robot']} {event['kind']} {event['code']}{suffix}")
     lines.extend(["", "Позиции, заявки, SLTP и финансовый результат этим отчётом не подтверждаются.",
                   "Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось."])
-    return {"event_id": daily_event_id(now), "type": "DAILY", "robot": MONITOR,
-            "incident_id": None, "kind": "DAILY", "code": "DAILY_18_MSK",
-            "at": utc_text(now), "subject": f"CC Daily {date}",
-            "body": "\n".join(lines) + "\n", "notification_status": notification_status}
+    result = {"event_id": daily_event_id(now), "type": "DAILY", "robot": MONITOR,
+              "incident_id": None, "kind": "DAILY", "code": "DAILY_18_MSK",
+              "at": utc_text(now), "subject": f"CC Daily {date}",
+              "body": "\n".join(lines) + "\n", "notification_status": notification_status}
+    if include_html:
+        result["body_html"] = _daily_html(state, recent, displayed, active, suppressed, now, date,
+                                         notification_status, agent_status)
+    return result
 
 
 def notification(event, now):
     if event["type"] == "DAILY":
         subject, body = event["subject"], event["body"]
+        body_html = event.get("body_html")
     else:
         subject, body = incident_mail(event)
+        body_html = _incident_html(event)
     safe_id = event["event_id"].replace(":", "-")
-    return {"schema_id": OUTBOX_SCHEMA, "event_id": event["event_id"], "type": event["type"],
-            "subject": subject, "body": body, "queued_at": utc_text(now), "attempts": 0,
-            "message_id": safe_id + "@control-center.local"}
+    result = {"schema_id": OUTBOX_SCHEMA, "event_id": event["event_id"], "type": event["type"],
+              "subject": subject, "body": body, "queued_at": utc_text(now), "attempts": 0,
+              "message_id": safe_id + "@control-center.local"}
+    if body_html is not None:
+        result["body_html"] = body_html
+    return result
 
 
 def plan_notifications(root, events, *, enabled=True, reserved=()):
@@ -531,6 +749,8 @@ def smtp_deliver(policy, document, *, smtp_factory=None, timeout=15):
     message["Subject"] = document["subject"]
     message["Message-ID"] = "<" + document["message_id"] + ">"
     message.set_content(document["body"], subtype="plain", charset="utf-8")
+    if document.get("body_html") is not None:
+        message.add_alternative(document["body_html"], subtype="html", charset="utf-8")
     factory = smtp_factory
     if factory is None:
         factory = smtplib.SMTP_SSL if policy["security"] == "ssl" else smtplib.SMTP
