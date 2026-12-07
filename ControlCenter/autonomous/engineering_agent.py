@@ -388,6 +388,17 @@ def advance_phase(requests_root, path, expected, following, updates=None):
         return request
 
 
+def publish_cancelled(requests_root, path):
+    with cancel_gate(requests_root) as acquired:
+        if not acquired:
+            raise ValueError("ENGINEERING_REQUEST_LOCK_BUSY")
+        marker = Path(requests_root) / "cancel-pending" / path.name
+        if not marker.exists():
+            return False
+        apply_cancel_marker(requests_root, marker, finish_running=True)
+        return True
+
+
 def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=True):
     requests_root = Path(requests_root)
     with file_gate(requests_root.parent / "agent.lock") as acquired:
@@ -453,7 +464,10 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 request = advance_phase(requests_root, path, "KIMI_STARTED", "PR_VERIFY", {"pr_url": None})
                 if request["status"] != "RUNNING":
                     return result_of(request)
-                published = publish_incident(policy, incident, request)
+                if publish_cancelled(requests_root, path):
+                    return result_of(read_json(path))
+                published = publish_incident(policy, incident, request,
+                    cancel_check=lambda _: publish_cancelled(requests_root, path))
                 wait_for_ci(policy, published["head_sha"])
                 pr_url = published["url"]
                 def host_pr_command(policy, incident, executable, arguments, timeout, name):

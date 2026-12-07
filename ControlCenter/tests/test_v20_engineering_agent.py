@@ -132,7 +132,7 @@ def test_worker_completes_pr_through_host_publisher(tmp_path, monkeypatch):
     outputs = []
     url = "https://github.com/" + worker.UPSTREAM + "/pull/123"
     monkeypatch.setattr(worker, "sandbox_command", lambda *args: {"code": 0, "stdout": b"PR_REQUEST_READY", "stderr": b""})
-    monkeypatch.setattr(worker, "publish_incident", lambda *args: outputs.append("publish") or {"url": url, "head_sha": "1" * 40})
+    monkeypatch.setattr(worker, "publish_incident", lambda *args, **kwargs: outputs.append("publish") or {"url": url, "head_sha": "1" * 40})
     monkeypatch.setattr(worker, "wait_for_ci", lambda *args: outputs.append("wait") or True)
     def verified(policy, incident, pr_url, request_id, **kwargs):
         outputs.append("verify")
@@ -414,6 +414,68 @@ def test_reconstruct_changes_does_not_trust_agent_git_config(tmp_path):
     assert (clean / ".git" / "config").read_text() == "host-controlled"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows case-only metadata rename required")
+def test_publisher_case_variant_git_metadata_is_not_copied(tmp_path):
+    source = tmp_path / "source"
+    clean = tmp_path / "clean"
+    (source / ".git" / "hooks").mkdir(parents=True)
+    (clean / ".git").mkdir(parents=True)
+    (source / ".git" / "config").write_text("untrusted-agent-config")
+    (source / ".git" / "hooks" / "pre-push").write_text("synthetic-not-executed")
+    (clean / ".git" / "config").write_text("host-controlled")
+    (source / "changed.txt").write_text("new")
+    (clean / "changed.txt").write_text("old")
+    (source / ".git").rename(source / ".GIT")
+    publisher.reconstruct_changes(source, clean)
+    assert (clean / "changed.txt").read_text() == "new"
+    assert (clean / ".git" / "config").read_text() == "host-controlled"
+    assert not (clean / ".git" / "hooks" / "pre-push").exists()
+
+
+def test_git_host_pins_empty_hooks_for_every_operation(tmp_path, monkeypatch):
+    calls = []
+    def command(policy, executable, arguments, cwd, timeout):
+        calls.append(arguments)
+        return {"code": 0, "stdout": b"", "stderr": b""}
+    monkeypatch.setattr(publisher, "host_command", command)
+    publisher.git_host(policy(tmp_path), ["rev-parse", "HEAD"], tmp_path)
+    assert calls[0][0] == "-c"
+    assert calls[0][1].startswith("core.hooksPath=")
+    assert calls[0][1].endswith("empty-hooks")
+    assert calls[0][2:] == ["rev-parse", "HEAD"]
+
+
+@pytest.mark.parametrize("cancel_at", ["before_clone", "before_push", "before_pr_create"])
+def test_publish_cancel_checkpoints_stop_external_writes(tmp_path, monkeypatch, cancel_at):
+    branch = publisher.validate_branch("a" * 24)
+    base = "1" * 40
+    monkeypatch.setattr(publisher, "verify_host_github", lambda policy: True)
+    monkeypatch.setattr(publisher, "source_info", lambda *args: {"branch": branch, "upstream_main": base})
+    monkeypatch.setattr(publisher, "reconstruct_changes", lambda *args: None)
+    calls = []
+    def git(policy, arguments, cwd, accepted=(0,)):
+        calls.append(arguments)
+        if "clone" in arguments:
+            (cwd / ("a" * 24) / ".git").mkdir(parents=True)
+        if arguments[:2] == ["diff", "--cached"] and arguments[-1] == "--quiet":
+            return {"code": 1, "stdout": b"", "stderr": b""}
+        return {"code": 0, "stdout": b"3" * 40, "stderr": b""}
+    monkeypatch.setattr(publisher, "git_host", git)
+    monkeypatch.setattr(publisher, "host_json", lambda *args, **kwargs: {"login": "alkospacer123", "id": 42})
+    monkeypatch.setattr(publisher, "host_command", lambda *args: (_ for _ in ()).throw(AssertionError("cancelled PR must not be created")))
+    def cancelled(name):
+        return name == cancel_at
+    with pytest.raises(ValueError, match="CANCELLED_BY_RECOVERY"):
+        publisher.publish_incident(policy(tmp_path), tmp_path,
+            {"request_id": "a" * 24, "branch": branch, "upstream_main": base}, cancel_check=cancelled)
+    if cancel_at == "before_clone":
+        assert calls == []
+    elif cancel_at == "before_push":
+        assert not any("push" in arguments for arguments in calls)
+    else:
+        assert any("push" in arguments for arguments in calls)
+
+
 @pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows NTFS junction required")
 def test_publisher_rejects_junctioned_git_metadata(tmp_path):
     source = tmp_path / "source"
@@ -459,7 +521,7 @@ def test_prepare_source_clones_main_and_creates_incident_branch(tmp_path, monkey
     calls = []
     def git(policy, arguments, cwd, accepted=(0,)):
         calls.append(arguments)
-        if arguments[0] == "clone":
+        if "clone" in arguments:
             (cwd / "source" / ".git").mkdir(parents=True)
         return {"code": 0, "stdout": (base + "\n").encode(), "stderr": b""}
     monkeypatch.setattr(publisher, "git_host", git)
@@ -488,7 +550,7 @@ def test_publish_incident_reconstructs_clean_branch_and_draft_pr(tmp_path, monke
         else {"permissions": {"pull": True, "push": True}}))
     pushes = []
     def git(policy, arguments, cwd, accepted=(0,)):
-        if arguments[0] == "clone":
+        if "clone" in arguments:
             (cwd / request_id / ".git").mkdir(parents=True)
             (cwd / request_id / "fix.txt").write_text("old")
         if "push" in arguments:

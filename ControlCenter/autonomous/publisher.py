@@ -89,6 +89,8 @@ def verify_host_github(policy):
 
 
 def git_host(policy, arguments, cwd, *, accepted=(0,)):
+    hooks = Path(policy["publisher_home"]) / "empty-hooks"
+    arguments = ["-c", "core.hooksPath=" + str(hooks), *arguments]
     result = host_command(policy, policy["git_executable"], arguments, cwd, 300)
     if result["code"] not in accepted:
         raise ValueError("PUBLISH_GIT_FAILED_" + arguments[0].replace("-", "_").upper())
@@ -158,17 +160,17 @@ def manifest(root):
     for current, directories, files in os.walk(root, followlinks=False):
         current = Path(current)
         for name in directories:
-            if name == ".git":
+            if name.casefold() == ".git":
                 continue
             path = current / name
             info = os.lstat(path)
             if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & 0x400:
                 raise ValueError("PUBLISH_TREE_REPARSE")
-        directories[:] = [name for name in directories if name != ".git"]
+        directories[:] = [name for name in directories if name.casefold() != ".git"]
         for name in files:
             path = current / name
             relative = path.relative_to(root)
-            if ".git" in relative.parts or ".." in relative.parts:
+            if any(part.casefold() == ".git" for part in relative.parts) or ".." in relative.parts:
                 raise ValueError("PUBLISH_PATH_INVALID")
             info = os.lstat(path)
             if not stat.S_ISREG(info.st_mode) or info.st_file_attributes & 0x400:
@@ -204,7 +206,12 @@ def reconstruct_changes(source, clean):
                 destination.unlink()
 
 
-def publish_incident(policy, incident, request):
+def publish_incident(policy, incident, request, *, cancel_check=None):
+    def checkpoint(name):
+        if cancel_check is not None and cancel_check(name):
+            raise ValueError("CANCELLED_BY_RECOVERY")
+
+    checkpoint("before_clone")
     verify_host_github(policy)
     info = source_info(incident, request["request_id"])
     if info["upstream_main"] != request.get("upstream_main") or info["branch"] != request.get("branch"):
@@ -225,13 +232,13 @@ def publish_incident(policy, incident, request):
         raise ValueError("ENGINEERING_NO_CHANGES")
     user = host_json(policy, "user", "USER")
     email = str(user["id"]) + "+" + user["login"] + "@users.noreply.github.com"
-    hooks = Path(policy["publisher_home"]) / "empty-hooks"
     git_host(policy, ["-c", "user.name=" + user["login"], "-c", "user.email=" + email,
-                      "-c", "core.hooksPath=" + str(hooks), "commit", "-m",
-                      "Engineering incident " + request["request_id"]], clean)
+                      "commit", "-m", "Engineering incident " + request["request_id"]], clean)
     head_sha = git_host(policy, ["rev-parse", "HEAD"], clean)["stdout"].decode().strip()
+    checkpoint("before_push")
     git_host(policy, ["-c", "remote.origin.mirror=false", "-c", "push.default=simple",
                       *push_arguments(branch)], clean)
+    checkpoint("before_pr_create")
     body = clean / "publisher-pr.md"
     body.write_text("# Engineering incident " + request["request_id"] + "\n\n"
                     "Base: `" + request["upstream_main"] + "`\n"
