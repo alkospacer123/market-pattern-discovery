@@ -185,6 +185,16 @@ def manifest(root):
 def reconstruct_changes(source, clean):
     source_files = manifest(source)
     clean_files = manifest(clean)
+    for key in set(source_files) | set(clean_files):
+        source_entry = source_files.get(key)
+        clean_entry = clean_files.get(key)
+        relative = source_entry[0] if source_entry else clean_entry[0]
+        if not any(part.casefold() == ".github" for part in relative.parts):
+            continue
+        if (source_entry is None or clean_entry is None
+                or source_entry[1] != clean_entry[1]
+                or source_entry[0].as_posix() != clean_entry[0].as_posix()):
+            raise ValueError("PUBLISH_GITHUB_METADATA_FORBIDDEN")
     for key in sorted(set(source_files) | set(clean_files)):
         source_entry = source_files.get(key)
         clean_entry = clean_files.get(key)

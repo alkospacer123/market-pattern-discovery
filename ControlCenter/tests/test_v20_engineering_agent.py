@@ -414,6 +414,93 @@ def test_reconstruct_changes_does_not_trust_agent_git_config(tmp_path):
     assert (clean / ".git" / "config").read_text() == "host-controlled"
 
 
+def github_metadata_trees(tmp_path):
+    source = tmp_path / "source"
+    clean = tmp_path / "clean"
+    (source / ".git").mkdir(parents=True)
+    (clean / ".git").mkdir(parents=True)
+    (clean / ".git" / "config").write_text("host-controlled")
+    workflow = Path(".github/workflows/monitor.yml")
+    (source / workflow).parent.mkdir(parents=True)
+    (clean / workflow).parent.mkdir(parents=True)
+    (source / workflow).write_text("on: pull_request\n")
+    (clean / workflow).write_text("on: pull_request\n")
+    return source, clean
+
+
+@pytest.mark.parametrize("scenario", ["modify", "delete", "add"])
+def test_publisher_rejects_github_workflow_and_local_action_changes(tmp_path, scenario):
+    source, clean = github_metadata_trees(tmp_path)
+    workflow = Path(".github/workflows/monitor.yml")
+    if scenario == "modify":
+        (source / workflow).write_text("on: pull_request_target\n")
+    elif scenario == "delete":
+        (source / workflow).unlink()
+    else:
+        action = source / ".github/actions/local/action.yml"
+        action.parent.mkdir(parents=True)
+        action.write_text("name: untrusted\n")
+    with pytest.raises(ValueError, match="PUBLISH_GITHUB_METADATA_FORBIDDEN"):
+        publisher.reconstruct_changes(source, clean)
+    assert (clean / workflow).read_text() == "on: pull_request\n"
+    assert not (clean / ".github/actions/local/action.yml").exists()
+    assert (clean / ".git/config").read_text() == "host-controlled"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows case-only metadata rename required")
+def test_publisher_rejects_case_only_github_rename_with_unchanged_content(tmp_path):
+    source, clean = github_metadata_trees(tmp_path)
+    (source / ".github").rename(source / ".GITHUB")
+    with pytest.raises(ValueError, match="PUBLISH_GITHUB_METADATA_FORBIDDEN"):
+        publisher.reconstruct_changes(source, clean)
+    assert (clean / ".github/workflows/monitor.yml").read_text() == "on: pull_request\n"
+    assert (clean / ".git/config").read_text() == "host-controlled"
+
+
+def test_publisher_allows_ordinary_fix_with_unchanged_github_metadata(tmp_path):
+    source, clean = github_metadata_trees(tmp_path)
+    (source / "fix.txt").write_text("new")
+    (clean / "fix.txt").write_text("old")
+    publisher.reconstruct_changes(source, clean)
+    assert (clean / "fix.txt").read_text() == "new"
+    assert (clean / ".github/workflows/monitor.yml").read_text() == "on: pull_request\n"
+    assert (clean / ".git/config").read_text() == "host-controlled"
+
+
+def test_publish_incident_rejects_github_changes_before_push_or_pr(tmp_path, monkeypatch):
+    incident = tmp_path / "incident"
+    incident.mkdir()
+    source = incident / "source"
+    (source / ".git").mkdir(parents=True)
+    (source / ".github/workflows").mkdir(parents=True)
+    (source / ".github/workflows/monitor.yml").write_text("on: pull_request_target\n")
+    request_id = "a" * 24
+    base = "1" * 40
+    branch = publisher.validate_branch(request_id)
+    (incident / "source-info.json").write_text(json.dumps({
+        "schema_id": "cc.v20.engineering-source.v1", "request_id": request_id,
+        "branch": branch, "upstream_main": base}))
+    monkeypatch.setattr(publisher, "verify_host_github", lambda policy: True)
+    monkeypatch.setattr(publisher, "host_json", lambda *args, **kwargs: {"login": "alkospacer123", "id": 42})
+    monkeypatch.setattr(publisher, "host_command", lambda *args: (_ for _ in ()).throw(AssertionError("forbidden PR creation")))
+    calls = []
+    def git(policy, arguments, cwd, accepted=(0,)):
+        calls.append(arguments)
+        if "clone" in arguments:
+            clean = Path(policy["publisher_work"]) / request_id
+            (clean / ".git").mkdir(parents=True)
+            (clean / ".github/workflows").mkdir(parents=True)
+            (clean / ".github/workflows/monitor.yml").write_text("on: pull_request\n")
+        return {"code": 0, "stdout": b"3" * 40 + b"\n", "stderr": b""}
+    monkeypatch.setattr(publisher, "git_host", git)
+    with pytest.raises(ValueError, match="PUBLISH_GITHUB_METADATA_FORBIDDEN"):
+        publisher.publish_incident(policy(tmp_path), incident,
+            {"request_id": request_id, "upstream_main": base, "branch": branch})
+    assert [arguments[0] for arguments in calls] == ["clone", "switch"]
+    clean = tmp_path / "publisher-work" / request_id
+    assert (clean / ".github/workflows/monitor.yml").read_text() == "on: pull_request\n"
+
+
 @pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows case-only metadata rename required")
 def test_publisher_case_variant_git_metadata_is_not_copied(tmp_path):
     source = tmp_path / "source"
