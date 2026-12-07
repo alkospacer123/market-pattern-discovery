@@ -1,6 +1,6 @@
 # V20 Control Center — autonomous monitoring and engineering
 
-Status: **Stage-1 files installed on Intel (20/20 identities); SMTP DELIVERY PASS confirmed by owner; Tasks PREVIEW defines :07/:37 and daily 18:00 MSK; existing non-admin ccpanel enabled with unchanged groups, but Register failed with password expired (0x80070532), automatic rollback removed the new monitor, no diagnostics/receipt/new Tasks remain; agent_enabled=false; agent not activated**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and next password-reset gate are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
+Status: **Stage-1 files installed on Intel (20/20 identities); SMTP DELIVERY PASS confirmed by owner; ccpanel password remediation PASS with PasswordNeverExpires=true, Enabled/non-admin/groups preserved; previous failed Register was rolled back, retry after reset has not started, no new Tasks/receipt; Tasks PREVIEW remains :07/:37 and daily 18:00 MSK; agent_enabled=false; agent not activated**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and next registration gate are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
 
 ## Boundaries
 
