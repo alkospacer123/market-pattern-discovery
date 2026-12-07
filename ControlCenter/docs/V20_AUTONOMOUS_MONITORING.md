@@ -1,6 +1,6 @@
 # V20 Control Center — autonomous monitoring and engineering
 
-Status: **SOURCE candidate; not installed; no Tasks registered; agent not activated; SMTP not configured**.
+Status: **Stage-1 files installed on Intel 07.12.2026 (20/20 identities); no Tasks registered; email/agent disabled; agent not activated; SMTP not configured**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and rollout limits are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
 
 ## Boundaries
 
