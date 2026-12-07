@@ -72,7 +72,7 @@ need (-not (Get-LocalGroupMember -Group $adminGroup | Where-Object {$_.SID.Value
 $monitorPrincipal=New-ScheduledTaskPrincipal -UserId $monitorUser -LogonType Password -RunLevel Highest
 $diagnosticsPrincipal=New-ScheduledTaskPrincipal -UserId $diagnosticsUser -LogonType Password -RunLevel Limited
 $monitorTask=New-ScheduledTask -Action $monitorAction -Trigger @($periodic,$periodicSecond,$daily) -Principal $monitorPrincipal -Settings $monitorSettings -Description 'CC-only READONLY checks, SMTP alerts and daily 18:00 MSK report; no V20/FINAM/Task mutations'
-$diagnosticsTask=New-ScheduledTask -Action $diagnosticsAction -Principal $diagnosticsPrincipal -Settings $diagnosticsSettings -Description 'On-demand AppContainer engineering worker; upstream read-only and fork-only PRs'
+$diagnosticsTask=New-ScheduledTask -Action $diagnosticsAction -Principal $diagnosticsPrincipal -Settings $diagnosticsSettings -Description 'On-demand AppContainer engineering worker; host publisher, incident branches only, no main writes'
 $monitorCreated=$false
 $diagnosticsCreated=$false
 try{

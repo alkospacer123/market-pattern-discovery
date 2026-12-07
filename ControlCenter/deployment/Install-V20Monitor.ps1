@@ -165,7 +165,7 @@ foreach($row in $rows){
 $monitorData=Join-Path $root 'data\monitoring'
 $engineering=Join-Path $root 'data\engineering'
 $privatePolicy=Join-Path $root 'data\private\v20-monitor-policy.json'
-foreach($folder in @($monitorData,(Join-Path $monitorData 'history'),(Join-Path $monitorData 'outbox'),$engineering,(Join-Path $engineering 'requests'),(Join-Path $engineering 'incidents'),(Join-Path $engineering 'home'))){
+foreach($folder in @($monitorData,(Join-Path $monitorData 'history'),(Join-Path $monitorData 'outbox'),$engineering,(Join-Path $engineering 'requests'),(Join-Path $engineering 'incidents'),(Join-Path $engineering 'home'),(Join-Path $engineering 'publisher-home'),(Join-Path $engineering 'publisher-work'))){
     if(-not (Test-Path -LiteralPath $folder)){New-Item -ItemType Directory -Path $folder -Force|Out-Null}
 }
 if(-not (Test-Path -LiteralPath $privatePolicy)){

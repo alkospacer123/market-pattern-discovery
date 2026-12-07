@@ -198,7 +198,7 @@ def _directory_size(path):
 def run_appcontainer(profile, executable, arguments, working_directory, stdout_path,
                      stderr_path, *, capabilities=(), timeout_seconds=600,
                      python_executable=None, child_script=None, max_working_bytes=8 * 1024 ** 3,
-                     additional_watch_limits=()):
+                     additional_watch_limits=(), environment=None):
     kernel, advapi = _api()
     package = w.LPVOID()
     capability_data = []
@@ -265,6 +265,14 @@ def run_appcontainer(profile, executable, arguments, working_directory, stdout_p
             [python_executable, "-I", "-B", child, str(runner)]))
         information = PROCESS_INFORMATION()
         environment_block = None
+        if environment is not None:
+            if (type(environment) is not dict
+                    or any(type(key) is not str or type(value) is not str or not key
+                           or "=" in key or "\0" in key or "\0" in value
+                           for key, value in environment.items())):
+                raise ValueError("APPCONTAINER_ENVIRONMENT_INVALID")
+            text = "\0".join(key + "=" + value for key, value in sorted(environment.items())) + "\0\0"
+            environment_block = ctypes.create_unicode_buffer(text, len(text) + 1)
         kernel.CreateProcessW.argtypes = [w.LPCWSTR, w.LPWSTR, w.LPVOID, w.LPVOID, w.BOOL,
             w.DWORD, w.LPVOID, w.LPCWSTR, ctypes.POINTER(STARTUPINFOEX),
             ctypes.POINTER(PROCESS_INFORMATION)]

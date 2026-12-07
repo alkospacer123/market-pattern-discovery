@@ -18,6 +18,7 @@ FILES = {
     "autonomous/sandbox_child.py": "autonomous/sandbox_child.py",
     "autonomous/engineering_agent.py": "autonomous/engineering_agent.py",
     "autonomous/engineering_agent.md": "autonomous/engineering_agent.md",
+    "autonomous/publisher.py": "autonomous/publisher.py",
     "autonomous/agent-policy.json": "autonomous/agent-policy.json",
     "autonomous/kimi-config.toml": "autonomous/kimi-config.toml",
     "autonomous/isolation_probe.py": "autonomous/isolation_probe.py",

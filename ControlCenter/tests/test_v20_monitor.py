@@ -320,9 +320,10 @@ def test_activation_requires_all_hashes_and_checks(tmp_path):
     from autonomous.activation import CHECKS, digest, validate_activation
     names = {"policy_sha256": "agent-policy.json", "worker_sha256": "engineering_agent.py",
              "sandbox_sha256": "sandbox.py", "child_sha256": "sandbox_child.py",
-             "prompt_sha256": "engineering_agent.md"}
-    value = {"schema_id": "cc.v20.engineering-activation.v1", "approved": True,
-             "upstream_push": False, "fork_push": True, "appcontainer_sid": "S-1-15-2-1-2-3-4",
+             "prompt_sha256": "engineering_agent.md", "publisher_sha256": "publisher.py"}
+    value = {"schema_id": "cc.v20.engineering-activation.v2", "approved": True,
+             "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
+             "appcontainer_sid": "S-1-15-2-1-2-3-4",
              "isolation_checks": {key: True for key in CHECKS}}
     for key, name in names.items():
         (tmp_path / name).write_text(name)
@@ -384,12 +385,13 @@ def test_agent_activation_imports_from_installed_sibling_layout(tmp_path):
     autonomous = tmp_path / "autonomous"
     autonomous.mkdir()
     (autonomous / "activation.py").write_text((Path(__file__).parents[1] / "autonomous" / "activation.py").read_text())
-    value = {"schema_id": "cc.v20.engineering-activation.v1", "approved": True,
-             "upstream_push": False, "fork_push": True, "appcontainer_sid": "S-1-15-2-1-2-3-4",
+    value = {"schema_id": "cc.v20.engineering-activation.v2", "approved": True,
+             "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
+             "appcontainer_sid": "S-1-15-2-1-2-3-4",
              "isolation_checks": {key: True for key in CHECKS}}
     for key, name in (("policy_sha256", "agent-policy.json"), ("worker_sha256", "engineering_agent.py"),
                       ("sandbox_sha256", "sandbox.py"), ("child_sha256", "sandbox_child.py"),
-                      ("prompt_sha256", "engineering_agent.md")):
+                      ("prompt_sha256", "engineering_agent.md"), ("publisher_sha256", "publisher.py")):
         (autonomous / name).write_text(name)
         value[key] = digest(autonomous / name)
     receipt = tmp_path / "activation.json"

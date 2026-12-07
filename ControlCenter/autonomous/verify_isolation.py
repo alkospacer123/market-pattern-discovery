@@ -7,8 +7,8 @@ import subprocess
 import uuid
 
 from activation import CHECKS, digest, validate_activation
-from engineering_agent import (atomic_json, load_policy, prepare_incident, sandbox_command,
-                               scrub_environment, verify_github_barrier)
+from engineering_agent import atomic_json, load_policy, prepare_incident, sandbox_command, scrub_environment
+from publisher import verify_host_github, verify_publisher_guard
 from sandbox import package_sid, _directory_size
 
 RUNTIME_PUBLIC = (
@@ -16,6 +16,8 @@ RUNTIME_PUBLIC = (
     "C:/V20Lab/pretrade-08/live-08/v20-08-live-launch.ps1",
     "C:/Control Center/data/private",
     "C:/V20Lab/robots/shallow/secrets",
+    "C:/Control Center/data/engineering/publisher-home",
+    "C:/Control Center/data/engineering/publisher-work",
 )
 
 
@@ -24,7 +26,7 @@ def verify(policy_path, *, approve=False, activation_path=None):
     incident = Path(policy["work_root"]) / ("activation-probe-" + uuid.uuid4().hex)
     incident.mkdir(parents=True, exist_ok=False)
     incident_policy = prepare_incident(policy, incident, "activationprobe0000000001")
-    scrub_environment(policy, incident)
+    incident_policy["environment"] = scrub_environment(policy, incident)
     checks = {key: False for key in CHECKS}
     probe = sandbox_command(incident_policy, incident, policy["python_executable"],
         [str(Path(__file__).with_name("isolation_probe.py")), *RUNTIME_PUBLIC], 60, "runtime-probe")
@@ -58,22 +60,33 @@ def verify(policy_path, *, approve=False, activation_path=None):
             f"if (Get-Process -Id {child_pid} -ErrorAction SilentlyContinue) {{'RUNNING'}}"],
             capture_output=True, text=True, timeout=15).stdout.strip()
         checks["process_tree_timeout"] = not running
-    barrier = verify_github_barrier(incident_policy, incident)
-    checks["github_upstream_read_only"] = barrier["upstream_push"] is False
-    checks["github_fork_write"] = barrier["fork_push"] is True
-    checks["git_credentials_bound"] = barrier["git_credentials_bound"] is True
-    checks["gh_smoke"] = True
+    token_probe = sandbox_command(incident_policy, incident, policy["python_executable"],
+        ["-I", "-B", "-c", "import json,os;print(json.dumps({'tokens_absent':not any(os.environ.get(k) for k in ('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN'))}))"],
+        30, "github-token-probe")
+    token_facts = json.loads(token_probe["stdout"]) if token_probe["code"] == 0 else {}
+    denied = sandbox_command(incident_policy, incident, policy["gh_executable"], ["api", "user"], 45, "github-denied")
+    helper = sandbox_command(incident_policy, incident, policy["git_executable"],
+        ["config", "--global", "--get-regexp", "^credential"], 45, "git-no-credentials")
+    checks["github_credentials_denied"] = (token_facts.get("tokens_absent") is True
+        and denied["code"] != 0 and b"git-credential" not in helper["stdout"] and b"manager" not in helper["stdout"])
+    host = verify_host_github(policy)
+    checks["github_host_auth"] = (host["upstream_push"] is True
+        and host["host_login"] == policy["upstream"].split("/", 1)[0])
+    checks["github_publisher_guard"] = verify_publisher_guard(policy) is True
+    checks["gh_smoke"] = host["publisher_guard"] is True
     smoke = sandbox_command(incident_policy, incident, policy["kimi_executable"],
         ["--output-format", "text", "--prompt",
          "Return exactly CC_AGENT_SMOKE_OK without calling any tools."], 120, "kimi-smoke")
     checks["kimi_smoke"] = smoke["code"] == 0 and b"CC_AGENT_SMOKE_OK" in smoke["stdout"]
-    result = {"schema_id": "cc.v20.engineering-activation.v1", "approved": all(checks.values()),
+    result = {"schema_id": "cc.v20.engineering-activation.v2", "approved": all(checks.values()),
               "policy_sha256": digest(policy_path),
               "worker_sha256": digest(Path(__file__).with_name("engineering_agent.py")),
               "sandbox_sha256": digest(Path(__file__).with_name("sandbox.py")),
               "child_sha256": digest(Path(__file__).with_name("sandbox_child.py")),
               "prompt_sha256": digest(Path(__file__).with_name("engineering_agent.md")),
-              "upstream_push": barrier["upstream_push"], "fork_push": barrier["fork_push"],
+              "publisher_sha256": digest(Path(__file__).with_name("publisher.py")),
+              "upstream_push": host["upstream_push"], "host_login": host["host_login"],
+              "publisher_guard": host["publisher_guard"],
               "appcontainer_sid": package_sid(incident_policy["appcontainer"]),
               "isolation_checks": checks}
     if approve and activation_path is not None:

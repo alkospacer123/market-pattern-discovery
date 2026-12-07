@@ -109,6 +109,7 @@ jobs:
               'ControlCenter/autonomous/sandbox_child.py',
               'ControlCenter/autonomous/engineering_agent.py',
               'ControlCenter/autonomous/engineering_agent.md',
+              'ControlCenter/autonomous/publisher.py',
               'ControlCenter/autonomous/agent-policy.json',
               'ControlCenter/autonomous/kimi-config.toml',
               'ControlCenter/autonomous/isolation_probe.py',
@@ -135,7 +136,7 @@ jobs:
               'ControlCenter/STATUS.md',
           }
           monitoring_scope=monitoring_code|monitoring_docs|{'.github/workflows/controlcenter-docs-only.yml'}
-          assert len(monitoring_code)==27 and len(monitoring_scope)==33
+          assert len(monitoring_code)==28 and len(monitoring_scope)==34
           active_source=active_source|monitoring_code
           pg10_2_paths={
               '.github/workflows/controlcenter-docs-only.yml',

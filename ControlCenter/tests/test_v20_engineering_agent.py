@@ -2,13 +2,15 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
 import pytest
 
 from autonomous import engineering_agent as worker
-from autonomous.activation import CHECKS, digest
+from autonomous import publisher
+from autonomous.activation import CHECKS, SCHEMA, digest
 from cc import v20_monitor as mon
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
@@ -16,14 +18,12 @@ NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
 
 def activation_file(tmp_path):
     root = Path(worker.__file__).parent
-    value = {"schema_id": "cc.v20.engineering-activation.v1", "approved": True,
-             "upstream_push": False, "fork_push": True, "appcontainer_sid": "S-1-15-2-1-2-3-4",
-             "isolation_checks": {key: True for key in CHECKS}}
-    for key, name in (("policy_sha256", "agent-policy.json"),
-                      ("worker_sha256", "engineering_agent.py"),
-                      ("sandbox_sha256", "sandbox.py"),
-                      ("child_sha256", "sandbox_child.py"),
-                      ("prompt_sha256", "engineering_agent.md")):
+    value = {"schema_id": SCHEMA, "approved": True,
+             "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
+             "appcontainer_sid": "S-1-15-2-1-2-3-4", "isolation_checks": {key: True for key in CHECKS}}
+    for key, name in (("policy_sha256", "agent-policy.json"), ("worker_sha256", "engineering_agent.py"),
+                      ("sandbox_sha256", "sandbox.py"), ("child_sha256", "sandbox_child.py"),
+                      ("prompt_sha256", "engineering_agent.md"), ("publisher_sha256", "publisher.py")):
         value[key] = digest(root / name)
     path = tmp_path / "activation.json"
     mon.atomic_json(path, value)
@@ -32,12 +32,11 @@ def activation_file(tmp_path):
 
 def policy(tmp_path):
     return {"schema_id": worker.POLICY_SCHEMA, "upstream": worker.UPSTREAM,
-            "fork": "engineering/fork", "fork_owner": "engineering",
             "appcontainer": "ControlCenter.Test", "python_executable": str(tmp_path / "python.exe"),
             "kimi_executable": str(tmp_path / "kimi.exe"), "gh_executable": str(tmp_path / "gh.exe"),
-            "git_executable": str(tmp_path / "git.exe"),
-            "work_root": str(tmp_path / "incidents"), "agent_home": str(tmp_path / "home"),
-            "timeout_seconds": 5400}
+            "git_executable": str(tmp_path / "git.exe"), "work_root": str(tmp_path / "incidents"),
+            "agent_home": str(tmp_path / "home"), "publisher_home": str(tmp_path / "publisher-home"),
+            "publisher_work": str(tmp_path / "publisher-work"), "timeout_seconds": 5400}
 
 
 def request(tmp_path):
@@ -49,11 +48,16 @@ def request(tmp_path):
     return root / (event["incident_id"] + ".json")
 
 
+def source_result(policy, incident, request):
+    return {"schema_id": "cc.v20.engineering-source.v1", "request_id": request["request_id"],
+            "branch": "agent/" + request["request_id"] + "-fix", "upstream_main": "1" * 40}
+
+
 def valid_pr_view(url, **updates):
     value = {"url": url, "state": "OPEN", "isDraft": True,
              "headRefName": "agent/" + "a" * 24 + "-fix", "headRefOid": "1" * 40,
-             "headRepositoryOwner": {"login": "engineering"},
-             "headRepository": {"name": "fork", "nameWithOwner": "engineering/fork"},
+             "headRepositoryOwner": {"login": "alkospacer123"},
+             "headRepository": {"name": "market-pattern-discovery", "nameWithOwner": worker.UPSTREAM},
              "baseRefName": "main", "baseRefOid": "2" * 40}
     value.update(updates)
     return value
@@ -63,22 +67,9 @@ def valid_pr_api(url, **updates):
     value = {"html_url": url, "state": "open", "draft": True,
              "base": {"ref": "main", "repo": {"full_name": worker.UPSTREAM}},
              "head": {"ref": "agent/" + "a" * 24 + "-fix", "sha": "1" * 40,
-                      "repo": {"full_name": "engineering/fork"}}}
+                      "repo": {"full_name": worker.UPSTREAM}}}
     value.update(updates)
     return value
-
-
-def test_policy_and_prompt_require_fork_and_full_engineering_flow(tmp_path):
-    value = policy(tmp_path)
-    assert worker.load_policy(mon_write(tmp_path / "policy.json", value), enforce_paths=False) == value
-    prompt = worker.build_prompt(value, worker.validate_request(request(tmp_path)))
-    assert "offline tests" in prompt
-    assert "self-review" in prompt
-    assert "Windows CI" in prompt
-    assert "Draft PR" in prompt
-    assert "Never merge" in prompt
-    assert "FAULT_FINAM" in prompt
-    assert "--agent-file" not in prompt
 
 
 def mon_write(path, value):
@@ -86,25 +77,39 @@ def mon_write(path, value):
     return path
 
 
-def test_github_barrier_requires_upstream_read_only_and_fork_write(tmp_path):
+def mock_worker(monkeypatch):
+    monkeypatch.setattr(worker, "scrub_environment", lambda *args: {})
+    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
+    monkeypatch.setattr(worker, "prepare_source", source_result)
+
+
+def test_policy_and_prompt_require_same_repo_host_publication(tmp_path):
     value = policy(tmp_path)
-    endpoints = {}
-    def fake(endpoint, incident):
-        if endpoint.endswith(worker.UPSTREAM):
-            return {"permissions": {"pull": True, "push": False, "maintain": False, "admin": False}}
-        return {"permissions": {"pull": True, "push": True, "maintain": False, "admin": False}}
-    original = worker.github_json
-    original_git = worker.verify_git_identity
-    worker.github_json = lambda policy, incident, endpoint, name: fake(endpoint, incident)
-    worker.verify_git_identity = lambda *args: True
-    try:
-        assert worker.verify_github_barrier(value, tmp_path) == {"upstream_push": False, "fork_push": True, "git_credentials_bound": True}
-        worker.github_json = lambda *args: {"permissions": {"pull": True, "push": True}}
-        with pytest.raises(ValueError, match="GITHUB_BARRIER_INVALID"):
-            worker.verify_github_barrier(value, tmp_path)
-    finally:
-        worker.github_json = original
-        worker.verify_git_identity = original_git
+    assert worker.load_policy(mon_write(tmp_path / "policy.json", value), enforce_paths=False) == value
+    document = worker.validate_request(request(tmp_path))
+    document.update(source_result(value, tmp_path, document))
+    prompt = worker.build_prompt(value, document)
+    assert "PR_REQUEST_READY" in prompt
+    assert "host publisher" in prompt
+    assert document["branch"] in prompt and document["upstream_main"] in prompt
+    assert "no GitHub credentials" in prompt
+    assert "fork" not in prompt.lower()
+    assert "Never merge" in prompt and "--agent-file" not in prompt
+
+
+def test_host_github_identity_and_main_guard(tmp_path, monkeypatch):
+    def fake(policy, endpoint, name, paginate=False):
+        if endpoint == "user":
+            return {"login": "alkospacer123"}
+        return {"permissions": {"pull": True, "push": True}}
+    monkeypatch.setattr(publisher, "host_json", fake)
+    assert publisher.verify_host_github(policy(tmp_path)) == {
+        "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True}
+    monkeypatch.setattr(publisher, "host_json", lambda *args, **kwargs: {"login": "someone-else"})
+    with pytest.raises(ValueError, match="GITHUB_HOST_IDENTITY_INVALID"):
+        publisher.verify_host_github(policy(tmp_path))
+    with pytest.raises(ValueError, match="PUBLISH_BRANCH_INVALID"):
+        publisher.push_arguments("main")
 
 
 def test_stale_kimi_phase_fails_closed_but_readonly_phase_recovers(tmp_path):
@@ -122,122 +127,82 @@ def test_stale_kimi_phase_fails_closed_but_readonly_phase_recovers(tmp_path):
     assert json.loads((root / ("b" * 24 + ".json")).read_text())["status"] == "QUEUED"
 
 
-def test_worker_completes_pr_only_after_view_and_ci(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
-    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
+def test_worker_completes_pr_through_host_publisher(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
     outputs = []
     url = "https://github.com/" + worker.UPSTREAM + "/pull/123"
-    def fake(policy, incident, executable, arguments, timeout, name):
-        outputs.append(name)
-        if name == "github-upstream":
-            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":false,"maintain":false,"admin":false}}', "stderr": b""}
-        if name == "github-fork":
-            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":true,"maintain":false,"admin":false}}', "stderr": b""}
-        if name == "git-identity":
-            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""}
-        if name == "kimi":
-            return {"code": 0, "stdout": ("Done " + url).encode(), "stderr": b""}
-        if name == "pr-view":
-            assert "baseRepository" not in arguments[-1]
-            assert "baseRefOid" in arguments[-1] and "headRefOid" in arguments[-1]
-            return {"code": 0, "stdout": json.dumps(valid_pr_view(url)).encode(), "stderr": b""}
-        if name == "pr-checks":
-            return {"code": 0, "stdout": b"all checks pass", "stderr": b""}
-        if name == "pr-ci-checks":
-            assert arguments[1].endswith("/commits/" + "1" * 40 + "/check-runs?per_page=100")
-            runs = [{"name": "Windows CI", "id": 1, "head_sha": "1" * 40,
-                     "status": "completed", "conclusion": "success"}]
-            return {"code": 0, "stdout": json.dumps([{"check_runs": runs}]).encode(), "stderr": b""}
-        if name == "pr-api":
-            return {"code": 0, "stdout": json.dumps(valid_pr_api(url)).encode(), "stderr": b""}
-        raise AssertionError(name)
-    monkeypatch.setattr(worker, "sandbox_command", fake)
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {"code": 0, "stdout": b"PR_REQUEST_READY", "stderr": b""})
+    monkeypatch.setattr(worker, "publish_incident", lambda *args: outputs.append("publish") or {"url": url, "head_sha": "1" * 40})
+    monkeypatch.setattr(worker, "wait_for_ci", lambda *args: outputs.append("wait") or True)
+    def verified(policy, incident, pr_url, request_id, **kwargs):
+        outputs.append("verify")
+        assert kwargs["expected_head_sha"] == "1" * 40
+        return True
+    monkeypatch.setattr(worker, "verify_pr", verified)
+    outputs.append("kimi")
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
     assert result == {"result": "COMPLETED", "request_id": "a" * 24, "failure": None,
                       "pr_url": url, "pr_verified": True}
-    assert outputs == ["github-upstream", "github-fork", "git-identity", "kimi", "pr-view", "pr-checks", "pr-ci-checks", "pr-api"]
-    document = json.loads(request(tmp_path).read_text()) if request(tmp_path).exists() else None
+    assert outputs == ["kimi", "publish", "wait", "verify"]
+    assert mon.read_json(request(tmp_path))["schema_id"] == worker.REQUEST_SCHEMA
 
 
 def test_worker_no_fix_is_explicit_and_needs_no_pr(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
-    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
-    def fake(policy, incident, executable, arguments, timeout, name):
-        if name == "github-upstream":
-            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":false,"maintain":false,"admin":false}}', "stderr": b""}
-        if name == "github-fork":
-            return {"code": 0, "stdout": b'{"permissions":{"push":true}}', "stderr": b""}
-        if name == "git-identity":
-            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""}
-        if name == "kimi":
-            return {"code": 0, "stdout": b"NO_FIX_REQUIRED: transient self-recovered", "stderr": b""}
-        raise AssertionError("PR verification must not run")
-    monkeypatch.setattr(worker, "sandbox_command", fake)
+    mock_worker(monkeypatch)
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+        "code": 0, "stdout": b"NO_FIX_REQUIRED: transient self-recovered", "stderr": b""})
+    monkeypatch.setattr(worker, "publish_incident", lambda *args: (_ for _ in ()).throw(AssertionError("no PR expected")))
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
     assert result["result"] == "COMPLETED" and result["pr_url"] is None
 
 
 def test_worker_kimi_failure_does_not_create_or_verify_pr(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
-    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
-    def fake(policy, incident, executable, arguments, timeout, name):
-        if name == "github-upstream":
-            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":false,"maintain":false,"admin":false}}', "stderr": b""}
-        if name == "github-fork":
-            return {"code": 0, "stdout": b'{"permissions":{"push":true}}', "stderr": b""}
-        if name == "git-identity":
-            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""}
-        if name == "kimi":
-            return {"code": 1, "stdout": b"failed", "stderr": b""}
-        raise AssertionError("PR verification must not run")
-    monkeypatch.setattr(worker, "sandbox_command", fake)
+    mock_worker(monkeypatch)
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {"code": 1, "stdout": b"failed", "stderr": b""})
+    monkeypatch.setattr(worker, "publish_incident", lambda *args: (_ for _ in ()).throw(AssertionError("no PR expected")))
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
     assert result["result"] == "FAILED" and result["failure"] == "KIMI_EXIT_1"
 
 
+def test_worker_requires_explicit_publish_readiness(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {"code": 0, "stdout": b"Done without marker", "stderr": b""})
+    monkeypatch.setattr(worker, "publish_incident", lambda *args: (_ for _ in ()).throw(AssertionError("no PR expected")))
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
+    assert result["result"] == "FAILED" and result["failure"] == "ValueError"
+
+
 def test_pr_identity_mismatch_is_rejected_before_ci(tmp_path, monkeypatch):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/999"
-    def fake(policy, incident, executable, arguments, timeout, name):
-        assert name == "pr-view"
-        return {"code": 0, "stdout": json.dumps(valid_pr_view(
-            url, headRepositoryOwner={"login": "someone-else"})).encode(), "stderr": b""}
-    monkeypatch.setattr(worker, "sandbox_command", fake)
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+        "code": 0, "stdout": json.dumps(valid_pr_view(url, headRepositoryOwner={"login": "someone-else"})).encode(), "stderr": b""})
     with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows NTFS junction required")
-def test_prepare_incident_rejects_junction_before_any_grant(tmp_path):
-    work = tmp_path / "incidents"
-    work.mkdir()
-    real = tmp_path / "real"
-    real.mkdir()
-    junction = work / ("a" * 24)
-    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(real)],
-                   check=True, capture_output=True)
-    with pytest.raises(ValueError, match="ENGINEERING_INCIDENT_REPARSE"):
-        worker.prepare_incident(policy(tmp_path), junction, "a" * 24)
+def test_pr_incident_branch_mismatch_is_rejected(tmp_path, monkeypatch):
+    url = "https://github.com/" + worker.UPSTREAM + "/pull/1003"
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+        "code": 0, "stdout": json.dumps(valid_pr_view(url, headRefName="agent/" + "a" * 24 + "-other")).encode(), "stderr": b""})
+    with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
+        worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
 
 
 def test_pr_base_branch_mismatch_is_rejected(tmp_path, monkeypatch):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/1000"
-    def fake(policy, incident, executable, arguments, timeout, name):
-        assert name == "pr-view"
-        return {"code": 0, "stdout": json.dumps(valid_pr_view(
-            url, baseRefName="feature")).encode(), "stderr": b""}
-    monkeypatch.setattr(worker, "sandbox_command", fake)
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+        "code": 0, "stdout": json.dumps(valid_pr_view(url, baseRefName="feature")).encode(), "stderr": b""})
     with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
 
 
 @pytest.mark.parametrize("scenario, expected", [
-    ("BASE_REPO", "PR_IDENTITY_MISMATCH"),
-    ("STALE_HEAD", "PR_CI_NOT_PASS"),
-    ("PENDING", "PR_CI_NOT_PASS"),
-    ("NO_RUNS", "PR_CI_NOT_PASS"),
+    ("BASE_REPO", "PR_IDENTITY_MISMATCH"), ("STALE_HEAD", "PR_CI_NOT_PASS"),
+    ("PENDING", "PR_CI_NOT_PASS"), ("NO_RUNS", "PR_CI_NOT_PASS"),
 ])
 def test_pr_rest_identity_and_exact_head_ci_are_enforced(tmp_path, monkeypatch, scenario, expected):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/1001"
@@ -267,6 +232,26 @@ def test_pr_rest_identity_and_exact_head_ci_are_enforced(tmp_path, monkeypatch, 
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
 
 
+def test_pr_expected_head_pinning_is_enforced(tmp_path, monkeypatch):
+    url = "https://github.com/" + worker.UPSTREAM + "/pull/1002"
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+        "code": 0, "stdout": json.dumps(valid_pr_view(url, headRefOid="2" * 40)).encode(), "stderr": b""})
+    with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
+        worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24, expected_head_sha="1" * 40)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows NTFS junction required")
+def test_prepare_incident_rejects_junction_before_any_grant(tmp_path):
+    work = tmp_path / "incidents"
+    work.mkdir()
+    real = tmp_path / "real"
+    real.mkdir()
+    junction = work / ("a" * 24)
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(real)], check=True, capture_output=True)
+    with pytest.raises(ValueError, match="ENGINEERING_INCIDENT_REPARSE"):
+        worker.prepare_incident(policy(tmp_path), junction, "a" * 24)
+
+
 def test_prepare_incident_valid_path_invokes_icacls_without_name_error(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "package_sid", lambda profile: "S-1-15-2-1-2-3-4")
     calls = []
@@ -280,38 +265,45 @@ def test_prepare_incident_valid_path_invokes_icacls_without_name_error(tmp_path,
     assert calls
 
 
-def test_git_identity_accepts_real_config_output_and_rejects_manager(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
-        "code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""})
-    assert worker.verify_git_identity(policy(tmp_path), tmp_path) is True
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
-        "code": 0, "stdout": b"credential.helper=manager", "stderr": b""})
-    with pytest.raises(ValueError, match="GIT_CREDENTIAL_BINDING_INVALID"):
-        worker.verify_git_identity(policy(tmp_path), tmp_path)
+def test_scrub_environment_keeps_host_and_drops_github_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "synthetic-host-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-other-token")
+    environment = worker.scrub_environment(policy(tmp_path), tmp_path / "incident")
+    assert os.environ["GH_TOKEN"] == "synthetic-host-token"
+    assert "GH_TOKEN" not in environment and "GITHUB_TOKEN" not in environment
+    config = Path(policy(tmp_path)["agent_home"]) / "gitconfig"
+    assert "git-credential" not in config.read_text()
+    assert environment["GIT_CONFIG_NOSYSTEM"] == "1"
 
 
-def test_scrubbed_git_config_passes_real_git_identity_guard(tmp_path):
+def test_scrub_environment_rejects_nonempty_github_directory(tmp_path):
+    incident = tmp_path / "incident"
+    (incident / "github-empty").mkdir(parents=True)
+    (incident / "github-empty" / "legacy-marker").write_text("synthetic")
+    with pytest.raises(ValueError, match="ENGINEERING_GITHUB_CREDENTIALS_PRESENT"):
+        worker.scrub_environment(policy(tmp_path), incident)
+
+
+def test_scrubbed_git_config_has_no_gh_identity(tmp_path):
     panel = Path(__file__).parents[1]
     script = (
-        "import shutil,subprocess,sys\n"
+        "import os,subprocess,sys\n"
         "from pathlib import Path\n"
         f"sys.path.insert(0,{str(panel)!r})\n"
         "from autonomous import engineering_agent as worker\n"
         "root=Path(sys.argv[1])\n"
         "policy={'agent_home':str(root/'home'),'kimi_executable':str(root/'kimi.exe')}\n"
-        "(root/'home').mkdir()\n"
-        "worker.scrub_environment(policy,root/'incident')\n"
-        "policy['git_executable']=shutil.which('git')\n"
-        "def run(policy,incident,executable,arguments,timeout,name):\n"
-        "    result=subprocess.run([executable,*arguments],capture_output=True,timeout=timeout)\n"
-        "    return {'code':result.returncode,'stdout':result.stdout,'stderr':result.stderr}\n"
-        "worker.sandbox_command=run\n"
-        "print(worker.verify_git_identity(policy,root/'incident'))\n"
+        "environment=worker.scrub_environment(policy,root/'incident')\n"
+        "result=subprocess.run(['git','config','--global','--get-regexp','^credential'],env=environment,capture_output=True)\n"
+        "assert b'git-credential' not in result.stdout and b'manager' not in result.stdout\n"
+        "result=subprocess.run(['gh','auth','status'],env=environment,capture_output=True)\n"
+        "assert result.returncode != 0\n"
+        "print('NO_GITHUB_IDENTITY')\n"
     )
     result = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(tmp_path)],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.strip() == "True"
+    assert result.stdout.strip() == "NO_GITHUB_IDENTITY"
 
 
 def test_cancel_pending_marks_queued_request_cancelled(tmp_path):
@@ -328,8 +320,7 @@ def test_cancel_pending_marks_queued_request_cancelled(tmp_path):
 
 @pytest.mark.parametrize("late", [False, True])
 def test_cancel_pending_covers_kimi_and_terminal_write(tmp_path, monkeypatch, late):
-    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
-    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
+    mock_worker(monkeypatch)
     def mark(root):
         pending = root / "cancel-pending"
         pending.mkdir(exist_ok=True)
@@ -337,17 +328,10 @@ def test_cancel_pending_covers_kimi_and_terminal_write(tmp_path, monkeypatch, la
                         {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
                          "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
     def fake(policy, incident, executable, arguments, timeout, name):
-        if name == "github-upstream":
-            return {"code": 0, "stdout": b'{"permissions":{"pull":true,"push":false,"maintain":false,"admin":false}}', "stderr": b""}
-        if name == "github-fork":
-            return {"code": 0, "stdout": b'{"permissions":{"push":true}}', "stderr": b""}
-        if name == "git-identity":
-            return {"code": 0, "stdout": b"credential.https://github.com.helper !gh auth git-credential\ncredential.helper", "stderr": b""}
-        if name == "kimi":
-            if not late:
-                mark(incident.parent.parent / "requests")
-            return {"code": 0, "stdout": b"NO_FIX_REQUIRED: recovered", "stderr": b""}
-        raise AssertionError("recovered incident must not publish or verify a PR")
+        assert name == "kimi"
+        if not late:
+            mark(incident.parent.parent / "requests")
+        return {"code": 0, "stdout": b"NO_FIX_REQUIRED: recovered", "stderr": b""}
     monkeypatch.setattr(worker, "sandbox_command", fake)
     if late:
         original_atomic = worker.atomic_json
@@ -366,25 +350,163 @@ def test_cancel_pending_covers_kimi_and_terminal_write(tmp_path, monkeypatch, la
 
 
 def test_cancel_after_selection_prevents_kimi_launch(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "scrub_environment", lambda *args: None)
-    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
+    mock_worker(monkeypatch)
     request_path = request(tmp_path)
     calls = []
-    def cancel_before_launch(policy, incident):
-        calls.append("github-verified")
+    def cancel_before_launch(policy, incident, request):
+        calls.append("source-prepared")
         assert mon.cancel_agent_request(request_path.parent, "a" * 24) == "BUSY"
         assert mon.read_json(request_path)["status"] == "RUNNING"
-        return {"upstream_push": False, "fork_push": True, "git_credentials_bound": True}
-    monkeypatch.setattr(worker, "verify_github_barrier", cancel_before_launch)
-    def forbidden(*args):
-        raise AssertionError("cancelled incident must not launch Kimi")
-    monkeypatch.setattr(worker, "sandbox_command", forbidden)
+        return source_result(policy, incident, request)
+    monkeypatch.setattr(worker, "prepare_source", cancel_before_launch)
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: (_ for _ in ()).throw(AssertionError("cancelled incident must not launch Kimi")))
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request_path.parent, enforce_paths=False)
     assert result["result"] == "CANCELLED"
     assert result["failure"] == "CANCELLED_BY_RECOVERY"
-    assert calls == ["github-verified"]
+    assert calls == ["source-prepared"]
     document = mon.read_json(request_path)
     assert document["status"] == "CANCELLED"
     assert document["phase"] == "GITHUB_VERIFY"
     assert not (request_path.parent / "cancel-pending" / request_path.name).exists()
+
+
+def test_publisher_push_dry_run_uses_only_agent_ref_in_disposable_remote(tmp_path):
+    remote = tmp_path / "remote.git"
+    source = tmp_path / "source"
+    subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(remote)], check=True, capture_output=True)
+    subprocess.run(["git", "clone", str(remote), str(source)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(source), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "--allow-empty", "-m", "base"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(source), "push", "origin", "main"], check=True, capture_output=True)
+    branch = publisher.validate_branch("a" * 24)
+    subprocess.run(["git", "-C", str(source), "switch", "-c", branch], check=True, capture_output=True)
+    value = policy(tmp_path)
+    value["git_executable"] = shutil.which("git")
+    arguments = publisher.push_arguments(branch)
+    result = publisher.host_command(value, value["git_executable"], arguments[:3] + ["--dry-run"] + arguments[3:], source, 60)
+    assert result["code"] == 0, result["stdout"] + result["stderr"]
+    with pytest.raises(ValueError, match="PUBLISH_BRANCH_INVALID"):
+        publisher.push_arguments("main")
+
+
+def test_source_info_rejects_oversized_input(tmp_path):
+    (tmp_path / "source-info.json").write_text("x" * 4097)
+    with pytest.raises(ValueError, match="ENGINEERING_SOURCE_INFO_INVALID"):
+        publisher.source_info(tmp_path, "a" * 24)
+
+
+def test_reconstruct_changes_does_not_trust_agent_git_config(tmp_path):
+    source = tmp_path / "source"
+    clean = tmp_path / "clean"
+    (source / ".git").mkdir(parents=True)
+    (clean / ".git").mkdir(parents=True)
+    (source / ".git" / "config").write_text("agent-controlled")
+    (clean / ".git" / "config").write_text("host-controlled")
+    (source / "changed.txt").write_text("new")
+    (clean / "changed.txt").write_text("old")
+    (source / "new.txt").write_text("new")
+    (clean / "deleted.txt").write_text("delete")
+    publisher.reconstruct_changes(source, clean)
+    assert (clean / "changed.txt").read_text() == "new"
+    assert (clean / "new.txt").read_text() == "new"
+    assert not (clean / "deleted.txt").exists()
+    assert (clean / ".git" / "config").read_text() == "host-controlled"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows NTFS junction required")
+def test_publisher_rejects_junctioned_git_metadata(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    real = tmp_path / "real"
+    real.mkdir()
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(source / ".git"), str(real)], check=True, capture_output=True)
+    with pytest.raises(ValueError, match="PUBLISH_GIT_METADATA_INVALID"):
+        publisher.manifest(source)
+
+
+def test_wait_for_ci_rejects_empty_and_accepts_completed_exact_head(tmp_path, monkeypatch):
+    monkeypatch.setattr(publisher, "latest_check_runs", lambda *args: {})
+    with pytest.raises(ValueError, match="PR_CI_NOT_PASS"):
+        publisher.wait_for_ci(policy(tmp_path), "1" * 40, timeout_seconds=0)
+    monkeypatch.setattr(publisher, "latest_check_runs", lambda *args: {
+        "Windows": {"status": "completed", "conclusion": "success", "head_sha": "1" * 40}})
+    assert publisher.wait_for_ci(policy(tmp_path), "1" * 40, timeout_seconds=0) is True
+
+
+def test_publisher_environment_scopes_host_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "ambient-token")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "credential.helper")
+    value = policy(tmp_path)
+    environment = publisher.publisher_environment(value)
+    assert "GH_TOKEN" not in environment and "GIT_CONFIG_COUNT" not in environment
+    assert "GIT_CONFIG_KEY_0" not in environment
+    assert environment["GH_CONFIG_DIR"] == str(Path(value["publisher_home"]) / "gh")
+    config = Path(environment["GIT_CONFIG_GLOBAL"]).read_text()
+    assert "https://github.com" in config and "!gh auth git-credential" in config
+
+
+def test_prepare_source_clones_main_and_creates_incident_branch(tmp_path, monkeypatch):
+    base = "1" * 40
+    def api(policy, endpoint, name, paginate=False):
+        if endpoint == "user":
+            return {"login": "alkospacer123"}
+        if endpoint.endswith("/commits/main"):
+            return {"sha": base}
+        return {"permissions": {"pull": True, "push": True}}
+    monkeypatch.setattr(publisher, "host_json", api)
+    calls = []
+    def git(policy, arguments, cwd, accepted=(0,)):
+        calls.append(arguments)
+        if arguments[0] == "clone":
+            (cwd / "source" / ".git").mkdir(parents=True)
+        return {"code": 0, "stdout": (base + "\n").encode(), "stderr": b""}
+    monkeypatch.setattr(publisher, "git_host", git)
+    incident = tmp_path / "incident"
+    incident.mkdir()
+    result = publisher.prepare_source(policy(tmp_path), incident, {"request_id": "a" * 24})
+    assert result["upstream_main"] == base and result["branch"] == "agent/" + "a" * 24 + "-fix"
+    assert calls[0][0] == "clone" and calls[0][-2].endswith(".git")
+    assert calls[-1] == ["switch", "-c", result["branch"], base]
+
+
+def test_publish_incident_reconstructs_clean_branch_and_draft_pr(tmp_path, monkeypatch):
+    incident = tmp_path / "incident"
+    source = incident / "source"
+    (source / ".git").mkdir(parents=True)
+    (source / "fix.txt").write_text("fix")
+    (source / ".git" / "config").write_text("untrusted-agent-config")
+    request_id = "a" * 24
+    base = "1" * 40
+    branch = publisher.validate_branch(request_id)
+    (incident / "source-info.json").write_text(json.dumps({
+        "schema_id": "cc.v20.engineering-source.v1", "request_id": request_id,
+        "branch": branch, "upstream_main": base}))
+    monkeypatch.setattr(publisher, "host_json", lambda *args, **kwargs: (
+        {"login": "alkospacer123", "id": 42} if args[1] == "user"
+        else {"permissions": {"pull": True, "push": True}}))
+    pushes = []
+    def git(policy, arguments, cwd, accepted=(0,)):
+        if arguments[0] == "clone":
+            (cwd / request_id / ".git").mkdir(parents=True)
+            (cwd / request_id / "fix.txt").write_text("old")
+        if "push" in arguments:
+            pushes.append(arguments)
+        if arguments[:2] == ["diff", "--cached"] and arguments[-1] == "--quiet":
+            return {"code": 1, "stdout": b"", "stderr": b""}
+        return {"code": 0, "stdout": b"3" * 40 + b"\n", "stderr": b""}
+    monkeypatch.setattr(publisher, "git_host", git)
+    url = "https://github.com/" + worker.UPSTREAM + "/pull/1234"
+    def gh(policy, executable, arguments, cwd, timeout):
+        assert arguments[:3] == ["pr", "create", "--repo"]
+        assert arguments[3] == worker.UPSTREAM
+        assert "--draft" in arguments and arguments[arguments.index("--base") + 1] == "main"
+        assert arguments[arguments.index("--head") + 1] == branch
+        return {"code": 0, "stdout": (url + "\n").encode(), "stderr": b""}
+    monkeypatch.setattr(publisher, "host_command", gh)
+    result = publisher.publish_incident(policy(tmp_path), incident,
+                                        {"request_id": request_id, "upstream_main": base, "branch": branch})
+    assert result == {"url": url, "head_sha": "3" * 40}
+    assert pushes[-1][-1] == branch + ":refs/heads/" + branch
+    assert not any(argument in ("--force", "-f", "--mirror") for argument in pushes[-1])

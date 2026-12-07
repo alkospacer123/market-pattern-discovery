@@ -9,6 +9,7 @@ import uuid
 import pytest
 
 from autonomous import sandbox
+from autonomous import engineering_agent as worker
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: real Windows AppContainer required")
 
@@ -206,5 +207,34 @@ def test_appcontainer_direct_file_watchdog_kills_on_limit(tmp_path):
             python_executable=str(python_root / "python.exe"), child_script=child_script,
             max_working_bytes=1024 * 1024, additional_watch_limits=((home, home_limit),))
         assert result == 125
+    finally:
+        sandbox.delete_profile(profile)
+
+
+def test_appcontainer_explicit_environment_does_not_inherit_host_tokens(tmp_path, monkeypatch):
+    monkeypatch.setenv("GH_TOKEN", "synthetic-host-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "synthetic-other-token")
+    profile = "CC-Environment-Test-" + uuid.uuid4().hex
+    package = sandbox.package_sid(profile)
+    user = current_sid()
+    acl(tmp_path, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F", f"*{package}:(IO)(X)")
+    acl(tmp_path, "/grant:r", f"*{package}:(OI)(CI)F")
+    python_root = tmp_path / "python"
+    shutil.copytree(sys.base_prefix, python_root)
+    acl(python_root, "/grant:r", f"*{package}:(OI)(CI)RX")
+    child_script = tmp_path / "sandbox_child.py"
+    shutil.copy2(Path(sandbox.__file__).with_name("sandbox_child.py"), child_script)
+    environment = worker.scrub_environment({"agent_home": str(tmp_path / "home"),
+                                            "kimi_executable": str(python_root / "python.exe")}, tmp_path)
+    try:
+        result = sandbox.run_appcontainer(
+            profile, str(python_root / "python.exe"),
+            ["-I", "-B", "-c", "import os;print('CREDENTIALS_ABSENT' if not any(os.environ.get(k) for k in ('GH_TOKEN','GITHUB_TOKEN')) else 'CREDENTIALS_LEAKED')"],
+            tmp_path, tmp_path / "env-stdout.txt", tmp_path / "env-stderr.txt", timeout_seconds=20,
+            python_executable=str(python_root / "python.exe"), child_script=child_script,
+            environment=environment)
+        assert result == 0, (tmp_path / "env-stderr.txt").read_text(errors="replace")
+        assert "CREDENTIALS_ABSENT" in (tmp_path / "env-stdout.txt").read_text()
+        assert "CREDENTIALS_LEAKED" not in (tmp_path / "env-stdout.txt").read_text()
     finally:
         sandbox.delete_profile(profile)
