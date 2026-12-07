@@ -1,6 +1,6 @@
 # V20 Control Center — autonomous monitoring and engineering
 
-Status: **SOURCE candidate; not installed; no Tasks registered; agent not activated; SMTP not configured**.
+Status: **Stage-1 files installed on Intel; SMTP DELIVERY PASS and DAILY DELIVERY PASS confirmed by owner; scheduled monitoring works :07/:37 and daily 18:00 MSK. ProvisionAgent and separate host-only GitHub/AppContainer Kimi authentication PASS. Publisher and probe single-file patches are installed from exact-head CI artifacts with separate backups. The final installed `verify_isolation.py` run without `--approve` returned exit 0, `approved=true`, PHYSICAL ISOLATION PASS 11/11. Original payload identities are preserved 18/18 and both patched targets match CI 2/2; the installed deployment guide remains the accepted original because only the probe replacement was authorized. Activation is absent and agent_enabled=false. The system is technically ready for the separate owner-approved activation gate, not activated**. Backups, isolation evidence and exact installed identities are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
 
 ## Boundaries
 
@@ -41,13 +41,13 @@ GitHub Free Private does not provide server-side MAIN protection here: the actua
 
 The host creates a Draft PR in the same repository with base `main` and the exact incident branch. Supported `gh pr view` fields include `headRefOid`/`baseRefOid`, without `baseRepository`. REST independently confirms base/head repository full names, branch and exact `head.sha`. `gh pr checks` plus latest-by-name check-runs must be nonempty and completed with `success` or an applicable `skipped` conclusion on that exact commit; empty, pending, stale or failing results are rejected. CI polling is bounded to 3600 seconds. Before clone, push and PR creation the worker checks the cancellation marker under the shared `cancel.lock`; an already recorded recovery returns CANCELLED without that external write. A later cancellation remains pending without Merge or a blind retry. Worker phases remain `PREPARING → GITHUB_VERIFY → KIMI_STARTED → PR_VERIFY`. A restart during read-only preparation can be retried; a restart after model start is `RESTART_OUTCOME_UNKNOWN`, not a blind retry.
 
-The host `publisher-home/gitconfig` uses the GitHub URL helper `gh auth git-credential` and an empty generic reset-helper, binding publication to the existing host-controlled account. The agent's fresh `github-empty` directory must remain empty; any existing content fails closed without being read. `NO_FIX_REQUIRED` is accepted without a PR. Otherwise the PR must be Draft/OPEN with matching same-repository REST identity and successful exact-HEAD check-runs. Separate host GitHub and Kimi authorization remain owner-controlled activation gates.
+The host `publisher-home/gitconfig` uses the URL-scoped helper `gh auth git-credential`, binding publication to the existing host-controlled account. No empty generic reset-helper clears the URL-scoped helper; the real Git credential protocol is covered by a synthetic regression without network access or real credentials. The agent's fresh `github-empty` directory must remain empty; any existing content fails closed without being read. `NO_FIX_REQUIRED` is accepted without a PR. Otherwise the PR must be Draft/OPEN with matching same-repository REST identity and successful exact-HEAD check-runs. Separate host GitHub and Kimi authorization remain owner-controlled activation gates.
 
 ## Activation is fail-closed
 
 Defaults are `email_enabled=false`, `agent_enabled=false`; no activation receipt is shipped. `agent_enabled=true` alone is insufficient. `autonomous/verify_isolation.py` must first prove, on the actual Intel:
 
-- runtime public-file read is denied and write-open is denied without writing any bytes;
+- runtime public-file read is denied and write-open is denied without writing any bytes; an expected `PermissionError` from `Path.is_dir()` is handled as a denied path rather than aborting the probe before its JSON result;
 - engineering write succeeds;
 - a real child is killed by timeout;
 - output overflow is rejected and direct writes trip separate incident-directory and `agent_home` watchdogs;
@@ -90,10 +90,10 @@ Rollback uses the install backup manifest and current hashes. Targets are recomp
 - Fresh ARMED/HALTED, expected/unexpected HALT, protective `HALT_*` with FAULT cycle, unconfirmed/stale/mismatched halt evidence, second-observation FAULT, transient journal-only recovery without email/daily email, persistent PENDING/source/task/UNKNOWN and recovery.
 - Incident/outbox deduplication after restart, daily 18:00/catch-up, disabled email and a full 256/256 queue without monitoring/history interruption, crash before/after JSONL and before/after outbox for ALERT/RECOVERY/SUPERSEDED/DAILY, replay dedup by event ID, current-cycle suppression count, bounded daily output, parallel monitor/worker prevention and cancellation before start.
 - SMTP direct/raised 2xx, 4xx and 5xx responses, post-DATA unknown and terminal rejection; certificate/hostname verification in SSL and STARTTLS; email independence from Kimi.
-- Real AppContainer runtime-shaped ACL denial, engineering write, stdout/stderr, exact child timeout, no process-tree survivor and paced/fast direct-write overrun detection in both incident and `agent_home`.
+- Real AppContainer runtime-shaped ACL denial, including `PermissionError` during the probe's initial `stat()`, engineering write with an unchanged runtime canary, stdout/stderr, exact child timeout, no process-tree survivor and paced/fast direct-write overrun detection in both incident and `agent_home`.
 - Durable worker recovery and request schema preservation, shared-lock cancellation after selection without a Kimi call, cancellation during terminal write and lock-free COMPLETED reconciliation after crash, recovery-state commit before cancellation, host GitHub identity, no-fix, Kimi failure, PR view and exact-HEAD CI acceptance.
 - Clean host reconstruction that ignores agent Git metadata, fixed incident-only refspec, `git push --dry-run` only to a disposable local remote, rejection of `main`/force/mirror, empty incident GitHub config and explicit AppContainer environment without host tokens.
 - Rejection of `.github` workflow/local-action additions, modifications and deletions, including an actual NTFS case-only rename with unchanged content, before clean-tree mutation or any publication; an ordinary fix with unchanged `.github` must still reconstruct and follow the mocked incident-branch/Draft PR path.
 - Deterministic package identity, new-file install and allowlisted/hash-checked rollback; PowerShell syntax, preview paths and rollback of both new Tasks on receipt-write failure using synthetic Task cmdlets.
 
-Physical Intel SMTP delivery, Kimi/GitHub authentication, Task registration and agent activation are separate acceptance gates and remain **NOT_RUN** until individually authorized and evidenced.
+Physical Intel SMTP delivery, Kimi/GitHub authentication, Task registration and isolation checks are separate acceptance gates; their actual results are recorded in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`. `--approve`, activation and `agent_enabled=true` remain **NOT_RUN** until individually authorized and all physical checks pass.

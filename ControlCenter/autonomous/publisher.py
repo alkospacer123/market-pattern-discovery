@@ -17,7 +17,7 @@ def publisher_environment(policy):
     (home / "gh").mkdir(parents=True, exist_ok=True)
     (home / "empty-hooks").mkdir(parents=True, exist_ok=True)
     git_config = home / "gitconfig"
-    git_config.write_text('[credential "https://github.com"]\n    helper = !gh auth git-credential\n[credential]\n    helper =\n', encoding="ascii")
+    git_config.write_text('[credential "https://github.com"]\n    helper = !gh auth git-credential\n', encoding="ascii")
     environment = dict(os.environ)
     for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
                  "GIT_ASKPASS", "SSH_ASKPASS", "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
