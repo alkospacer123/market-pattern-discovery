@@ -18,11 +18,11 @@ Monitor and worker have independent crash-released file gates. `IgnoreNew`, dura
 
 ## Incident rules
 
-- Fresh ARMED/HALTED cycles, including contract `UNKNOWN` caused by missing exposure fields, are not incidents.
-- Current FAULT and unexpected ARMED→HALTED alert immediately; a second matching observation is required before engineering starts.
-- Persistent PENDING, stale heartbeat/source, unexpected UNKNOWN and ARMED without RUNNING use the same alert/diagnosis thresholds.
-- Expected `verified_pause` in the bounded CC-07 audit is not an unexpected HALT. Baseline HALTED is not assumed unexpected.
-- ALERT/RECOVERY emails are deduplicated by incident ID. Daily email is deterministic and does not invoke Kimi.
+- A FAULT without a transition to HALTED produces email and an engineering request only after two consecutive observations of the same incident kind/code. A first FAULT produces neither. A FAULT that recovers before the second observation produces only a `RECOVERY_OBSERVED` entry in durable state/JSONL, never email or an agent launch; that entry is excluded from outbox and daily email.
+- A confirmed unexpected HALTED produces ALERT and `AGENT_REQUEST` on the first matching observation, with the existing incident deduplication preventing a second launch. Alert and agent thresholds are separate fields.
+- A protective HALT is recognized even when the latest cycle is FAULT, but only with a `HALT_*` code matching `last_error_code`, `engine_state` in HALTED/FAULT, `kill_switch=HALTED`, RUNNING task, healthy heartbeat, a matching current cycle and trusted status reason. `FAULT_*`, stale timestamps, mismatched code/cycle and contradictory exposure state do not confirm it.
+- Expected operator `verified_pause` in the bounded CC-07 audit remains healthy, including a FAULT-coded protective cycle. Baseline HALTED is not assumed unexpected. Fresh ARMED/HALTED cycles, including contract `UNKNOWN` caused by missing exposure fields, are not incidents.
+- Persistent PENDING, stale heartbeat/source, unexpected UNKNOWN and ARMED without RUNNING keep their existing alert/diagnosis thresholds. ALERT/RECOVERY emails are deduplicated by incident ID. Daily email is deterministic and does not invoke Kimi.
 - Only a 2xx response after `DATA` is `SENT`: explicit 4xx is `RETRY`, 5xx/other final response is `FAILED`, and a transport exception after `DATA` is `DELIVERY_UNKNOWN`, never blindly resent. Both implicit SSL and STARTTLS use `ssl.create_default_context()` with certificate and hostname verification.
 
 ## Engineering isolation
@@ -83,7 +83,7 @@ Rollback uses the install backup manifest and current hashes. Targets are recomp
 
 ## Required tests
 
-- Fresh ARMED/HALTED, expected/unexpected HALT, transient and persistent FAULT/PENDING, stale/source/task/UNKNOWN and recovery.
+- Fresh ARMED/HALTED, expected/unexpected HALT, protective `HALT_*` with FAULT cycle, unconfirmed/stale/mismatched halt evidence, second-observation FAULT, transient journal-only recovery without email/daily email, persistent PENDING/source/task/UNKNOWN and recovery.
 - Incident/outbox deduplication after restart, daily 18:00/catch-up, disabled email and a full 256/256 queue without monitoring/history interruption, crash before/after JSONL and before/after outbox for ALERT/RECOVERY/SUPERSEDED/DAILY, replay dedup by event ID, current-cycle suppression count, bounded daily output, parallel monitor/worker prevention and cancellation before start.
 - SMTP direct/raised 2xx, 4xx and 5xx responses, post-DATA unknown and terminal rejection; certificate/hostname verification in SSL and STARTTLS; email independence from Kimi.
 - Real AppContainer runtime-shaped ACL denial, engineering write, stdout/stderr, exact child timeout, no process-tree survivor and paced/fast direct-write overrun detection in both incident and `agent_home`.

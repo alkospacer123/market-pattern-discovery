@@ -182,14 +182,21 @@ def confirmed_armed(report, now):
 
 def confirmed_halted(report, now):
     last = report.get("events", ())[-1:]
+    if not last:
+        return False
+    latest = last[0]
+    ordinary = latest["result"] in ("PASS", "PENDING", "HALTED") and report.get("last_error_code") == "NONE"
+    protective = (latest["result"] == "FAULT" and latest["code"].startswith("HALT_")
+                  and report.get("last_error_code") == latest["code"])
     return (report.get("reason") == "LOCAL_REPORT"
-            and report.get("status") == "HALTED"
-            and report.get("engine_state") == "HALTED"
+            and report.get("status") in ("HALTED", "FAULT")
+            and report.get("engine_state") in ("HALTED", "FAULT")
+            and report.get("status_reason") in ("SOURCE_ENGINE_STATE", "LOCAL_EXPOSURE_DATA_MISSING")
             and report.get("task_state") == "RUNNING"
             and report.get("kill_switch") == "HALTED"
             and heartbeat_health(report, now) == "HEALTHY"
-            and bool(last) and last[0]["result"] in ("PASS", "PENDING", "HALTED")
-            and last[0]["cycle"] == report.get("cycle"))
+            and latest["cycle"] == report.get("cycle")
+            and (ordinary or protective))
 
 
 def evidence(robot, report, now):
@@ -207,9 +214,9 @@ def evidence(robot, report, now):
             "assessment_at": utc_text(now)}
 
 
-def assessment(robot, kind, code, report, now, *, healthy=False, alert_after=2):
+def assessment(robot, kind, code, report, now, *, healthy=False, alert_after=2, agent_after=2):
     result = evidence(robot, report, now)
-    result.update(kind=kind, code=code, healthy=healthy, alert_after=alert_after)
+    result.update(kind=kind, code=code, healthy=healthy, alert_after=alert_after, agent_after=agent_after)
     return result
 
 
@@ -219,19 +226,7 @@ def assess_report(robot, report, now, previous=None, control_events=()):
                           report, now)
     last = report.get("events", ())[-1:]
     latest = last[0] if last else None
-    if report.get("status") == "FAULT" or latest and latest["result"] == "FAULT":
-        code = report.get("last_error_code")
-        if code in (None, "NONE", "UNKNOWN") and latest:
-            code = latest["code"]
-        return assessment(robot, "FAULT", code or report.get("status_reason", "FAULT"),
-                          report, now, alert_after=1)
     pulse = heartbeat_health(report, now)
-    if report.get("status") == "STALE" or pulse == "STALE":
-        return assessment(robot, "HEARTBEAT", report.get("status_reason", "STALE_LOCAL_REPORT"),
-                          report, now)
-    if report.get("task_state") != "RUNNING" and report.get("kill_switch") == "ARMED":
-        return assessment(robot, "TASK", "TASK_" + report.get("task_state", "UNKNOWN"),
-                          report, now, alert_after=1)
     if confirmed_halted(report, now):
         was_armed = previous and previous.get("kill_switch") == "ARMED"
         expected = False
@@ -245,8 +240,20 @@ def assess_report(robot, report, now, previous=None, control_events=()):
                            for event in control_events)
         if (was_armed and not expected) or previous and previous.get("kind") == "HALTED_UNEXPECTED":
             return assessment(robot, "HALTED_UNEXPECTED", "UNEXPECTED_HALTED",
-                              report, now, alert_after=1)
+                              report, now, alert_after=1, agent_after=1)
         return assessment(robot, "HALTED", "HALTED_NO_NEW_ENTRIES", report, now, healthy=True)
+    if report.get("status") == "FAULT" or latest and latest["result"] == "FAULT":
+        code = report.get("last_error_code")
+        if code in (None, "NONE", "UNKNOWN") and latest:
+            code = latest["code"]
+        return assessment(robot, "FAULT", code or report.get("status_reason", "FAULT"),
+                          report, now, alert_after=2, agent_after=2)
+    if report.get("status") == "STALE" or pulse == "STALE":
+        return assessment(robot, "HEARTBEAT", report.get("status_reason", "STALE_LOCAL_REPORT"),
+                          report, now)
+    if report.get("task_state") != "RUNNING" and report.get("kill_switch") == "ARMED":
+        return assessment(robot, "TASK", "TASK_" + report.get("task_state", "UNKNOWN"),
+                          report, now, alert_after=1)
     if report.get("status") == "HEALTHY":
         return assessment(robot, "HEALTHY", "LOCAL_HEALTH_GATES_PASS",
                           report, now, healthy=True)
@@ -296,6 +303,12 @@ def process_assessment(state, current, now):
                                "incident_id": active["incident_id"], "kind": active["kind"],
                                "code": active["code"], "at": utc_text(now),
                                "evidence": current})
+            elif active.get("kind") == "FAULT":
+                events.append({"event_id": "recovery-observed:" + active["incident_id"],
+                               "type": "RECOVERY_OBSERVED", "robot": robot,
+                               "incident_id": active["incident_id"], "kind": active["kind"],
+                               "code": active["code"], "at": utc_text(now),
+                               "evidence": current})
         robots[robot] = {"assessment": current, "active_incident_id": None}
         return events
     if active and active.get("active") and active["kind"] == current["kind"] \
@@ -324,7 +337,7 @@ def process_assessment(state, current, now):
                        "robot": robot, "incident_id": incident["incident_id"],
                        "kind": incident["kind"], "code": incident["code"], "at": utc_text(now),
                        "evidence": current})
-    if incident["count"] >= 2 and not incident["agent_requested"]:
+    if incident["count"] >= current.get("agent_after", 2) and not incident["agent_requested"]:
         incident["agent_requested"] = True
         events.append({"event_id": "agent:" + incident["incident_id"], "type": "AGENT_REQUEST",
                        "robot": robot, "incident_id": incident["incident_id"],
@@ -389,7 +402,8 @@ def daily_event(state, history, now, *, notification_status=None):
     state["daily_enqueued_date"] = date
     state["daily_delivery"] = None
     cutoff = now - timedelta(hours=24)
-    recent = [event for event in history if parse_time(event["at"]) >= cutoff]
+    recent = [event for event in history
+              if event["type"] != "RECOVERY_OBSERVED" and parse_time(event["at"]) >= cutoff]
     active = [incident for incident in state["incidents"].values() if incident.get("active")]
     suppressed = (sum(event.get("notification_status") in ("DISABLED", "OUTBOX_FULL") for event in recent)
                   + int(notification_status in ("DISABLED", "OUTBOX_FULL")))
