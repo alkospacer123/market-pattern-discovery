@@ -596,6 +596,22 @@ def test_publisher_environment_scopes_host_credentials(tmp_path, monkeypatch):
     assert "https://github.com" in config and "!gh auth git-credential" in config
 
 
+def test_publisher_environment_git_invokes_credential_helper(tmp_path):
+    value = policy(tmp_path)
+    environment = publisher.publisher_environment(value)
+    tools = tmp_path / "credential-tools"
+    tools.mkdir()
+    fake = tools / "gh"
+    fake.write_bytes(b"#!/bin/sh\nprintf '%s\n' 'username=synthetic-user' 'password=synthetic-not-a-token'\n")
+    fake.chmod(0o755)
+    environment["PATH"] = str(tools) + os.pathsep + environment["PATH"]
+    result = subprocess.run(["git", "credential", "fill"], input=b"protocol=https\nhost=github.com\n\n",
+                            env=environment, capture_output=True, timeout=20, check=False)
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
+    assert b"username=synthetic-user" in result.stdout
+    assert b"password=synthetic-not-a-token" in result.stdout
+
+
 def test_prepare_source_clones_main_and_creates_incident_branch(tmp_path, monkeypatch):
     base = "1" * 40
     def api(policy, endpoint, name, paginate=False):

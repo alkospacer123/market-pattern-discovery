@@ -1,6 +1,6 @@
 # V20 Control Center — autonomous monitoring and engineering
 
-Status: **Stage-1 files installed on Intel (20/20 identities); SMTP DELIVERY PASS and DAILY DELIVERY PASS confirmed by owner; scheduled monitoring works :07/:37 and daily 18:00 MSK; READONLY agent provisioning prerequisites PASS (source hashes 10/10, publisher guard, tools, GitHub host pull/push, HTTPS read), but agent-tools, separate Kimi/publisher auth and activation are absent; physical isolation/smoke NOT_RUN, activation NOT READY; agent_enabled=false**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and next owner-only gates are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
+Status: **Stage-1 files installed on Intel (20/20 identities); SMTP DELIVERY PASS and DAILY DELIVERY PASS confirmed by owner; scheduled monitoring works :07/:37 and daily 18:00 MSK; READONLY agent provisioning prerequisites PASS (source hashes 10/10, publisher guard, tools, GitHub host pull/push, HTTPS read), but agent-tools, separate Kimi/publisher auth and activation are absent; physical isolation/smoke NOT_RUN, activation NOT READY; publisher generic reset-helper fixed in SOURCE, installed patch pending owner authorization and exact-head CI; agent_enabled=false**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and next owner-only gates are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
 
 ## Boundaries
 
