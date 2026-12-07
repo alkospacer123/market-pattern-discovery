@@ -1,6 +1,6 @@
 # V20 Control Center — autonomous monitoring and engineering
 
-Status: **Stage-1 files installed on Intel (20/20 identities); stage-2 SMTP configured under alkos CurrentUser DPAPI (`smtp.yandex.ru:465`, SSL); one email-test FAILED and recipient confirmed non-delivery; no-DATA diagnosis reproduced AUTH 535 with valid TLS/EHLO, MAIL/RCPT not reached, no DATA or retry; no Tasks registered; email_enabled=true; agent_enabled=false; agent not activated**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and rollout limits are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
+Status: **Stage-1 files installed on Intel (20/20 identities); stage-2 SMTP reconfigured under alkos CurrentUser DPAPI (`smtp.yandex.ru:465`, SSL); one no-DATA check passed AUTH 235, MAIL FROM 250, RCPT TO 250 with RSET 250; previous AUTH 535 resolved without code change; no DATA or new email-test, post-remediation delivery not tested; no Tasks registered; email_enabled=true; agent_enabled=false; agent not activated**. Backup: `C:\Control Center\cc-monitor-backup-20261207T093109Z`; actual evidence and rollout limits are in `ControlCenter/STATUS.md` and `ControlCenter/JOURNAL.md`.
 
 ## Boundaries
 
