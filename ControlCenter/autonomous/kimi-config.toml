@@ -1,0 +1,19 @@
+default_permission_mode = "auto"
+default_plan_mode = false
+telemetry = false
+
+[background]
+bash_auto_background_on_timeout = false
+bash_task_timeout_s = 900
+
+[task]
+keep_alive_on_exit = false
+
+[subagent]
+timeout_ms = 900000
+
+[swarm]
+timeout_ms = 900000
+
+[tools]
+disabled = ["CronCreate", "CronDelete"]

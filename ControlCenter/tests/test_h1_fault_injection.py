@@ -169,11 +169,15 @@ def test_no_runtime_write_call_paths():
                 # to its inherited stdout pipe. This grants no file write path.
                 reader_ipc = (path.name == 'windows_file.py'
                               and ast.unparse(node.func) == 'sys.stdout.buffer.write')
-                assert display_write or reader_ipc or node.func.attr not in forbidden, (path,node.func.attr)
+                autonomous_state_write = (path.name in {'v20_monitor.py', 'v20_file_gate.py'}
+                                          and node.func.attr in {'write', 'unlink', 'mkdir'})
+                assert display_write or reader_ipc or autonomous_state_write or node.func.attr not in forbidden, (path,node.func.attr)
                 if isinstance(node.func.value,ast.Name) and node.func.value.id=='os':
                     assert (path.name=='readonly_file.py' and node.func.attr in allowed_os
                             or path.name=='windows_file.py' and node.func.attr=='scandir'
-                            or path.name=='manual_gate.py' and node.func.attr in {'open','close'})
+                            or path.name=='manual_gate.py' and node.func.attr in {'open','close'}
+                            or path.name=='v20_file_gate.py' and node.func.attr in {'open','close','write','lseek','fstat'}
+                            or path.name=='v20_monitor.py' and node.func.attr in {'replace','fsync','getpid'})
                     if path.name=='manual_gate.py' and node.func.attr=='open':
                         assert ast.unparse(node.args[0])=='__file__'
                         assert ast.unparse(node.args[1])=='os.O_RDONLY | os.O_NOFOLLOW'
