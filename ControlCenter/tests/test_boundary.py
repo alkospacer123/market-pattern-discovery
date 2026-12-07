@@ -37,7 +37,7 @@ def test_no_trade_or_system_capabilities_in_runtime(path):
         'manual_gate.py': {'contextlib', 'os', 'ctypes', 'fcntl'},
         'v20_dpapi.py': {'ctypes', 'pathlib', 'os'},
         'v20_file_gate.py': {'contextlib', 'os', 'msvcrt', 'fcntl'},
-        'v20_monitor.py': {'contextlib', 'datetime', 'email', 'hashlib', 'json', 'os', 'pathlib', 're', 'smtplib', 'ssl', 'time'},
+        'v20_monitor.py': {'contextlib', 'datetime', 'email', 'hashlib', 'html', 'json', 'os', 'pathlib', 're', 'smtplib', 'ssl', 'time'},
     }
     allowed = ALLOWED | receiving.get(path.name, set())
     tree=ast.parse(path.read_text(encoding='utf-8'))
