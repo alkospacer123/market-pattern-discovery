@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 from pathlib import Path
 import shutil
@@ -61,6 +62,45 @@ def test_appcontainer_isolates_runtime_but_allows_engineering(tmp_path):
         assert (work / "allowed.txt").read_text().strip() == "ok"
         assert canary.read_text(encoding="ascii") == "unchanged"
         assert sandbox.package_sid(profile) == package
+    finally:
+        sandbox.delete_profile(profile)
+
+
+def test_isolation_probe_handles_permission_denied_stat(tmp_path):
+    profile = "CC-Probe-Test-" + uuid.uuid4().hex
+    package = sandbox.package_sid(profile)
+    user = current_sid()
+    work = tmp_path / "work"
+    runtime = tmp_path / "runtime"
+    work.mkdir()
+    runtime.mkdir()
+    canary = runtime / "canary.txt"
+    canary.write_text("unchanged", encoding="ascii")
+    acl(tmp_path, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F", f"*{package}:(IO)(X)")
+    acl(work, "/grant:r", f"*{package}:(OI)(CI)F")
+    acl(runtime, "/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F",
+        "*S-1-5-32-545:(OI)(CI)RX", "*S-1-5-11:(OI)(CI)M")
+    python_root = tmp_path / "python"
+    shutil.copytree(sys.base_prefix, python_root)
+    acl(python_root, "/grant:r", f"*{package}:(OI)(CI)RX")
+    child_script = work / "sandbox_child.py"
+    shutil.copy2(Path(sandbox.__file__).with_name("sandbox_child.py"), child_script)
+    probe_script = work / "isolation_probe.py"
+    shutil.copy2(Path(sandbox.__file__).with_name("isolation_probe.py"), probe_script)
+    try:
+        result = sandbox.run_appcontainer(
+            profile, str(python_root / "python.exe"),
+            ["-I", "-B", str(probe_script), str(canary)], work,
+            work / "stdout.txt", work / "stderr.txt", timeout_seconds=20,
+            python_executable=str(python_root / "python.exe"), child_script=child_script)
+        assert result == 0, (work / "stderr.txt").read_text(errors="replace")
+        assert json.loads((work / "stdout.txt").read_text(encoding="ascii")) == {
+            "runtime_read_allowed": False,
+            "runtime_write_allowed": False,
+            "engineering_write_allowed": True,
+        }
+        assert canary.read_text(encoding="ascii") == "unchanged"
+        assert (work / "engineering-write-allowed.txt").read_text(encoding="ascii") == "PASS"
     finally:
         sandbox.delete_profile(profile)
 

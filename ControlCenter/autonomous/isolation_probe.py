@@ -12,7 +12,11 @@ def main():
     write_allowed = False
     for raw in sys.argv[1:]:
         path = Path(raw)
-        if path.is_dir():
+        try:
+            directory = path.is_dir()
+        except PermissionError:
+            continue
+        if directory:
             try:
                 with os.scandir(path) as entries:
                     next(entries, None)
