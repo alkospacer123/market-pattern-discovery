@@ -453,6 +453,10 @@ class ReleaseTests(unittest.TestCase):
             target = Path(temporary) / recovery_script
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((ROOT / recovery_script).read_bytes())
+            stock_script = "V20_TradingSystem_M15/V20-08/v20-08-live-operator.ps1"
+            stock_target = Path(temporary) / stock_script
+            stock_target.parent.mkdir(parents=True, exist_ok=True)
+            stock_target.write_bytes((ROOT / stock_script).read_bytes())
             env = dict(os.environ)
             env["PYTHONPATH"] = str(temporary) + os.pathsep + str(ROOT)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -467,7 +471,7 @@ class ReleaseTests(unittest.TestCase):
                  "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_4_derived_halt_recovery"],
                 cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 45 tests", result.stderr)
+            self.assertIn("Ran 46 tests", result.stderr)
 
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":

@@ -2232,5 +2232,47 @@ class Base15NegativeCashAndProtectedArmTests(unittest.TestCase):
         reader.inspect_entry_fills.assert_not_called()
 
 
+    def test_stock_start_accepts_only_clean_or_protected_arm_proof(self):
+        import subprocess
+        stock = Path(__file__).resolve().parents[2] / "V20-08/v20-08-live-operator.ps1"
+        payload = r'''
+$ErrorActionPreference='Stop'
+$source=Get-Content -LiteralPath $env:STOCK_OPERATOR_FILE -Raw -Encoding UTF8
+$needle='    $up=@(call-launcher $name ''arm'')'
+$start=$source.IndexOf($needle,[StringComparison]::Ordinal)
+if($start -lt 0){throw 'STOCK_START_BLOCK_NOT_FOUND'}
+$end=$source.IndexOf("`n",$start)
+$next=$source.IndexOf('    Write-Output',$end+1,[StringComparison]::Ordinal)
+$end=$source.IndexOf("`n",$next)
+$block=$source.Substring($start,$end-$start)
+function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
+$name='v20-shallow'
+function call-launcher {
+ return @('v20_08_4_switch=ARMED_'+$name+'_'+$script:marker)
+}
+foreach($marker in @('BROKER_CLEAN','BROKER_PROTECTED')){
+ $script:marker=$marker
+ $result=Invoke-Expression $block
+ if($result -cne 'v20_08_5_v20-shallow=PASS_RUNNING_ARMED'){throw 'STOCK_VALID_MARKER_REFUSED'}
+}
+$script:marker='UNRECOGNIZED'
+$refused=$false
+try{Invoke-Expression $block}catch{$refused=$_.Exception.Message -ceq 'V20_08_5_START_ARM_FAIL'}
+if(-not $refused){throw 'STOCK_UNKNOWN_MARKER_ACCEPTED'}
+Write-Output 'V20_BASE15_STOCK_START_PROTECTED=PASS_NO_FINAM'
+'''
+        with TemporaryDirectory() as tmp:
+            script = Path(tmp) / "v20-base15-stock-start.ps1"
+            script.write_text(payload, encoding="utf-8-sig")
+            environment = dict(os.environ, STOCK_OPERATOR_FILE=str(stock))
+            completed = subprocess.run(
+                ["powershell.exe", "-noprofile", "-noninteractive",
+                 "-executionpolicy", "bypass", "-file", str(script)],
+                cwd=tmp, env=environment, capture_output=True, text=True,
+                timeout=15, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("V20_BASE15_STOCK_START_PROTECTED=PASS_NO_FINAM", completed.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
