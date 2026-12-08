@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+import uuid
 
 PANEL_ROOT = Path(__file__).resolve().parent
 if str(PANEL_ROOT) not in sys.path:
@@ -19,9 +21,10 @@ from cc.v20_dpapi import unprotect_file
 from cc.v20_file_gate import file_gate
 from cc.v20_manual_export import refresh_once
 from cc.v20_monitor import (AGENT_SCHEMA, CODE, MAX_OUTBOX_FILES, append_jsonl, atomic_json,
-    cancel_agent_request, commit_notification_plan, daily_due, daily_event, daily_event_id,
+    cancel_agent_request, cancel_gate, commit_notification_plan, daily_due, daily_event, daily_event_id,
     enqueue_agent_requests, load_state, merge_delivery, parse_time, plan_notifications,
-    process_cycle, process_outbox, prune_history, read_control_events, read_history, read_json, smtp_deliver)
+    process_cycle, process_outbox, prune_history, read_control_events, read_history, read_json, smtp_deliver,
+    utc_text)
 from cc.v20_receiver import acquire
 
 MONITOR_POLICY = "cc.v20.monitor-policy.v1"
@@ -104,6 +107,180 @@ def start_diagnostics(task_name):
     return result.returncode
 
 
+def diagnostics_task_snapshot(task_name):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", task_name):
+        raise ValueError("DIAGNOSTICS_TASK_INVALID")
+    command = ("$task=Get-ScheduledTask -TaskName '" + task_name + "' -TaskPath ([string][char]92) -ErrorAction Stop;"
+               "$info=Get-ScheduledTaskInfo -TaskName '" + task_name + "' -TaskPath ([string][char]92) -ErrorAction Stop;"
+               "$last=$null;if($info.LastTaskResult -ne 267011 -and $info.LastRunTime){"
+               "$last=[DateTimeOffset]::new($info.LastRunTime).ToUniversalTime().ToString('o')};"
+               "[pscustomobject]@{state=[string]$task.State;enabled=[bool]$task.Settings.Enabled;"
+               "last_run_utc=$last;last_result=[int]$info.LastTaskResult}|ConvertTo-Json -Compress")
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                            capture_output=True, text=True, timeout=10, check=False)
+    if result.returncode != 0:
+        raise ValueError("DIAGNOSTICS_TASK_STATUS_FAILED")
+    value = json.loads(result.stdout)
+    if (type(value) is not dict or type(value.get("state")) is not str
+            or type(value.get("enabled")) is not bool or type(value.get("last_result")) is not int
+            or (value.get("last_run_utc") is not None and type(value["last_run_utc"]) is not str)):
+        raise ValueError("DIAGNOSTICS_TASK_STATUS_INVALID")
+    value["state"] = value["state"].upper()
+    return value
+
+
+def _worker_accepted(request_path, *, request=None, previous_started_at=None, not_before=None):
+    request = request if request is not None else read_json(request_path, 131072)
+    if (request.get("status") not in ("RUNNING", "COMPLETED", "FAILED", "CANCELLED")
+            or type(request.get("started_at")) is not str or not request["started_at"]
+            or request.get("phase") not in ("PREPARING", "GITHUB_VERIFY", "KIMI_STARTED", "PR_VERIFY")):
+        return False
+    try:
+        started = parse_time(request["started_at"])
+        if previous_started_at is not None and started <= parse_time(previous_started_at):
+            return False
+        if not_before is not None and started < parse_time(not_before):
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _confirm_launch(task_name, request_path, before, timeout=10, task_reader=diagnostics_task_snapshot,
+                    previous_started_at=None):
+    deadline = time.monotonic() + timeout
+    while True:
+        after = task_reader(task_name)
+        with cancel_gate(request_path.parent) as cancel_acquired:
+            if not cancel_acquired:
+                raise ValueError("LAUNCH_CANCEL_LOCK_BUSY")
+            request = read_json(request_path, 131072)
+            before_run = before.get("last_run_utc")
+            after_run = after.get("last_run_utc")
+            task_started = False
+            if after_run is not None:
+                task_started = (before_run is None or parse_time(after_run) > parse_time(before_run))
+            accepted = _worker_accepted(request_path, request=request,
+                                        previous_started_at=previous_started_at,
+                                        not_before=request["created_at"])
+            cancelled = (request.get("status") == "CANCELLED"
+                         or (request_path.parent / "cancel-pending" / request_path.name).exists())
+            if cancelled:
+                return {"task_started": task_started, "worker_accepted": accepted, "cancelled": True,
+                        "task_state": after["state"], "last_run_utc": after_run}
+            if task_started and accepted:
+                return {"task_started": True, "worker_accepted": True, "cancelled": False,
+                        "task_state": after["state"], "last_run_utc": after_run}
+        if time.monotonic() >= deadline:
+            return {"task_started": task_started, "worker_accepted": accepted, "cancelled": False,
+                    "task_state": after["state"], "last_run_utc": after_run}
+        time.sleep(0.2)
+
+
+def _record_launch(root, request, attempt_id, phase, result, *, return_code=None,
+                   error_class=None, task_started=False, worker_accepted=False):
+    now = datetime.now(timezone.utc)
+    document = {"schema_id": "cc.v20.agent-launch.v1",
+                "event_id": "agent-launch:" + attempt_id + ":" + phase,
+                "attempt_id": attempt_id, "type": "AGENT_LAUNCH", "phase": phase,
+                "at": utc_text(now), "request_id": request["request_id"],
+                "robot": request["robot"], "kind": request["kind"], "code": request["code"],
+                "result": result, "return_code": return_code, "error_class": error_class,
+                "task_started": task_started, "worker_accepted": worker_accepted}
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    append_jsonl(root / ("monitor-" + now.strftime("%Y%m%d") + ".jsonl"), document)
+    prune_history(root)
+
+
+def launch_diagnostics(policy, paths, *, activation, starter, task_reader):
+    queued = queued_requests(paths["requests"])
+    if not queued:
+        return "NOT_REQUESTED"
+    request_path = queued[0]
+    request = read_json(request_path, 131072)
+    if not policy.get("agent_enabled") or activation is False:
+        return "NOT_ACTIVATED"
+    if activation is None:
+        try:
+            activation = agent_activation(paths["activation"])
+        except (OSError, ValueError):
+            activation = None
+    log_root = Path(paths["monitor"]) / "launch-attempts"
+    if activation is None:
+        _record_launch(log_root, request, uuid.uuid4().hex, "PRECHECK", "NOT_ACTIVATED",
+                       error_class="ACTIVATION_UNAVAILABLE")
+        return "NOT_ACTIVATED"
+    task_name = policy["diagnostics_task"]
+    try:
+        before = task_reader(task_name)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        _record_launch(log_root, request, uuid.uuid4().hex, "PRECHECK", "START_FAILED",
+                       error_class="TASK_STATUS_UNAVAILABLE")
+        return "START_FAILED"
+    if not before["enabled"]:
+        _record_launch(log_root, request, uuid.uuid4().hex, "PRECHECK", "START_FAILED",
+                       error_class="TASK_DISABLED")
+        return "START_FAILED"
+    if before.get("state") == "RUNNING":
+        _record_launch(log_root, request, uuid.uuid4().hex, "PRECHECK", "ALREADY_RUNNING",
+                       task_started=True, worker_accepted=_worker_accepted(request_path))
+        return "ALREADY_RUNNING"
+    if request.get("status") == "RUNNING" and request.get("phase") in ("KIMI_STARTED", "PR_VERIFY"):
+        _record_launch(log_root, request, uuid.uuid4().hex, "PRECHECK", "RECOVERY_REQUIRED",
+                       worker_accepted=True)
+        return "RECOVERY_REQUIRED"
+    attempt_id = uuid.uuid4().hex
+    with file_gate(Path(paths["requests"]).parent / "agent.lock") as acquired:
+        if not acquired:
+            _record_launch(log_root, request, attempt_id, "PRECHECK", "AGENT_BUSY",
+                           error_class="AGENT_LOCK_BUSY")
+            return "AGENT_BUSY"
+        request = read_json(request_path, 131072)
+        if (request.get("status") == "CANCELLED"
+                or (request_path.parent / "cancel-pending" / request_path.name).exists()):
+            _record_launch(log_root, request, attempt_id, "PRECHECK", "CANCELLED")
+            return "CANCELLED"
+        if request.get("status") not in ("QUEUED", "RUNNING"):
+            return "ALREADY_ACCEPTED"
+        previous_started_at = request.get("started_at")
+        _record_launch(log_root, request, attempt_id, "COMMAND", "ATTEMPTING")
+        try:
+            return_code = starter(task_name)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            error_class = "TIMEOUT" if isinstance(error, subprocess.TimeoutExpired) else "OS_ERROR"
+            _record_launch(log_root, request, attempt_id, "RESULT", "START_FAILED",
+                           error_class=error_class)
+            return "START_FAILED"
+    if return_code != 0:
+        result = "START_FAILED_" + str(return_code)
+        _record_launch(log_root, request, attempt_id, "RESULT", result,
+                       return_code=return_code, error_class="SCHTASKS_RETURN_CODE")
+        return result
+    try:
+        confirmation = _confirm_launch(task_name, request_path, before, task_reader=task_reader,
+                                       previous_started_at=previous_started_at)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        _record_launch(log_root, request, attempt_id, "RESULT", "START_UNCONFIRMED",
+                       return_code=return_code, error_class="TASK_READBACK_UNAVAILABLE")
+        return "START_UNCONFIRMED"
+    if confirmation["cancelled"]:
+        result = "CANCELLED"
+        error_class = "RECOVERY_CANCELLED"
+    elif confirmation["task_started"] and confirmation["worker_accepted"]:
+        result = "STARTED"
+        error_class = None
+    else:
+        result = "START_UNCONFIRMED"
+        error_class = ("WORKER_ACCEPTANCE_MISSING" if confirmation["task_started"]
+                       else "TASK_START_UNPROVEN")
+    _record_launch(log_root, request, attempt_id, "RESULT", result,
+                   return_code=return_code, error_class=error_class,
+                   task_started=confirmation["task_started"],
+                   worker_accepted=confirmation["worker_accepted"])
+    return result
+
+
 def recent_history(root):
     events = []
     for path in sorted(Path(root).glob("monitor-*.jsonl"))[-3:]:
@@ -140,7 +317,8 @@ def replay_pending_notifications(state, outbox_root, state_path):
 
 
 def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_diagnostics,
-             paths=None, policy=None, activation=None, smtp_factory=None, force_daily=False):
+             paths=None, policy=None, activation=None, smtp_factory=None, force_daily=False,
+             task_reader=diagnostics_task_snapshot):
     paths = paths or monitor_paths()
     for key in ("monitor", "history", "outbox", "requests"):
         Path(paths[key]).mkdir(parents=True, exist_ok=True)
@@ -215,20 +393,8 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
         for event in events:
             if event["type"] in ("RECOVERY", "SUPERSEDED"):
                 cancel_agent_request(paths["requests"], event["incident_id"])
-        agent_start = "NOT_REQUESTED"
-        if queued_requests(paths["requests"]):
-            if policy.get("agent_enabled") and activation is not False:
-                activation = activation if activation is not None else agent_activation(paths["activation"])
-                if activation is not None:
-                    try:
-                        result = starter(policy["diagnostics_task"])
-                        agent_start = "STARTED" if result == 0 else "START_FAILED_" + str(result)
-                    except (OSError, subprocess.TimeoutExpired):
-                        agent_start = "START_FAILED"
-                else:
-                    agent_start = "NOT_ACTIVATED"
-            else:
-                agent_start = "NOT_ACTIVATED"
+        agent_start = launch_diagnostics(policy, paths, activation=activation,
+                                         starter=starter, task_reader=task_reader)
         delivery = merge_delivery(delivery, process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory))
         delivery["suppressed"] = suppressed
         if not policy.get("email_enabled"):

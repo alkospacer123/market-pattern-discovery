@@ -1161,3 +1161,500 @@ def test_crash_before_daily_outbox_replays_html_without_duplicate(tmp_path, monk
     state = mon.load_state(paths["monitor"] / "state.json")
     assert state["pending_notifications"] == [] and state["pending_history"] == []
     assert b'"body_html"' not in (paths["monitor"] / "state.json").read_bytes()
+
+
+def launch_request(tmp_path):
+    paths = disposable_paths(tmp_path)
+    event = {"event_id": "agent:" + "a" * 24, "type": "AGENT_REQUEST", "robot": "V20_SHALLOW",
+             "incident_id": "a" * 24, "kind": "FAULT", "code": "FAULT_FINAM",
+             "at": NOW.isoformat(), "evidence": {"observed_at": NOW.isoformat()}}
+    mon.enqueue_agent_requests(paths["requests"], [event])
+    return paths, paths["requests"] / ("a" * 24 + ".json")
+
+
+def ready_task():
+    return {"state": "Ready", "enabled": True, "last_run_utc": None, "last_result": 267011}
+
+
+def launch_policy():
+    return dict(cli.default_policy(), agent_enabled=True)
+
+
+def launch_records(paths):
+    root = paths["monitor"] / "launch-attempts"
+    return [event for path in root.glob("*.jsonl") for event in mon.read_history(path)]
+
+
+def accept_request(request_path, at=NOW):
+    request = mon.read_json(request_path)
+    request.update(status="RUNNING", started_at=at.isoformat(), phase="PREPARING")
+    mon.atomic_json(request_path, request)
+
+
+def test_launch_requires_task_and_worker_acceptance_and_logs_attempt(tmp_path):
+    paths, request_path = launch_request(tmp_path)
+    starter_calls = []
+    def starter(name):
+        starter_calls.append(name)
+        accept_request(request_path)
+        return 0
+    def reader(name):
+        if not starter_calls:
+            return ready_task()
+        return {"state": "RUNNING", "enabled": True, "last_run_utc": NOW.isoformat(), "last_result": 0}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "STARTED"
+    assert starter_calls == [cli.DIAGNOSTICS_TASK]
+    records = launch_records(paths)
+    assert len(records) == 2
+    assert records[0]["result"] == "ATTEMPTING" and records[0]["phase"] == "COMMAND"
+    assert records[1]["result"] == "STARTED" and records[1]["phase"] == "RESULT"
+    assert records[1]["return_code"] == 0 and records[1]["error_class"] is None
+    assert records[1]["task_started"] is True and records[1]["worker_accepted"] is True
+    assert records[1]["request_id"] == "a" * 24
+    assert all("stdout" not in record and "stderr" not in record for record in records)
+
+
+def test_launch_accepts_advanced_scheduler_timestamp_before_request_creation(tmp_path, monkeypatch):
+    paths, request_path = launch_request(tmp_path)
+    ticks = iter((0.0, 0.0, 11.0))
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        accept_request(request_path, NOW + timedelta(seconds=1))
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        return {"state": "Ready", "enabled": True,
+                "last_run_utc": (NOW - timedelta(seconds=6)).isoformat(), "last_result": 1}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "STARTED"
+    terminal = launch_records(paths)[-1]
+    assert terminal["task_started"] is True and terminal["worker_accepted"] is True
+
+
+def test_launch_ignores_scheduler_rounding_when_worker_is_fresh(tmp_path, monkeypatch):
+    paths, request_path = launch_request(tmp_path)
+    ticks = iter((0.0, 0.0, 11.0))
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        accept_request(request_path, NOW + timedelta(milliseconds=500))
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        return {"state": "Ready", "enabled": True,
+                "last_run_utc": (NOW + timedelta(seconds=1)).isoformat(), "last_result": 0}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "STARTED"
+    terminal = launch_records(paths)[-1]
+    assert terminal["task_started"] is True and terminal["worker_accepted"] is True
+
+
+def test_launch_rejects_worker_older_than_request_despite_advanced_task(tmp_path, monkeypatch):
+    paths, request_path = launch_request(tmp_path)
+    ticks = iter((0.0, 0.0, 11.0))
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        accept_request(request_path, NOW - timedelta(seconds=1))
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        return {"state": "Ready", "enabled": True,
+                "last_run_utc": (NOW - timedelta(seconds=6)).isoformat(), "last_result": 1}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "START_UNCONFIRMED"
+    terminal = launch_records(paths)[-1]
+    assert terminal["task_started"] is True and terminal["worker_accepted"] is False
+    assert terminal["error_class"] == "WORKER_ACCEPTANCE_MISSING"
+
+
+@pytest.mark.parametrize("advance_task", [False, True])
+def test_launch_never_reports_started_without_task_or_worker_proof(tmp_path, monkeypatch, advance_task):
+    paths, request_path = launch_request(tmp_path)
+    ticks = iter([0.0, 0.0, 11.0])
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        return 0
+    def reader(name):
+        if advance_task and calls:
+            return {"state": "Ready", "enabled": True, "last_run_utc": NOW.isoformat(), "last_result": 0}
+        return ready_task()
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "START_UNCONFIRMED"
+    records = launch_records(paths)
+    terminal = records[-1]
+    assert terminal["return_code"] == 0
+    assert terminal["task_started"] is advance_task
+    assert terminal["worker_accepted"] is False
+    assert terminal["error_class"] == ("WORKER_ACCEPTANCE_MISSING" if advance_task else "TASK_START_UNPROVEN")
+    assert mon.read_json(request_path)["status"] == "QUEUED"
+
+
+@pytest.mark.parametrize("mode", ["nonzero", "disabled", "timeout"])
+def test_launch_failure_has_bounded_safe_error_class(tmp_path, mode):
+    paths, request_path = launch_request(tmp_path)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        if mode == "timeout":
+            raise subprocess.TimeoutExpired("synthetic", 1)
+        return 1
+    def reader(name):
+        return dict(ready_task(), enabled=mode != "disabled")
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    records = launch_records(paths)
+    terminal = records[-1]
+    assert len(calls) == (0 if mode == "disabled" else 1)
+    assert terminal["error_class"] == {"nonzero": "SCHTASKS_RETURN_CODE",
+                                      "disabled": "TASK_DISABLED", "timeout": "TIMEOUT"}[mode]
+    assert terminal["result"] == ("START_FAILED_1" if mode == "nonzero" else "START_FAILED")
+    assert terminal["task_started"] is False and terminal["worker_accepted"] is False
+    if mode == "disabled":
+        assert len(records) == 1 and records[0]["phase"] == "PRECHECK"
+
+
+def test_launch_does_not_duplicate_a_running_task(tmp_path):
+    paths, request_path = launch_request(tmp_path)
+    accept_request(request_path)
+    def starter(name):
+        raise AssertionError("duplicate Task start is forbidden")
+    def reader(name):
+        return {"state": "RUNNING", "enabled": True, "last_run_utc": NOW.isoformat(), "last_result": 0}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "ALREADY_RUNNING"
+    records = launch_records(paths)
+    assert len(records) == 1 and records[0]["phase"] == "PRECHECK"
+    assert records[0]["result"] == "ALREADY_RUNNING"
+    assert records[0]["task_started"] is True and records[0]["worker_accepted"] is True
+
+
+def test_launch_after_unknown_late_worker_state_does_not_restart_kimi(tmp_path):
+    paths, request_path = launch_request(tmp_path)
+    accept_request(request_path)
+    request = mon.read_json(request_path)
+    request["phase"] = "KIMI_STARTED"
+    mon.atomic_json(request_path, request)
+    def starter(name):
+        raise AssertionError("late worker outcome must not be restarted")
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter,
+                                    task_reader=lambda name: dict(ready_task(), last_run_utc=NOW.isoformat(), last_result=0))
+    assert result == "RECOVERY_REQUIRED"
+    records = launch_records(paths)
+    assert len(records) == 1 and records[0]["result"] == "RECOVERY_REQUIRED"
+    assert records[0]["worker_accepted"] is True
+
+
+def test_launch_cancellation_during_readback_is_not_overwritten(tmp_path):
+    paths, request_path = launch_request(tmp_path)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        return 0
+    def reader(name):
+        if calls:
+            assert mon.cancel_agent_request(request_path.parent, "a" * 24) == "CANCELLED"
+        return ready_task()
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter,
+                                    task_reader=reader)
+    assert result == "CANCELLED"
+    assert len(calls) == 1
+    request = mon.read_json(request_path)
+    assert request["status"] == "CANCELLED" and request["failure"] == "CANCELLED_BY_RECOVERY"
+    assert not (request_path.parent / "cancel-pending" / request_path.name).exists()
+    terminal = launch_records(paths)[-1]
+    assert terminal["result"] == "CANCELLED" and terminal["error_class"] == "RECOVERY_CANCELLED"
+    assert terminal["worker_accepted"] is False
+
+
+def test_launch_retry_after_restart_keeps_same_request_and_attempt_history(tmp_path, monkeypatch):
+    paths, request_path = launch_request(tmp_path)
+    stale = mon.read_json(request_path)
+    stale.update(status="RUNNING", phase="PREPARING",
+                 started_at=(NOW - timedelta(hours=1)).isoformat())
+    mon.atomic_json(request_path, stale)
+    ticks = iter([0.0, 0.0, 11.0])
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    first_calls = []
+    def first_starter(name):
+        first_calls.append(name)
+        return 0
+    def first_reader(name):
+        if not first_calls:
+            return ready_task()
+        return {"state": "Ready", "enabled": True, "last_run_utc": NOW.isoformat(), "last_result": 0}
+    first = cli.launch_diagnostics(launch_policy(), paths, activation={},
+                                   starter=first_starter, task_reader=first_reader)
+    assert first == "START_UNCONFIRMED"
+    monkeypatch.undo()
+    request = mon.read_json(request_path)
+    assert request["status"] == "RUNNING"
+    assert request["started_at"] == (NOW - timedelta(hours=1)).isoformat()
+    calls = []
+    def starter(name):
+        calls.append(name)
+        accept_request(request_path, NOW + timedelta(seconds=60))
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        return {"state": "RUNNING", "enabled": True,
+                "last_run_utc": (NOW + timedelta(seconds=60)).isoformat(), "last_result": 0}
+    second = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert second == "STARTED"
+    records = launch_records(paths)
+    assert len(records) == 4
+    assert len({record["attempt_id"] for record in records}) == 2
+    assert all(record["request_id"] == "a" * 24 for record in records)
+    assert len(list(paths["requests"].glob("*.json"))) == 1
+
+
+def test_run_once_uses_confirmed_launch_and_persistent_attempt_log(tmp_path):
+    paths = disposable_paths(tmp_path)
+    starter_calls = []
+    email_policy = dict(launch_policy(), email_enabled=False)
+    def starter(name):
+        starter_calls.append(name)
+        accept_request(next(paths["requests"].glob("*.json")), NOW + timedelta(minutes=30))
+        return 0
+    def reader(name):
+        if not starter_calls:
+            return ready_task()
+        return {"state": "RUNNING", "enabled": True,
+                "last_run_utc": (NOW + timedelta(minutes=30)).isoformat(), "last_result": 0}
+    for offset in (0, 30):
+        result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=offset),
+            refresh=lambda: "READONLY_EXPORT_PASS",
+            receiver=lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
+                                               code="FAULT_FINAM") for robot in mon.ROBOTS},
+            policy=email_policy, activation={}, starter=starter, task_reader=reader)
+        assert result["result"] == "MONITOR_PASS"
+    assert result["agent"] == "STARTED"
+    assert len(starter_calls) == 1
+    request = mon.read_json(next(paths["requests"].glob("*.json")))
+    assert request["status"] == "RUNNING" and request["phase"] == "PREPARING"
+    assert request["started_at"] == (NOW + timedelta(minutes=30)).isoformat()
+    records = launch_records(paths)
+    assert len(records) == 2 and records[-1]["result"] == "STARTED"
+
+
+def maintenance_fault(at, *, robot="V20_SHALLOW", code="FAULT_FINAM_HTTP_503", task="RUNNING", switch="ARMED"):
+    row = report(at, result="FAULT", code=code, task=task, switch=switch)
+    previous = {"at": at - timedelta(seconds=1), "cycle": row["cycle"] - 1,
+                "result": "PASS", "code": "MOEX_CLOSED_PROTECTED_MONITOR"}
+    row["events"] = (previous, row["events"][0])
+    return row
+
+
+def test_finam_maintenance_defers_and_recovers_without_email_or_agent(tmp_path):
+    state = mon.initial_state()
+    first_at = datetime(2026, 12, 8, 2, 7, 7, tzinfo=timezone.utc)
+    second_at = first_at + timedelta(minutes=30)
+    third_at = second_at + timedelta(minutes=30)
+    first = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(first_at)}, first_at)
+    assert [event["type"] for event in first] == ["MAINTENANCE_OBSERVED"]
+    incident = next(iter(state["incidents"].values()))
+    assert incident["maintenance_pending"] is True and incident["maintenance_logged"] is True
+    assert incident["evidence"]["healthy"] is False
+    assert incident["count"] == 1 and not incident["alerted"] and not incident["agent_requested"]
+    mon.enqueue_notifications(tmp_path / "outbox", first, first_at)
+    assert not list((tmp_path / "outbox").glob("*.json"))
+    second = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(second_at)}, second_at)
+    assert second == []
+    mon.atomic_json(tmp_path / "state.json", state)
+    state = mon.load_state(tmp_path / "state.json")
+    third = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(third_at)}, third_at)
+    assert third == []
+    incident = next(iter(state["incidents"].values()))
+    assert incident["count"] == 3 and not incident["alerted"] and not incident["agent_requested"]
+    recovered_at = third_at + timedelta(minutes=5)
+    recovered = mon.process_cycle(state, {"V20_SHALLOW": report(recovered_at)}, recovered_at)
+    assert [event["type"] for event in recovered] == ["RECOVERY_OBSERVED"]
+    assert not list(paths for paths in (tmp_path / "outbox").glob("*.json"))
+    assert not list((tmp_path / "requests").glob("*.json")) if (tmp_path / "requests").exists() else True
+    daily = mon.daily_event(state, first + second + third + recovered, third_at + timedelta(minutes=30))
+    assert "MAINTENANCE_OBSERVED" in daily["body"]
+    assert "RECOVERY_OBSERVED" not in daily["body"]
+    assert next(iter(state["incidents"].values()))["closed_reason"] == "RECOVERED"
+
+
+def test_finam_maintenance_releases_immediately_after_window():
+    state = mon.initial_state()
+    first_at = datetime(2026, 12, 8, 2, 7, 7, tzinfo=timezone.utc)
+    for offset in (0, 30, 60):
+        at = first_at + timedelta(minutes=offset)
+        events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(at)}, at)
+    incident = next(iter(state["incidents"].values()))
+    assert incident["count"] == 3 and incident["maintenance_pending"] is True
+    after = first_at + timedelta(minutes=90)
+    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(after)}, after)
+    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert incident["maintenance_pending"] is False
+    assert incident["alerted"] is True and incident["agent_requested"] is True
+    assert incident["count"] == 4
+
+
+def test_finam_maintenance_window_exact_boundaries():
+    state = mon.initial_state()
+    first_at = datetime(2026, 12, 8, 2, 0, 0, tzinfo=timezone.utc)
+    before_end = datetime(2026, 12, 8, 3, 14, 59, tzinfo=timezone.utc)
+    at_end = datetime(2026, 12, 8, 3, 15, 0, tzinfo=timezone.utc)
+    assert [event["type"] for event in mon.process_cycle(
+        state, {"V20_SHALLOW": maintenance_fault(first_at)}, first_at)] == ["MAINTENANCE_OBSERVED"]
+    assert mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(before_end)}, before_end) == []
+    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(at_end)}, at_end)
+    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+
+
+def test_finam_maintenance_does_not_defer_incident_started_before_window():
+    state = mon.initial_state()
+    first_at = datetime(2026, 12, 8, 1, 37, 0, tzinfo=timezone.utc)
+    second_at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
+    assert mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(first_at)}, first_at) == []
+    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(second_at)}, second_at)
+    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
+
+
+@pytest.mark.parametrize("robot,code", [("V20_OBV", "FAULT_FINAM_HTTP_503"),
+                                       ("V20_SHALLOW", "FAULT_FINAM_HTTP_500")])
+def test_finam_maintenance_other_robot_or_code_uses_normal_rules(robot, code):
+    state = mon.initial_state()
+    at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
+    assert mon.process_cycle(state, {robot: maintenance_fault(at, robot=robot, code=code)}, at) == []
+    later = at + timedelta(minutes=30)
+    events = mon.process_cycle(state, {robot: maintenance_fault(later, robot=robot, code=code)}, later)
+    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
+
+
+@pytest.mark.parametrize("mode", ["task", "halt", "stale", "cycle", "pending", "local"])
+def test_finam_maintenance_rejects_contradictory_evidence(mode):
+    state = mon.initial_state()
+    at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
+    current = maintenance_fault(at)
+    if mode == "task":
+        current["task_state"] = "READY"
+    elif mode == "halt":
+        current["kill_switch"] = "HALTED"
+    elif mode == "stale":
+        current["heartbeat_at"] = at - timedelta(seconds=301)
+    elif mode == "cycle":
+        current["events"][-1]["cycle"] -= 1
+    elif mode == "pending":
+        current["events"] = ({"at": at - timedelta(seconds=1), "cycle": 9,
+                              "result": "PENDING", "code": "STOP_ACK_NEEDS_BROKER_PROOF"}, current["events"][-1])
+    else:
+        current["positions_local"] = 1
+    assert mon.process_cycle(state, {"V20_SHALLOW": current}, at) == []
+    later = at + timedelta(minutes=30)
+    current = maintenance_fault(later)
+    if mode == "task":
+        current["task_state"] = "READY"
+    elif mode == "halt":
+        current["kill_switch"] = "HALTED"
+    elif mode == "stale":
+        current["heartbeat_at"] = later - timedelta(seconds=301)
+    elif mode == "cycle":
+        current["events"][-1]["cycle"] -= 1
+    elif mode == "pending":
+        current["events"] = ({"at": later - timedelta(seconds=1), "cycle": 9,
+                              "result": "PENDING", "code": "STOP_ACK_NEEDS_BROKER_PROOF"}, current["events"][-1])
+    else:
+        current["positions_local"] = 1
+    events = mon.process_cycle(state, {"V20_SHALLOW": current}, later)
+    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
+
+
+def test_task_snapshot_normalizes_real_windows_state_case(monkeypatch):
+    result = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps({
+        "state": "Running", "enabled": True, "last_run_utc": None, "last_result": 267011}), stderr="")
+    monkeypatch.setattr(cli.subprocess, "run", lambda *args, **kwargs: result)
+    snapshot = cli.diagnostics_task_snapshot(cli.DIAGNOSTICS_TASK)
+    assert snapshot["state"] == "RUNNING"
+    assert snapshot["enabled"] is True and snapshot["last_run_utc"] is None
+
+
+def test_launch_cancelled_after_worker_acceptance_is_not_reported_started(tmp_path):
+    paths, request_path = launch_request(tmp_path)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        accept_request(request_path)
+        marker = request_path.parent / "cancel-pending" / request_path.name
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        mon.atomic_json(marker, {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
+                                 "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
+        return {"state": "RUNNING", "enabled": True, "last_run_utc": NOW.isoformat(), "last_result": 0}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "CANCELLED"
+    request = mon.read_json(request_path)
+    assert request["status"] == "RUNNING" and request.get("failure") is None
+    assert request["started_at"] == NOW.isoformat() and request["phase"] == "PREPARING"
+    assert (request_path.parent / "cancel-pending" / request_path.name).is_file()
+    terminal = launch_records(paths)[-1]
+    assert terminal["result"] == "CANCELLED" and terminal["worker_accepted"] is True
+
+
+def test_finam_maintenance_requires_immediately_preceding_closed_pass():
+    state = mon.initial_state()
+    at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
+    current = maintenance_fault(at)
+    current["events"] = (
+        {"at": at - timedelta(seconds=2), "cycle": 8, "result": "PASS", "code": "MOEX_CLOSED_PROTECTED_MONITOR"},
+        {"at": at - timedelta(seconds=1), "cycle": 9, "result": "FAULT", "code": "FAULT_FINAM_HTTP_500"},
+        current["events"][-1],
+    )
+    assert mon.process_cycle(state, {"V20_SHALLOW": current}, at) == []
+    later = at + timedelta(minutes=30)
+    current = maintenance_fault(later)
+    current["events"] = (
+        {"at": later - timedelta(seconds=2), "cycle": 8, "result": "PASS", "code": "MOEX_CLOSED_PROTECTED_MONITOR"},
+        {"at": later - timedelta(seconds=1), "cycle": 9, "result": "FAULT", "code": "FAULT_FINAM_HTTP_500"},
+        current["events"][-1],
+    )
+    events = mon.process_cycle(state, {"V20_SHALLOW": current}, later)
+    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
+
+
+def test_launch_consumed_cancel_marker_is_terminal_cancelled(tmp_path):
+    paths, request_path = launch_request(tmp_path)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        accept_request(request_path)
+        request = mon.read_json(request_path)
+        request.update(status="CANCELLED", cancelled_at=NOW.isoformat(), failure="CANCELLED_BY_RECOVERY")
+        mon.atomic_json(request_path, request)
+        return {"state": "RUNNING", "enabled": True, "last_run_utc": NOW.isoformat(), "last_result": 0}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "CANCELLED"
+    assert not (request_path.parent / "cancel-pending" / request_path.name).exists()
+    request = mon.read_json(request_path)
+    assert request["status"] == "CANCELLED" and request["failure"] == "CANCELLED_BY_RECOVERY"
+    terminal = launch_records(paths)[-1]
+    assert terminal["result"] == "CANCELLED" and terminal["worker_accepted"] is True

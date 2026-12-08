@@ -12,7 +12,7 @@ import smtplib
 import ssl
 import time
 
-from .v20_contract import ROBOTS, heartbeat_health
+from .v20_contract import ROBOTS, TTL, heartbeat_health
 from .v20_file_gate import file_gate
 
 MSK = timezone(timedelta(hours=3))
@@ -298,6 +298,63 @@ def _close(incident, now, reason):
     incident["closed_reason"] = reason
 
 
+def _finam_maintenance_conditions(current, now, *, initial=False):
+    if (current.get("robot") != "V20_SHALLOW" or current.get("kind") != "FAULT"
+            or current.get("code") != "FAULT_FINAM_HTTP_503" or current.get("healthy") is not False
+            or current.get("task_state") != "RUNNING" or current.get("kill_switch") != "ARMED"):
+        return False
+    local_now = now.astimezone(MSK)
+    if not 5 * 60 <= 60 * local_now.hour + local_now.minute < 6 * 60 + 15:
+        return False
+    try:
+        observed = parse_time(current["observed_at"])
+        heartbeat = parse_time(current["heartbeat_at"])
+    except (TypeError, ValueError):
+        return False
+    if (not timedelta(0) <= now - observed <= timedelta(seconds=TTL)
+            or not timedelta(0) <= now - heartbeat <= timedelta(seconds=TTL)):
+        return False
+    events = current.get("events")
+    if type(events) is not list or not events:
+        return False
+    latest = events[-1]
+    if (latest.get("cycle") != current.get("cycle") or latest.get("result") != "FAULT"
+            or latest.get("code") != current.get("code") or latest.get("at") != current.get("heartbeat_at")):
+        return False
+    if any(item.get("result") in ("PENDING", "HALTED")
+           or str(item.get("code", "")).startswith(("HALT_", "PROTECT3_", "R070_"))
+           for item in events):
+        return False
+    if initial:
+        if len(events) < 2:
+            return False
+        previous = events[-2]
+        cycle = current.get("cycle")
+        if (previous.get("result") != "PASS"
+                or previous.get("code") != "MOEX_CLOSED_PROTECTED_MONITOR"
+                or type(cycle) is not int or previous.get("cycle") != cycle - 1):
+            return False
+    if any(current.get(key) is not None
+           for key in ("positions_local", "stops_local", "unresolved_local")):
+        return False
+    return True
+
+
+def _defer_finam_maintenance(incident, current, now):
+    if (incident.get("maintenance_pending") is not True
+            or incident.get("alerted") or incident.get("agent_requested")):
+        return False
+    try:
+        first = parse_time(incident["first_seen"]).astimezone(MSK)
+    except (TypeError, ValueError):
+        return False
+    if first.date() != now.astimezone(MSK).date():
+        return False
+    if not 5 * 60 <= 60 * first.hour + first.minute < 6 * 60 + 15:
+        return False
+    return _finam_maintenance_conditions(current, now)
+
+
 def process_assessment(state, current, now):
     robot = current["robot"]
     robots = state["robots"]
@@ -338,10 +395,23 @@ def process_assessment(state, current, now):
                     "code": current["code"], "first_seen": utc_text(now), "last_seen": utc_text(now),
                     "count": 0, "active": True, "alerted": False, "agent_requested": False,
                     "closed_at": None, "closed_reason": None, "evidence": current}
+        if _finam_maintenance_conditions(current, now, initial=True):
+            incident["maintenance_pending"] = True
         state["incidents"][incident_id] = incident
     incident["count"] += 1
     incident["last_seen"] = utc_text(now)
     incident["evidence"] = current
+    if _defer_finam_maintenance(incident, current, now):
+        if not incident.get("maintenance_logged"):
+            events.append({"event_id": "maintenance:" + incident["incident_id"],
+                           "type": "MAINTENANCE_OBSERVED", "robot": robot,
+                           "incident_id": incident["incident_id"], "kind": incident["kind"],
+                           "code": incident["code"], "at": utc_text(now), "evidence": current})
+            incident["maintenance_logged"] = True
+        robots[robot] = {"assessment": current, "active_incident_id": incident["incident_id"]}
+        return events
+    if incident.get("maintenance_pending"):
+        incident["maintenance_pending"] = False
     if incident["count"] >= current["alert_after"] and not incident["alerted"]:
         incident["alerted"] = True
         events.append({"event_id": "alert:" + incident["incident_id"], "type": "ALERT",
