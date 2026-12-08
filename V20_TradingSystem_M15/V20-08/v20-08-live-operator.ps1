@@ -281,10 +281,13 @@ foreach($name in $selected){
     if($task.State -eq 'Disabled'){Enable-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop | Out-Null}
     $started=[datetimeoffset]::UtcNow
     if((exact-task $name).State -ne 'Running'){
+        $flat=@(call-launcher $name 'readonly')
+        need (($flat -join '|') -match 'v20_08_4_positions=0' -and
+              ($flat -join '|') -match 'v20_08_4_active_orders=0') 'V20_08_5_START_REQUIRES_FINAM_FLAT'
         Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
         await-cycle $name $started
     }
     $up=@(call-launcher $name 'arm')
-    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_BROKER_CLEAN')) 'V20_08_5_START_ARM_FAIL'
+    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_(?:BROKER_CLEAN|BROKER_PROTECTED)(?:\||$)')) 'V20_08_5_START_ARM_FAIL'
     Write-Output ('v20_08_5_'+$name+'=PASS_RUNNING_ARMED')
 }

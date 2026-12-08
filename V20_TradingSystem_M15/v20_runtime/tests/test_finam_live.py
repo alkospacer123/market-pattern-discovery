@@ -1919,5 +1919,421 @@ class Incident20261201DerivedWorkerTests(unittest.TestCase):
             _ownership(journal, SimpleNamespace(positions={}, orders=tuple(orders)))
 
 
+@unittest.skipUnless(os.environ.get("V20_DERIVED_INCIDENT_TEST") == "1",
+                     "built BASE+15 derived worker only")
+class Base15NegativeCashAndProtectedArmTests(unittest.TestCase):
+    account = "base15-isolated-account"
+    account_hash = hashlib.sha256(account.encode()).hexdigest()
+    source = "1" * 40
+
+    def protected_case(self, *, cash="-1"):
+        from decimal import Decimal
+        from TradingSystemLab.stage8_robot.broker import compact_client_order_id
+        from TradingSystemLab.stage8_robot.production_runtime import _load_registry
+        from TradingSystemLab.stage8_robot.trading_safety_gate import emergency_halt
+        from V20_TradingSystem_M15.v20_runtime.finam_execution import (
+            LiveAccountSnapshot, V20FinamReadAdapter, V20TradeJournal,
+        )
+        from V20_TradingSystem_M15.v20_runtime.tests.test_finam_execution import FakeFinam
+
+        class MCFake(FakeFinam):
+            def __init__(inner, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                inner.cash = cash
+
+            def account(inner, account_id):
+                inner.calls.append(("account", account_id))
+                return {
+                    "account_id": inner.account_id, "status": "ACCOUNT_ACTIVE",
+                    "type": "UNION",
+                    "portfolio_mc": {
+                        "available_cash": {"value": inner.cash},
+                        "initial_margin": {"value": "1000"},
+                        "maintenance_margin": {"value": "500"},
+                    },
+                    "equity": {"value": "45000"},
+                    "unrealized_profit": {"value": "0"},
+                    "positions": inner.positions,
+                }
+
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "v20lab"
+        root.mkdir()
+        journal = V20TradeJournal(root, "v20-shallow", self.account)
+        self.addCleanup(journal.close)
+        key = "v20:v20-shallow:" + self.account_hash[:16] + ":base15-entry"
+        finam_symbol = _load_registry()["USDRUBF"]["finam_symbol"]
+        payload = {
+            "kind": "ENTRY", "mode": "PRETRADE_NOT_AUTHORIZED",
+            "robot_id": "v20-shallow", "account_sha256": self.account_hash,
+            "symbol": "USDRUBF", "finam_symbol": finam_symbol,
+            "direction": "LONG", "quantity": 2,
+        }
+        journal.store.persist_intent(key, payload)
+        journal.store.transition_intent(key, "RECONCILED", "base15-entry-broker")
+        stop_wire = {
+            "symbol": finam_symbol, "side": "SIDE_SELL",
+            "client_order_id": compact_client_order_id(key + ":stop"),
+            "comment": key + ":stop", "sl_price": {"value": "85.000"},
+            "quantity_sl": {"value": "100"},
+            "sl_qty_measure": "SLTP_QTY_MEASURE_PERCENT",
+            "valid_before": "VALID_BEFORE_GOOD_TILL_CANCEL",
+        }
+        journal.store.persist_intent(key + ":stop", {
+            "kind": "STOP", "account_sha256": self.account_hash,
+            "entry_key": key, "observed_position_quantity": 2, "wire": stop_wire,
+        })
+        journal.store.transition_intent(key + ":stop", "ACK", "base15-stop-broker")
+        journal.store.put("protected_fill:" + key, {
+            "account_sha256": self.account_hash,
+            "broker_order_id": "base15-entry-broker",
+            "broker_stop_id": "base15-stop-broker", "broker_stop_percent": "100",
+            "filled_quantity": 2, "installed_stop": "85.000",
+            "risk_assessment": {"status": "PASS", "stop_conforms": True},
+        })
+        emergency_halt(journal.instance_root)
+        auth = {
+            "schema": AUTH_SCHEMA, "robot_id": "v20-shallow",
+            "account_sha256": self.account_hash, "source_commit": self.source,
+            "owner_approved": True, "execution_mode": "V20_FROZEN_M15_LIVE",
+            "risk_fraction": "0.015", "initial_stop_atr": "2",
+            "signals": "FROZEN_COMPLETED_M15_NEXT_OPEN", "symbols": list(SYMBOLS),
+            "roundtrip_cost_rub": {
+                "USDRUBF": "8.34", "CNYRUBF": "2.02",
+                "GLDRUBF": "3.64", "IMOEXF": "4.16",
+            },
+        }
+        (journal.instance_root / "safety" / "v20-live-authorization.json").write_text(
+            json.dumps(auth), encoding="utf-8")
+        api = MCFake(account_id=self.account)
+        api.positions = [{"symbol": finam_symbol, "quantity": {"value": "2"}}]
+        api.order_rows = [
+            {"order_id": "base15-entry-broker", "status": "FILLED", "order": {
+                "symbol": finam_symbol, "side": "SIDE_BUY", "quantity": {"value": "2"},
+                "client_order_id": compact_client_order_id(key),
+                "type": "ORDER_TYPE_MARKET", "time_in_force": "TIME_IN_FORCE_DAY"}},
+            {"order_id": "base15-stop-broker", "status": "WATCHING", "sltp_order": stop_wire},
+        ]
+        reader = V20FinamReadAdapter(
+            api=api, robot_id="v20-shallow", account_id=self.account,
+            expected_account_hash=self.account_hash)
+        reader.authenticate()
+        now = datetime(2026, 12, 8, 8, 31, tzinfo=timezone.utc)
+        snapshot = reader.snapshot(now=now)
+        self.assertEqual(snapshot.available_cash, Decimal(cash))
+        return root, journal, reader, api, snapshot, now, key
+
+    def add_flat_entry(self, journal, status):
+        from TradingSystemLab.stage8_robot.production_runtime import _load_registry
+        key = "v20:v20-shallow:" + self.account_hash[:16] + ":old-flat-entry"
+        journal.store.persist_intent(key, {
+            "kind": "ENTRY", "mode": "PRETRADE_NOT_AUTHORIZED",
+            "robot_id": "v20-shallow", "account_sha256": self.account_hash,
+            "symbol": "CNYRUBF",
+            "finam_symbol": _load_registry()["CNYRUBF"]["finam_symbol"],
+            "direction": "SHORT", "quantity": 1,
+        })
+        journal.store.transition_intent(key, status, "old-flat-broker")
+        journal.store.put("flat_cleanup:" + key, {
+            "status": "BROKER_FLAT_NO_ACTIVE_STOP",
+            "account_sha256": self.account_hash,
+        })
+        return key
+
+    def test_negative_available_cash_keeps_armed_and_blocks_only_new_capacity(self):
+        from decimal import Decimal
+        from V20_TradingSystem_M15.v20_runtime.account_risk import RiskBlocked, reserve_entry
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _verify_protected_arm
+        root, journal, reader, api, snapshot, now, key = self.protected_case()
+        self.assertEqual(_verify_protected_arm(journal, reader, snapshot, now),
+                         "BROKER_PROTECTED")
+        authority = reader.authority(
+            snapshot, symbol="USDRUBF", direction="LONG",
+            roundtrip_cost_per_contract=Decimal("8.34"), now=now)
+        self.assertEqual(authority.available_cash, Decimal("0"))
+        with self.assertRaisesRegex(RiskBlocked, "NO_ACCOUNT_RISK_OR_MARGIN_CAPACITY"):
+            reserve_entry(
+                authority=authority, entry_key="negative-cash", symbol="USDRUBF",
+                direction="LONG", entry=Decimal("100"), atr14=Decimal("1"),
+                planned_max_quantity=2)
+        with patch("V20_TradingSystem_M15.v20_runtime.finam_live._safe_auth", return_value={}), patch(
+            "V20_TradingSystem_M15.v20_runtime.finam_live.load_kill_switch",
+            return_value=({"state": "ARMED"}, None)):
+            sender = SimpleNamespace(journal=journal, reader=reader, source=self.source,
+                                     auth_path=journal.instance_root / "safety/auth.json")
+            self.assertEqual(run_cycle(sender, now), "WAIT_NEXT_M15_OPEN")
+        api.cash = "10000"
+        restored = reader.snapshot(now=now)
+        restored_authority = reader.authority(
+            restored, symbol="USDRUBF", direction="LONG",
+            roundtrip_cost_per_contract=Decimal("8.34"), now=now)
+        reservation = reserve_entry(
+            authority=restored_authority, entry_key="restored-cash", symbol="USDRUBF",
+            direction="LONG", entry=Decimal("100"), atr14=Decimal("0.01"),
+            planned_max_quantity=2)
+        self.assertGreater(reservation.quantity, 0)
+
+    def test_invalid_financials_and_negative_go_remain_fail_closed(self):
+        from decimal import Decimal
+        for field in ("initial_margin", "maintenance_margin"):
+            with self.subTest(field=field):
+                root, journal, reader, api, snapshot, now, key = self.protected_case(cash="10000")
+                original = api.account
+                def damaged(account_id, original=original, field=field):
+                    raw = original(account_id)
+                    raw["portfolio_mc"][field] = {"value": "-1"}
+                    return raw
+                api.account = damaged
+                with self.assertRaisesRegex(ValueError, "NEGATIVE_MC_FINANCIAL"):
+                    reader.snapshot(now=now)
+        root, journal, reader, api, snapshot, now, key = self.protected_case(cash="10000")
+        original = api.account
+        api.account = lambda account_id: dict(
+            original(account_id), portfolio_mc={"available_cash": {"value": "NaN"}})
+        with self.assertRaisesRegex(ValueError, "REST_DECIMAL_VALUE_RANGE_INVALID"):
+            reader.snapshot(now=now)
+        root, journal, reader, api, snapshot, now, key = self.protected_case(cash="10000")
+        api.asset_params = lambda *args: {
+            "long_initial_margin": {"currency_code": "RUB", "units": "-1", "nanos": 0},
+            "short_initial_margin": {"currency_code": "RUB", "units": "1", "nanos": 0},
+        }
+        with self.assertRaisesRegex(ValueError, "NON_POSITIVE_MARGIN"):
+            reader.authority(snapshot, symbol="USDRUBF", direction="LONG",
+                             roundtrip_cost_per_contract=Decimal("8.34"), now=now)
+
+    def test_full_operator_switch_arms_open_protected_without_flat(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from TradingSystemLab.stage8_robot.trading_safety_gate import load_kill_switch
+        from V20_TradingSystem_M15.v20_runtime.finam_live import operator_switch
+        root, journal, reader, api, snapshot, now, key = self.protected_case()
+        self.add_flat_entry(journal, "ACK")
+        before = journal.store.all_intents()
+        env = {"V20_FINAM_ACCOUNT": self.account, "V20_FINAM_TOKEN": "fake",
+               "V20_FINAM_ACCOUNT_SHA256": self.account_hash}
+        output = StringIO()
+        with patch.dict(os.environ, env), patch(
+            "V20_TradingSystem_M15.v20_runtime.finam_live.FinamAPI", return_value=api), redirect_stdout(output):
+            self.assertEqual(operator_switch(
+                root=root, robot="v20-shallow", source=self.source, arm=True), 0)
+        switch, error = load_kill_switch(root / "robots" / "shallow")
+        self.assertIsNone(error)
+        self.assertEqual(switch["state"], "ARMED")
+        self.assertIn("BROKER_PROTECTED", output.getvalue())
+        self.assertEqual(journal.store.all_intents(), before)
+        self.assertIsNone(journal.store.get("execution_halt"))
+
+    def test_arm_refuses_durable_halt_unfinished_or_bad_protection(self):
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _verify_protected_arm
+        for mutation in ("durable", "unfinished", "exit", "wrong_stop", "risk",
+                         "unknown", "unknown_status", "orphan_uncertain", "flat_uncertain"):
+            with self.subTest(mutation=mutation):
+                root, journal, reader, api, snapshot, now, key = self.protected_case(cash="10000")
+                if mutation == "durable":
+                    journal.store.put("execution_halt", "UNKNOWN_POST_REQUIRE_BROKER_RECONCILIATION")
+                elif mutation == "unfinished":
+                    journal.store.transition_intent(key, "ACK")
+                elif mutation == "exit":
+                    journal.store.persist_intent(key + ":frozen-exit", {
+                        "kind": "FROZEN_EXIT", "account_sha256": self.account_hash})
+                elif mutation == "wrong_stop":
+                    api.order_rows[1]["sltp_order"]["sl_price"] = {"value": "85.001"}
+                    snapshot = reader.snapshot(now=now)
+                elif mutation == "risk":
+                    proof = journal.store.get("protected_fill:" + key)
+                    proof["risk_assessment"]["status"] = "HALT_NEW_ENTRIES"
+                    journal.store.put("protected_fill:" + key, proof)
+                elif mutation == "unknown_status":
+                    with journal.store.db:
+                        journal.store.db.execute(
+                            "UPDATE intents SET status='BOGUS' WHERE idempotency_key=?",
+                            (key + ":stop",))
+                elif mutation == "orphan_uncertain":
+                    orphan = "orphan-stop-cancel"
+                    journal.store.persist_intent(orphan, {
+                        "kind": "STOP_CANCEL", "account_sha256": self.account_hash,
+                        "entry_key": "missing-entry"})
+                    journal.store.transition_intent(orphan, "UNCERTAIN")
+                elif mutation == "flat_uncertain":
+                    self.add_flat_entry(journal, "UNCERTAIN")
+                else:
+                    journal.store.persist_intent("unknown-intent", {
+                        "kind": "UNKNOWN", "account_sha256": self.account_hash})
+                with self.assertRaises(V20FinamBlocked):
+                    _verify_protected_arm(journal, reader, snapshot, now)
+
+    def test_arm_rechecks_durable_halt_and_switch_generation(self):
+        import sqlite3
+        from TradingSystemLab.stage8_robot.trading_safety_gate import (
+            load_kill_switch, write_kill_switch,
+        )
+        from V20_TradingSystem_M15.v20_runtime.finam_live import (
+            _verify_protected_arm, operator_switch,
+        )
+        for mutation, expected in (("durable", "DURABLE_HALT_REQUIRES_RECOVERY"),
+                                   ("switch", "SWITCH_CHANGED")):
+            with self.subTest(mutation=mutation):
+                root, journal, reader, api, snapshot, now, key = self.protected_case(cash="10000")
+                original = _verify_protected_arm
+                def concurrent(*args):
+                    outcome = original(*args)
+                    if mutation == "durable":
+                        dbpath = root / "robots" / "shallow" / "state" / "v20-real-intents.sqlite3"
+                        from contextlib import closing
+                        with closing(sqlite3.connect(dbpath)) as separate:
+                            with separate:
+                                separate.execute(
+                                    "INSERT INTO state(key,value) VALUES('execution_halt','\"RACE_HALT\"') "
+                                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+                    else:
+                        write_kill_switch(root / "robots" / "shallow", "HALTED")
+                    return outcome
+                env = {"V20_FINAM_ACCOUNT": self.account, "V20_FINAM_TOKEN": "fake",
+                       "V20_FINAM_ACCOUNT_SHA256": self.account_hash}
+                with patch.dict(os.environ, env), patch(
+                    "V20_TradingSystem_M15.v20_runtime.finam_live.FinamAPI", return_value=api), patch(
+                    "V20_TradingSystem_M15.v20_runtime.finam_live._verify_protected_arm",
+                    side_effect=concurrent):
+                    with self.assertRaisesRegex(V20FinamBlocked, expected):
+                        operator_switch(root=root, robot="v20-shallow",
+                                        source=self.source, arm=True)
+                switch, error = load_kill_switch(root / "robots" / "shallow")
+                self.assertIsNone(error)
+                self.assertEqual(switch["state"], "HALTED")
+
+    def test_protect3_successor_is_accepted_by_existing_reconciliation(self):
+        from unittest.mock import Mock
+        from V20_TradingSystem_M15.v20_runtime.finam_live import _verify_protected_arm
+        from V20_TradingSystem_M15.v20_runtime.tests.test_pg10_2_margin_after_protect3 import (
+            Protect3MarginReflectionTests,
+        )
+        fixture = Protect3MarginReflectionTests(
+            methodName="test_verified_successor_releases_only_broker_reflected_margin").fixture()
+        journal, reader, snapshot, now, key = (
+            fixture.journal, fixture.reader, fixture.snapshot, fixture.now, fixture.entry_key)
+        entry = journal.store.intent(key)
+        entry["payload"].update({
+            "mode": "PRETRADE_NOT_AUTHORIZED", "robot_id": "v20-shallow",
+            "account_sha256": journal.account_hash,
+        })
+        stop = journal.store.intent(key + ":stop")
+        journal.store.all_intents = Mock(return_value=[
+            dict(entry, idempotency_key=key, updated_at="2026-12-08 00:00:00"),
+            dict(stop, idempotency_key=key + ":stop", updated_at="2026-12-08 00:00:00"),
+        ])
+        with patch("V20_TradingSystem_M15.v20_runtime.finam_live._load_registry",
+                   return_value=fixture.registry), patch(
+            "TradingSystemLab.stage8_robot.production_runtime._load_registry",
+            return_value=fixture.registry):
+            self.assertEqual(_verify_protected_arm(journal, reader, snapshot, now),
+                             "BROKER_PROTECTED")
+        journal.store.put.assert_not_called()
+        reader.inspect_entry_fills.assert_not_called()
+
+
+    def test_stock_start_accepts_only_clean_or_protected_arm_proof(self):
+        import subprocess
+        stock = Path(__file__).resolve().parents[2] / "V20-08/v20-08-live-operator.ps1"
+        payload = r'''
+$ErrorActionPreference='Stop'
+$source=Get-Content -LiteralPath $env:STOCK_OPERATOR_FILE -Raw -Encoding UTF8
+$needle='    $up=@(call-launcher $name ''arm'')'
+$start=$source.IndexOf($needle,[StringComparison]::Ordinal)
+if($start -lt 0){throw 'STOCK_START_BLOCK_NOT_FOUND'}
+$end=$source.IndexOf("`n",$start)
+$next=$source.IndexOf('    Write-Output',$end+1,[StringComparison]::Ordinal)
+$end=$source.IndexOf("`n",$next)
+$block=$source.Substring($start,$end-$start)
+function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
+$name='v20-shallow'
+function call-launcher {
+ return @('v20_08_4_switch=ARMED_'+$name+'_'+$script:marker)
+}
+foreach($marker in @('BROKER_CLEAN','BROKER_PROTECTED')){
+ $script:marker=$marker
+ $result=Invoke-Expression $block
+ if($result -cne 'v20_08_5_v20-shallow=PASS_RUNNING_ARMED'){throw 'STOCK_VALID_MARKER_REFUSED'}
+}
+$script:marker='UNRECOGNIZED'
+$refused=$false
+try{Invoke-Expression $block}catch{$refused=$_.Exception.Message -ceq 'V20_08_5_START_ARM_FAIL'}
+if(-not $refused){throw 'STOCK_UNKNOWN_MARKER_ACCEPTED'}
+Write-Output 'V20_BASE15_STOCK_START_PROTECTED=PASS_NO_FINAM'
+'''
+        with TemporaryDirectory() as tmp:
+            script = Path(tmp) / "v20-base15-stock-start.ps1"
+            script.write_text(payload, encoding="utf-8-sig")
+            environment = dict(os.environ, STOCK_OPERATOR_FILE=str(stock))
+            completed = subprocess.run(
+                ["powershell.exe", "-noprofile", "-noninteractive",
+                 "-executionpolicy", "bypass", "-file", str(script)],
+                cwd=tmp, env=environment, capture_output=True, text=True,
+                timeout=15, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("V20_BASE15_STOCK_START_PROTECTED=PASS_NO_FINAM", completed.stdout)
+
+
+    def test_stopped_stock_start_requires_flat_before_task_start(self):
+        import subprocess
+        stock = Path(__file__).resolve().parents[2] / "V20-08/v20-08-live-operator.ps1"
+        payload = r'''
+$ErrorActionPreference='Stop'
+$source=Get-Content -LiteralPath $env:STOCK_OPERATOR_FILE -Raw -Encoding UTF8
+$needle='    $task=exact-task $name'
+$start=$source.IndexOf($needle,[StringComparison]::Ordinal)
+if($start -lt 0){throw 'STOCK_TASK_START_BLOCK_NOT_FOUND'}
+$write=$source.IndexOf('    Write-Output',$start,[StringComparison]::Ordinal)
+$end=$source.IndexOf("`n",$write)
+$block=$source.Substring($start,$end-$start)
+function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
+$name='v20-shallow'
+function exact-task {return [pscustomobject]@{State=$script:state}}
+function Enable-ScheduledTask {$script:calls.Add('enable')}
+function Start-ScheduledTask {$script:calls.Add('start');$script:state='Running'}
+function await-cycle {$script:calls.Add('await')}
+function call-launcher {
+ param($name,$mode)
+ $script:calls.Add($mode)
+ if($mode -eq 'readonly'){
+  if($script:flat){
+   return @('v20_08_4_positions=0','v20_08_4_active_orders=0')
+  }
+  return @('v20_08_4_positions=1','v20_08_4_active_orders=1')
+ }
+ return @('v20_08_4_switch=ARMED_'+$name+'_BROKER_PROTECTED')
+}
+function reset-case([string]$state,[bool]$flat){
+ $script:state=$state
+ $script:flat=$flat
+ $script:calls=[Collections.Generic.List[string]]::new()
+}
+reset-case 'Ready' $true
+$result=Invoke-Expression $block
+if(@($result).Count -ne 1 -or @($result)[0] -cne 'v20_08_5_v20-shallow=PASS_RUNNING_ARMED'){throw ('STOPPED_FLAT_START_FAILED_'+(@($result)-join '|'))}
+if(($script:calls -join ',') -cne 'readonly,start,await,arm'){throw ('STOPPED_FLAT_ORDER_WRONG_'+($script:calls -join ','))}
+reset-case 'Ready' $false
+$refused=$false
+try{Invoke-Expression $block}catch{$refused=$_.Exception.Message -ceq 'V20_08_5_START_REQUIRES_FINAM_FLAT'}
+if(-not $refused){throw 'STOPPED_NONFLAT_START_ACCEPTED'}
+if($script:calls -contains 'start' -or $script:calls -contains 'arm'){throw 'STOPPED_NONFLAT_REACHED_START_OR_ARM'}
+reset-case 'Running' $false
+$result=Invoke-Expression $block
+if(($script:calls -join ',') -cne 'arm'){throw 'RUNNING_PROTECTED_START_ADDED_READONLY'}
+Write-Output 'V20_BASE15_STOPPED_START_FLAT_GATE=PASS_NO_FINAM'
+'''
+        with TemporaryDirectory() as tmp:
+            script = Path(tmp) / "v20-base15-stopped-start.ps1"
+            script.write_text(payload, encoding="utf-8-sig")
+            environment = dict(os.environ, STOCK_OPERATOR_FILE=str(stock))
+            completed = subprocess.run(
+                ["powershell.exe", "-noprofile", "-noninteractive",
+                 "-executionpolicy", "bypass", "-file", str(script)],
+                cwd=tmp, env=environment, capture_output=True, text=True,
+                timeout=15, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("V20_BASE15_STOPPED_START_FLAT_GATE=PASS_NO_FINAM", completed.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

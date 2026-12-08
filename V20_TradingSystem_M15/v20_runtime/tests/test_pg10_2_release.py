@@ -182,9 +182,9 @@ def old_launcher_bytes():
         (b"# PG10.2 shared isolated DPAPI launcher",
          b"# V20-08.4 shared isolated DPAPI launcher"),
         (b"# Existing owner authorization remains bound to its original approved source.\n", b""),
-        (b"40ebb639cb012700e5d347ceb74fb6e2404c9607",
+        (b"6e6443369f90686d98ebedb8d36d49022e0f100c",
          b"0fc4c454d55f37e4e87fd74e3370cbc1ad83b53f"),
-        (b"8dc980aa483846302dd5268672de33eb4d79a96c",
+        (b"acd4a2748d6a698ca2c88762375c87325eaddc96",
          b"5d30270d3936fb52f58a61aa3abbf070d7df6b57"),
         (b"    $relative='V20_TradingSystem_M15/v20_runtime/'+$spec[0]\n"
          b"    $actual=(& git.exe -c core.autocrlf=false hash-object --path=$relative -- $item).Trim().ToLowerInvariant()\n"
@@ -224,7 +224,7 @@ def historical_installed_bytes(manifest, work):
 
 def base12_installed_bytes(manifest, work):
     derived12 = build_derived(manifest, Path(work) / "base-plus-twelve", patch_count=12)
-    derived13 = build_derived(manifest, Path(work) / "base-plus-thirteen")
+    derived13 = build_derived(manifest, Path(work) / "base-plus-thirteen", patch_count=13)
     result = {}
     for row in manifest["files"]:
         if row["install"] == "none":
@@ -236,17 +236,40 @@ def base12_installed_bytes(manifest, work):
             data = derived13[row["package_path"]]
         elif row["role"] == "LAUNCHER":
             data = canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1").replace(
-                b"8dc980aa483846302dd5268672de33eb4d79a96c",
-                b"bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5")
+                b"acd4a2748d6a698ca2c88762375c87325eaddc96",
+                b"bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5").replace(
+                b"6e6443369f90686d98ebedb8d36d49022e0f100c",
+                b"40ebb639cb012700e5d347ceb74fb6e2404c9607")
             assert identities(data)[1] == "1f5394203aab6c7c23f7dac95dc1ede99c871f25"
+        elif row["role"] == "OPERATOR":
+            data = canonical(ROOT / row["package_path"]).replace(
+                b"    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_(?:BROKER_CLEAN|BROKER_PROTECTED)(?:\\||$)')) 'V20_08_5_START_ARM_FAIL'",
+                b"    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_BROKER_CLEAN')) 'V20_08_5_START_ARM_FAIL'").replace(
+                b"    if((exact-task $name).State -ne 'Running'){\n"
+                b"        $flat=@(call-launcher $name 'readonly')\n"
+                b"        need (($flat -join '|') -match 'v20_08_4_positions=0' -and\n"
+                b"              ($flat -join '|') -match 'v20_08_4_active_orders=0') 'V20_08_5_START_REQUIRES_FINAM_FLAT'\n"
+                b"        Start-ScheduledTask",
+                b"    if((exact-task $name).State -ne 'Running'){\n"
+                b"        Start-ScheduledTask")
+            assert identities(data)[1] == "83cc20df33abadf0895bb42bf9508de8ab45c08e"
         elif row["role"] == "CC_ADMIN":
             data = canonical(ROOT / row["package_path"]).replace(
-                b"06757afeaccd7dc223b6bb5189d229cf452798f3",
+                b"bde1b3e0532977aaf139f885b7be1504c4298164",
                 b"62635924eafce66313f1020ecf1258c23c3e44f4")
             assert identities(data)[1] == "7d324a3fdec616e6050aed3a7d3b5c24ee9f9c8f"
         elif row["role"] == "CC_CONTROLLER":
             data = canonical(ROOT / row["package_path"]).replace(
-                b",\n 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'", b"")
+                b",\n 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'", b"").replace(
+                b",\n 'a1c867e79e96cfd0804ca38b199774ac4a9261cf'", b"").replace(
+                b"pin $operator '9b8c9f1fd317e908b503f1abb86aead7b78c7aa9'",
+                b"pin $operator '83cc20df33abadf0895bb42bf9508de8ab45c08e'").replace(
+                b" # recover Ready/HALTED; a stopped START retains the separate FINAM FLAT gate.",
+                b" # recover Ready/HALTED, and FINAM FLAT is separately required.").replace(
+                b" if($action -ne 'pause'){release}\n"
+                b" if($action -in @('stop','restart','recover') -or\n"
+                b"    ($action -eq 'start' -and $state -eq 'READY_HALTED')){flat}",
+                b" if($action -ne 'pause'){release;flat}")
             assert identities(data)[1] == "62635924eafce66313f1020ecf1258c23c3e44f4"
         elif row["role"] == "R070_LINKED_SLTP":
             data = canonical(ROOT / row["package_path"])
@@ -330,7 +353,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(manifest["baseline_commit"],
                          "568b339a1bb3ebc3f025d74762ae66c344278be9")
         self.assertEqual([row["order"] for row in manifest["ordered_patches"]],
-                         list(range(1, 14)))
+                         list(range(1, 15)))
         for row in manifest["ordered_patches"]:
             data = canonical(ROOT / row["source_path"])
             raw, blob = identities(data)
@@ -355,9 +378,9 @@ class ReleaseTests(unittest.TestCase):
             package[MANIFEST_PATH.name] = canonical(MANIFEST_PATH)
             self.assertIn("ControlCenter/cc/v20_contract.py", package)
             self.assertEqual(manifest["files"][0]["raw_git_blob"],
-                             "8dc980aa483846302dd5268672de33eb4d79a96c")
+                             "acd4a2748d6a698ca2c88762375c87325eaddc96")
             self.assertEqual(manifest["files"][1]["raw_git_blob"],
-                             "40ebb639cb012700e5d347ceb74fb6e2404c9607")
+                             "6e6443369f90686d98ebedb8d36d49022e0f100c")
 
             def archive():
                 output = io.BytesIO()
@@ -390,8 +413,8 @@ class ReleaseTests(unittest.TestCase):
         manual = canonical(ROOT / "ControlCenter/cc/v20_manual_export.py").decode()
         installer = canonical(RELEASE / "pg10-2-all3-cc-install.ps1").decode()
         self.assertIn(by_role["DERIVED_BASE_PLUS_12"]["filtered_git_blob"], launcher)
-        self.assertIn("8dc980aa483846302dd5268672de33eb4d79a96c", launcher)
-        self.assertIn("40ebb639cb012700e5d347ceb74fb6e2404c9607", launcher)
+        self.assertIn("acd4a2748d6a698ca2c88762375c87325eaddc96", launcher)
+        self.assertIn("6e6443369f90686d98ebedb8d36d49022e0f100c", launcher)
         self.assertIn("dd55f201b3e9a92ce5fa3f927289f5a5ef89366d", launcher)
         self.assertIn(by_role["LAUNCHER"]["filtered_git_blob"], controller)
         self.assertIn(by_role["CC_CONTROLLER"]["filtered_git_blob"], admin)
@@ -437,6 +460,10 @@ class ReleaseTests(unittest.TestCase):
             target = Path(temporary) / recovery_script
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((ROOT / recovery_script).read_bytes())
+            stock_script = "V20_TradingSystem_M15/V20-08/v20-08-live-operator.ps1"
+            stock_target = Path(temporary) / stock_script
+            stock_target.parent.mkdir(parents=True, exist_ok=True)
+            stock_target.write_bytes((ROOT / stock_script).read_bytes())
             env = dict(os.environ)
             env["PYTHONPATH"] = str(temporary) + os.pathsep + str(ROOT)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -447,10 +474,11 @@ class ReleaseTests(unittest.TestCase):
                  "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.LiveAdmissionTests.test_20261106_second_position_gets_stop_before_prior_protected_entry_halt",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_3_flat_recovery",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_r070_overnight_session",
+                 "V20_TradingSystem_M15.v20_runtime.tests.test_finam_live.Base15NegativeCashAndProtectedArmTests",
                  "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_4_derived_halt_recovery"],
                 cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 39 tests", result.stderr)
+            self.assertIn("Ran 47 tests", result.stderr)
 
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":
@@ -1393,9 +1421,9 @@ run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2'
                 "old-execution-crlf": (old[execution].replace(b"\n", b"\r\n"),
                                        "36fc779e3a41e3cbe992d88de9802b2b237e17e6"),
                 "new-live": (derived[live],
-                             "8dc980aa483846302dd5268672de33eb4d79a96c"),
+                             "acd4a2748d6a698ca2c88762375c87325eaddc96"),
                 "new-execution": (derived[execution],
-                                  "40ebb639cb012700e5d347ceb74fb6e2404c9607"),
+                                  "6e6443369f90686d98ebedb8d36d49022e0f100c"),
             }
             hashes = root / "real-git-hashes"
             hashes.mkdir()

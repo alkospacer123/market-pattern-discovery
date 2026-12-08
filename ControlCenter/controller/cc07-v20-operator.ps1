@@ -80,7 +80,7 @@ function proof([bool]$allowArmedHalted=$false,[bool]$allowStoppedStart=$false) {
   return 'RECOVERY_HALTED'
  }
  # CC-07 STOP leaves a Ready Task without fresh cycles. Only START may
- # recover Ready/HALTED, and FINAM FLAT is separately required.
+ # recover Ready/HALTED; a stopped START retains the separate FINAM FLAT gate.
  if($allowStoppedStart -and $task.count -eq 1 -and [string]$task[0] -match '=Ready$'){
   need ($switch.count -eq 1 -and [string]$switch[0] -match '=HALTED$') 'cc07_stopped_switch_not_halted'
   need ($checkexit -eq 1 -and ($lines -join '|') -match 'V20_08_5_HEALTH_PARTIAL') 'cc07_stopped_check_not_partial'
@@ -187,7 +187,7 @@ function release {
  need ($issued -le $now.addseconds(30) -and $expires -ge $now -and $expires -le $issued.addminutes(5)) 'cc07_release_expired'
 }
 need ($env:os -ceq 'Windows_NT' -and $env:computername -ceq 'URIU-PC') 'cc07_wrong_host'
-pin $operator '83cc20df33abadf0895bb42bf9508de8ab45c08e'
+pin $operator '9b8c9f1fd317e908b503f1abb86aead7b78c7aa9'
 # Known launcher blobs: reviewed changes affect only pinned finam_live.py / finam_execution.py hashes.
 # Do not accept arbitrary V20 changes, bypass its own internal pinning, or mutate V20.
 pin-one-of $launcher @(
@@ -198,7 +198,8 @@ pin-one-of $launcher @(
  'e1de4aad7a98cdc84768c1811131c3ad079d7d90',
  '3f017a7e697a9a9b1907bee0757cee77d33d466d',
  '1f5394203aab6c7c23f7dac95dc1ede99c871f25',
- 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'
+ 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295',
+ 'a1c867e79e96cfd0804ca38b199774ac4a9261cf'
 )
 $sid=[security.principal.windowsidentity]::getcurrent().user.value
 $task=get-scheduledtask -taskname $robot -taskpath '\' -erroraction stop
@@ -239,7 +240,9 @@ try{
  }
  $state=proof ($action -eq 'pause') ($action -in @('start','recover'))
  if($action -eq 'recover'){need ($state -ceq 'RECOVERY_HALTED') 'cc07_recovery_not_required'}
- if($action -ne 'pause'){release;flat}
+ if($action -ne 'pause'){release}
+ if($action -in @('stop','restart','recover') -or
+    ($action -eq 'start' -and $state -eq 'READY_HALTED')){flat}
  audit 'began' 'preflight_pass'
  try{
   if($action -eq 'pause' -and $state -ceq 'HALTED'){
