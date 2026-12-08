@@ -32,7 +32,7 @@ ALIASES = {name: name.replace("v20-", "V20-").upper() for name in ROBOTS}
 ROOT = Path("C:/V20Lab")
 DEST = Path("C:/Control Center/data/v20-readonly")
 OPERATOR = ROOT / "pretrade-08/live-08/v20-08-live-operator.ps1"
-PIN = "83cc20df33abadf0895bb42bf9508de8ab45c08e"
+PIN = "9b8c9f1fd317e908b503f1abb86aead7b78c7aa9"
 BANNER = "NO_ORDER_NO_CANCEL_NO_FINAM_API_NO_SQLITE_OPEN_NO_TASK_MUTATION_NO_REARM=YES"
 PASS = {"WAIT_NEXT_M15_OPEN", "NO_FROZEN_SIGNAL", "SESSION_ENTRY_LIMIT_REACHED",
         "BROKER_RECONCILED_PROTECTION_PASS", "BROKER_FLAT_NO_ACTIVE_STOP",

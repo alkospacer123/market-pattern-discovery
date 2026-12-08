@@ -36,6 +36,7 @@ def test_package_is_deterministic_and_contains_only_new_cc_files(tmp_path):
     assert manifest["v20_runtime_changes"] is False
     assert manifest["existing_tasks_changes"] is False
     assert len(manifest["files"]) == len(builder.FILES)
+    assert {"panel/deployment/v20_live_export.py", "panel/cc/v20_manual_export.py"} <= set(builder.FILES)
     for row in manifest["files"]:
         assert not row["package_path"].startswith("V20_")
         assert (package / row["package_path"]).is_file()
