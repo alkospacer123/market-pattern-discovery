@@ -153,6 +153,21 @@ def test_readonly_exports_do_not_arm_or_touch_tasks():
     assert "Stop-ScheduledTask" not in source
     assert "FinamAPI" not in source
 
+
+def test_operator_exporter_history_pin_chain_matches_current_sources():
+    from hashlib import sha1
+    from cc import v20_manual_export as manual
+
+    root = Path(__file__).resolve().parents[2]
+    def blob(relative):
+        data = (root / relative).read_bytes()
+        return sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+
+    assert exporter.PIN == blob("V20_TradingSystem_M15/V20-08/v20-08-live-operator.ps1")
+    assert manual.BLOB == blob("ControlCenter/deployment/v20_live_export.py")
+    assert manual.HISTORY_BLOB == blob("ControlCenter/deployment/v20_jsonl_history.py")
+
+
 def test_halted_worker_can_continue_protecting_position_with_pass_cycle():
     # Intentional HALTED stops only new entries, not reconciliation/SLTP care.
     check = official_check().replace(

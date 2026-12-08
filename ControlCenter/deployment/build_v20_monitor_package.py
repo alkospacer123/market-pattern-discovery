@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FILES = {
     "panel/v20_monitor.py": "v20_monitor.py",
     "panel/cc/v20_monitor.py": "cc/v20_monitor.py",
+    "panel/cc/v20_manual_export.py": "cc/v20_manual_export.py",
+    "panel/deployment/v20_live_export.py": "deployment/v20_live_export.py",
     "panel/cc/v20_file_gate.py": "cc/v20_file_gate.py",
     "panel/cc/v20_dpapi.py": "cc/v20_dpapi.py",
     "autonomous/__init__.py": "autonomous/__init__.py",

@@ -56,6 +56,34 @@ jobs:
             if (@($errors).Count -ne 0) { Write-Error ('V20_PS_PARSE_FAILED ' + $script); exit 1 }
           }
           Write-Output 'V20_08_5_POWERSHELL_PARSE=PASS_8_OF_8_NO_EXECUTION'
+      - name: CC-02 pin coherence for V20 operator updates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          @'
+          from pathlib import Path
+          import re
+          import subprocess
+
+          root = Path.cwd()
+          def blob(path):
+              return subprocess.check_output(["git", "rev-parse", "HEAD:" + path], text=True).strip()
+          def assignment(path, name):
+              text = (root / path).read_text(encoding="utf-8")
+              match = re.search(r"(?m)^" + name + r' = "([0-9a-f]{40})"$', text)
+              assert match, name + "_PIN_MISSING"
+              return match.group(1)
+
+          operator = "V20_TradingSystem_M15/V20-08/v20-08-live-operator.ps1"
+          exporter = "ControlCenter/deployment/v20_live_export.py"
+          manual = "ControlCenter/cc/v20_manual_export.py"
+          history = "ControlCenter/deployment/v20_jsonl_history.py"
+          assert assignment(exporter, "PIN") == blob(operator), "CC02_V20_OPERATOR_PIN_DRIFT"
+          assert assignment(manual, "BLOB") == blob(exporter), "CC02_EXPORTER_BLOB_DRIFT"
+          assert assignment(manual, "HISTORY_BLOB") == blob(history), "CC02_HISTORY_BLOB_DRIFT"
+          print("CC02_OPERATOR_EXPORTER_HISTORY_PIN_CHAIN=PASS")
+          '@ | python -B -
+          if($LASTEXITCODE -ne 0){throw 'CC02_OPERATOR_EXPORTER_HISTORY_PIN_CHAIN_FAILED'}
       - name: SQLite snapshot via Windows PowerShell 5.1 native invocation
         shell: powershell
         run: |
