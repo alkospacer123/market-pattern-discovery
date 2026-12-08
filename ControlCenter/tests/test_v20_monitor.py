@@ -1236,6 +1236,27 @@ def test_launch_accepts_advanced_scheduler_timestamp_before_request_creation(tmp
     assert terminal["task_started"] is True and terminal["worker_accepted"] is True
 
 
+def test_launch_ignores_scheduler_rounding_when_worker_is_fresh(tmp_path, monkeypatch):
+    paths, request_path = launch_request(tmp_path)
+    ticks = iter((0.0, 0.0, 11.0))
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        accept_request(request_path, NOW + timedelta(milliseconds=500))
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        return {"state": "Ready", "enabled": True,
+                "last_run_utc": (NOW + timedelta(seconds=1)).isoformat(), "last_result": 0}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "STARTED"
+    terminal = launch_records(paths)[-1]
+    assert terminal["task_started"] is True and terminal["worker_accepted"] is True
+
+
 def test_launch_rejects_worker_older_than_request_despite_advanced_task(tmp_path, monkeypatch):
     paths, request_path = launch_request(tmp_path)
     ticks = iter((0.0, 0.0, 11.0))
