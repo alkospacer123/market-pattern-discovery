@@ -61,14 +61,13 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           @'
-          from hashlib import sha1
           from pathlib import Path
           import re
+          import subprocess
 
           root = Path.cwd()
           def blob(path):
-              data = (root / path).read_bytes()
-              return sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+              return subprocess.check_output(["git", "rev-parse", "HEAD:" + path], text=True).strip()
           def assignment(path, name):
               text = (root / path).read_text(encoding="utf-8")
               match = re.search(r"(?m)^" + name + r' = "([0-9a-f]{40})"$', text)
