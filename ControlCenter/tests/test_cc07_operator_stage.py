@@ -9,7 +9,8 @@ SCRIPT=PATH.read_text(encoding='utf-8')
 def test_action_semantics_and_immutable_v20_operator():
     assert "'start','pause','stop','restart','recover'" in SCRIPT
     assert "'preview','execute'" in SCRIPT
-    assert "83cc20df33abadf0895bb42bf9508de8ab45c08e" in SCRIPT
+    assert "1c2e282dc7a010638dcbc7fb88e65f000470cfe5" in SCRIPT
+    assert "67381ecf35f7dfb1d922c8528cf759e5b68676c4" not in SCRIPT
     assert "90e2171bd425015b6b7fd7f5d8e97e331e8b64cb" in SCRIPT
     assert "e68eba0b522a08493549a5cd9ed60d27188c700c" in SCRIPT
     assert "0ea762e73b76e64255489e2bb5428c62397a6e55" in SCRIPT
@@ -366,4 +367,48 @@ def test_stopped_task_start_only_guard():
     assert "cc07_recovery_not_required" in SCRIPT
     assert "HALT_V20_LIVE_POST_FILL_RISK_HALTED" in SCRIPT
     assert "$state=proof ($action -eq 'pause') ($action -in @('start','recover'))" in SCRIPT
-    assert "if($action -ne 'pause'){release;flat}" in SCRIPT
+    assert "if($action -ne 'pause'){release}" in SCRIPT
+    assert "($action -eq 'start' -and $state -eq 'READY_HALTED')){flat}" in SCRIPT
+
+
+def test_start_flat_gate_matches_worker_state_without_real_v20(tmp_path):
+    import os
+    import subprocess
+    import pytest
+    if os.name != "nt":
+        pytest.skip("native Windows PowerShell only")
+    payload = r'''
+$ErrorActionPreference='Stop'
+$source=Get-Content -LiteralPath $env:CC07_SOURCE_FILE -Raw -Encoding UTF8
+$needle='if($action -in @(''stop'',''restart'',''recover'') -or'
+$start=$source.IndexOf($needle,[StringComparison]::Ordinal)
+$end=$source.IndexOf('{flat}',$start,[StringComparison]::Ordinal)+6
+if($start -lt 0 -or $end -lt 6){throw 'CC07_FLAT_GATE_NOT_FOUND'}
+$gate=$source.Substring($start,$end-$start)
+function flat {$script:flatCalls++}
+$cases=@(
+ @('start','HALTED',0),
+ @('start','READY_HALTED',1),
+ @('stop','HALTED',1),
+ @('restart','HALTED',1),
+ @('recover','RECOVERY_HALTED',1)
+)
+foreach($case in $cases){
+ $action=[string]$case[0]
+ $state=[string]$case[1]
+ $script:flatCalls=0
+ Invoke-Expression $gate
+ if($script:flatCalls -ne [int]$case[2]){throw ('CC07_FLAT_GATE_WRONG_'+$action+'_'+$state)}
+}
+Write-Output 'CC07_BASE15_START_FLAT_SCOPE=PASS_NO_V20_NO_FINAM'
+'''
+    script = tmp_path / "cc07-base15-flat-gate.ps1"
+    script.write_text(payload, encoding="utf-8-sig")
+    environment = dict(os.environ, CC07_SOURCE_FILE=str(PATH))
+    completed = subprocess.run(
+        ["powershell.exe", "-noprofile", "-noninteractive",
+         "-executionpolicy", "bypass", "-file", str(script)],
+        cwd=tmp_path, env=environment, capture_output=True, text=True,
+        timeout=15, check=False)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "CC07_BASE15_START_FLAT_SCOPE=PASS_NO_V20_NO_FINAM" in completed.stdout

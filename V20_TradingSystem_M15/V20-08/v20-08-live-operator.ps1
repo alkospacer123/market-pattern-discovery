@@ -285,6 +285,6 @@ foreach($name in $selected){
         await-cycle $name $started
     }
     $up=@(call-launcher $name 'arm')
-    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_BROKER_CLEAN')) 'V20_08_5_START_ARM_FAIL'
+    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_(?:BROKER_CLEAN|BROKER_PROTECTED)(?:\||$)')) 'V20_08_5_START_ARM_FAIL'
     Write-Output ('v20_08_5_'+$name+'=PASS_RUNNING_ARMED')
 }

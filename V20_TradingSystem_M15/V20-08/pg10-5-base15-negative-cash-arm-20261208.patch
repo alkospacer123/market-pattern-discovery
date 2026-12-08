@@ -1,0 +1,274 @@
+diff --git a/V20_TradingSystem_M15/v20_runtime/finam_execution.py b/V20_TradingSystem_M15/v20_runtime/finam_execution.py
+--- a/V20_TradingSystem_M15/v20_runtime/finam_execution.py
++++ b/V20_TradingSystem_M15/v20_runtime/finam_execution.py
+@@ -27,6 +27,7 @@
+     Target, analyze_history,
+ )
+ from TradingSystemLab.stage8_robot.margin import (
++    PortfolioAuthority,
+     directional_initial_margin,
+     parse_rest_decimal_value_object,
+     portfolio_authority,
+@@ -123,6 +124,21 @@
+     return kept, omitted
+ 
+ 
++def _v20_portfolio_authority(account: dict) -> PortfolioAuthority:
++    try:
++        return portfolio_authority(account)
++    except ValueError as exc:
++        if str(exc) != "NEGATIVE_MC_FINANCIAL":
++            raise
++        portfolio = account["portfolio_mc"]
++        available = parse_rest_decimal_value_object(portfolio.get("available_cash"))
++        initial = parse_rest_decimal_value_object(portfolio.get("initial_margin"))
++        maintenance = parse_rest_decimal_value_object(portfolio.get("maintenance_margin"))
++        if available >= 0 or initial < 0 or maintenance < 0:
++            raise
++        return PortfolioAuthority("MC", available, initial, maintenance)
++
++
+ ACTIVE_STATUSES = frozenset({"ACCOUNT_ACTIVE", "ACCOUNT_STATUS_ACTIVE"})
+ 
+ 
+@@ -202,10 +218,10 @@
+             raise V20FinamBlocked("FOREIGN_ACCOUNT_POSITION")
+         if any(order.active and order.symbol not in known for order in orders):
+             raise V20FinamBlocked("UNKNOWN_ACTIVE_ACCOUNT_ORDER")
+-        funds = portfolio_authority(raw)
++        funds = _v20_portfolio_authority(raw)
+         realized = (parse_rest_decimal_value_object(raw.get("equity"))
+                     - parse_rest_decimal_value_object(raw.get("unrealized_profit")))
+-        if realized <= 0 or funds.available_cash < 0:
++        if realized <= 0:
+             raise V20FinamBlocked("BROKER_MONEY_NOT_VALID")
+         return LiveAccountSnapshot(
+             self.robot_id, self.account_hash, now.astimezone(timezone.utc),
+@@ -243,7 +259,7 @@
+         return AccountAuthority(
+             account_id=self.account_id,
+             realized_equity=snapshot.realized_equity,
+-            available_cash=snapshot.available_cash,
++            available_cash=max(snapshot.available_cash, Decimal("0")),
+             price_step=Decimal(registry["price_step"]),
+             tick_value=Decimal(registry["tick_value"]),
+             initial_margin=go,
+@@ -399,7 +415,7 @@
+                 or hashlib.sha256(authority.account_id.encode("utf-8")).hexdigest() != self.account_hash):
+             raise V20FinamBlocked("PRETRADE_ACCOUNT_AUTHORITY_MISMATCH")
+         if (authority.realized_equity != snapshot.realized_equity
+-                or authority.available_cash != snapshot.available_cash):
++                or authority.available_cash != max(snapshot.available_cash, Decimal("0"))):
+             raise V20FinamBlocked("BROKER_MONEY_SNAPSHOT_MISMATCH")
+         if (snapshot.observed_at.tzinfo is None
+                 or not timedelta(0) <= datetime.now(timezone.utc) - snapshot.observed_at
+diff --git a/V20_TradingSystem_M15/v20_runtime/finam_live.py b/V20_TradingSystem_M15/v20_runtime/finam_live.py
+--- a/V20_TradingSystem_M15/v20_runtime/finam_live.py
++++ b/V20_TradingSystem_M15/v20_runtime/finam_live.py
+@@ -31,6 +31,9 @@
+ from TradingSystemLab.stage8_robot.execution_grid import project_stop
+ from TradingSystemLab.stage8_robot.finam_api import FinamAPI, FinamError, FinamNotFound, FinamServerError, FinamTimeout, FinamRateLimit
+ from TradingSystemLab.stage8_robot.production_runtime import _load_registry, ProductionRuntimeError
++from TradingSystemLab.stage8_robot import operations
++from TradingSystemLab.stage8_robot.operations import InstanceLock
++from TradingSystemLab.stage8_robot.state import StateStore
+ from TradingSystemLab.stage8_robot.trading_safety_gate import load_kill_switch, emergency_halt, write_kill_switch
+ 
+ from .account_risk import RiskReservation, RiskBlocked
+@@ -48,6 +51,33 @@
+ POLL_SECONDS = 30
+ FAST_RECONCILIATION_SECONDS = 3
+ NIGHT_PROTECTED_POLL_SECONDS = 120
++
++
++class _V20SwitchLock(InstanceLock):
++    def acquire(self):
++        key = str(self.path.resolve())
++        self.path.parent.mkdir(parents=True, exist_ok=True)
++        with operations._LOCK_GUARD:
++            if key in operations._PROCESS_LOCKS:
++                raise RuntimeError("SECOND_ROBOT_INSTANCE_BLOCKED")
++            self.stream = self.path.open("a+b")
++            try:
++                if os.name == "nt":
++                    import msvcrt
++                    self.stream.seek(0)
++                    self.stream.write(b"0")
++                    self.stream.flush()
++                    self.stream.seek(0)
++                    msvcrt.locking(self.stream.fileno(), msvcrt.LK_LOCK, 1)
++                else:
++                    import fcntl
++                    fcntl.flock(self.stream.fileno(), fcntl.LOCK_EX)
++            except (OSError, IOError):
++                self.stream.close()
++                self.stream = None
++                raise RuntimeError("V20_SWITCH_LOCK_UNAVAILABLE") from None
++            operations._PROCESS_LOCKS.add(key)
++        return self
+ 
+ 
+ class V20FinamSnapshotReadRetry(FinamError):
+@@ -995,6 +1025,63 @@
+     return reason if re.fullmatch(pattern, reason) else None
+ 
+ 
++def _verify_protected_arm(journal, reader, snapshot, now) -> str:
++    if snapshot.clean:
++        return "BROKER_CLEAN"
++    if journal.store.get("execution_halt") is not None:
++        raise V20FinamBlocked("V20_LIVE_DURABLE_HALT_REQUIRES_RECOVERY")
++    entries = _ownership(journal, snapshot, reader=reader, now=now)
++    entries_by_key = {row["idempotency_key"]: row for row in entries}
++    known_statuses = {
++        "INTENT_PERSISTED", "SUBMITTED", "UNCERTAIN", "ACK", "PARTIAL_FILL",
++        "FILL", "CANCELLED", "REJECTED", "CLOSED", "RECONCILED",
++    }
++    child_suffixes = {
++        "STOP": ":stop", "FROZEN_EXIT": ":frozen-exit", "STOP_CANCEL": ":cancel-after-flat",
++    }
++    for row in journal.store.all_intents():
++        payload = row.get("payload") if isinstance(row, dict) else None
++        if (not isinstance(payload, dict)
++                or row.get("status") not in known_statuses):
++            raise V20FinamBlocked("V20_LIVE_ARM_INTENT_UNKNOWN")
++        kind = payload.get("kind")
++        if (kind not in {"ENTRY", *child_suffixes}
++                or payload.get("account_sha256") != journal.account_hash):
++            raise V20FinamBlocked("V20_LIVE_ARM_INTENT_UNKNOWN")
++        if kind == "ENTRY":
++            cleanup = journal.store.get("flat_cleanup:" + row["idempotency_key"])
++            if cleanup is not None:
++                cleanup_valid = (isinstance(cleanup, dict)
++                                 and cleanup.get("account_sha256") == journal.account_hash)
++                resolved = row["status"] in {"RECONCILED", "CANCELLED", "REJECTED", "CLOSED"}
++                resolved_ack = (row["status"] == "ACK" and cleanup_valid
++                                and cleanup.get("status") == "BROKER_FLAT_NO_ACTIVE_STOP")
++                if not cleanup_valid or not (resolved or resolved_ack):
++                    raise V20FinamBlocked("V20_LIVE_ARM_UNFINISHED_OPERATION")
++            continue
++        parent = payload.get("entry_key")
++        if (parent not in entries_by_key
++                or row.get("idempotency_key") != parent + child_suffixes[kind]
++                or row["status"] in {"INTENT_PERSISTED", "SUBMITTED", "UNCERTAIN"}):
++            raise V20FinamBlocked("V20_LIVE_ARM_UNFINISHED_OPERATION")
++    active = [row for row in entries
++              if not journal.store.get("flat_cleanup:" + row["idempotency_key"])]
++    if not active:
++        raise V20FinamBlocked("V20_LIVE_ARM_UNSETTLED_BROKER_STATE")
++    for row in active:
++        key = row["idempotency_key"]
++        stop = journal.store.intent(key + ":stop")
++        if (row["status"] != "RECONCILED"
++                or journal.store.intent(key + ":frozen-exit") is not None
++                or journal.store.intent(key + ":cancel-after-flat") is not None
++                or stop is None or stop["status"] not in {"ACK", "RECONCILED"}):
++            raise V20FinamBlocked("V20_LIVE_ARM_UNFINISHED_OPERATION")
++        _verify_sealed_protection(journal, reader, snapshot, now, row)
++    if journal.store.get("execution_halt") is not None:
++        raise V20FinamBlocked("V20_LIVE_DURABLE_HALT_REQUIRES_RECOVERY")
++    return "BROKER_PROTECTED"
++
++
+ def operator_switch(*, root: Path, robot: str, source: str, arm: bool) -> int:
+     """Owner-scoped V20-only ARMED/HALTED, never a broker order."""
+     if (root.name.casefold() != "v20lab" or not root.is_absolute()
+@@ -1012,7 +1099,8 @@
+     _safe_auth(instance/"safety"/"v20-live-authorization.json",
+                journal=identity, source=source)
+     if not arm:
+-        emergency_halt(instance)
++        with _V20SwitchLock(instance / "v20-switch.lock"):
++            emergency_halt(instance)
+         print("v20_08_4_switch=HALTED_" + robot, flush=True)
+         return 0
+     if not token:
+@@ -1023,25 +1111,49 @@
+     dbpath = instance / "state" / "v20-real-intents.sqlite3"
+     if not dbpath.is_file() or dbpath.is_symlink():
+         raise V20FinamBlocked("V20_LIVE_REAL_JOURNAL_REQUIRED")
+-    with closing(sqlite3.connect(dbpath.as_uri()+"?mode=ro", uri=True)) as db:
+-        row = db.execute("SELECT value FROM state WHERE key='database_identity'").fetchone()
+-        expected = {"schema_id": "v20.h1_state_store.real_intents.v1",
+-                    "robot_id": robot, "strategy": ROBOT_STRATEGIES[robot],
+-                    "account_sha256": scope, "mode": "V20_PRETRADE_UNAUTHORIZED"}
+-        if row is None or json.loads(row[0]) != expected:
+-            raise V20FinamBlocked("V20_LIVE_JOURNAL_IDENTITY_MISMATCH")
+-        blocked = db.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
+-        if blocked is not None and json.loads(blocked[0]) is not None:
+-            raise V20FinamBlocked("V20_LIVE_DURABLE_HALT_REQUIRES_RECOVERY")
+-    reader = V20FinamReadAdapter(
+-        api=FinamAPI(token), robot_id=robot, account_id=account,
+-        expected_account_hash=scope)
+-    reader.authenticate()
+-    broker = reader.snapshot(now=datetime.now(timezone.utc))
+-    if not broker.clean:
+-        raise V20FinamBlocked("V20_LIVE_ARM_REQUIRES_CLEAN_BROKER")
+-    write_kill_switch(instance, "ARMED", allow_arm=True)
+-    print("v20_08_4_switch=ARMED_" + robot + "_BROKER_CLEAN", flush=True)
++    with _V20SwitchLock(instance / "v20-switch.lock"):
++        current, current_error = load_kill_switch(instance)
++        if (current_error or current is None or current.get("state") != "HALTED"
++                or current.get("generation") != switch["generation"]):
++            raise V20FinamBlocked("V20_LIVE_SWITCH_CHANGED")
++        with closing(sqlite3.connect(dbpath.as_uri()+"?mode=ro", uri=True)) as db:
++            db.execute("PRAGMA query_only=ON")
++            if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
++                raise V20FinamBlocked("V20_LIVE_JOURNAL_INTEGRITY_INVALID")
++            db.execute("BEGIN")
++            row = db.execute("SELECT value FROM state WHERE key='database_identity'").fetchone()
++            expected = {"schema_id": "v20.h1_state_store.real_intents.v1",
++                        "robot_id": robot, "strategy": ROBOT_STRATEGIES[robot],
++                        "account_sha256": scope, "mode": "V20_PRETRADE_UNAUTHORIZED"}
++            if row is None or json.loads(row[0]) != expected:
++                raise V20FinamBlocked("V20_LIVE_JOURNAL_IDENTITY_MISMATCH")
++            blocked = db.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
++            if blocked is not None and json.loads(blocked[0]) is not None:
++                raise V20FinamBlocked("V20_LIVE_DURABLE_HALT_REQUIRES_RECOVERY")
++            store = object.__new__(StateStore)
++            store.db = db
++            journal = object.__new__(V20LiveJournal)
++            journal.instance_root = instance
++            journal.robot_id = robot
++            journal.account_hash = scope
++            journal.store = store
++            reader = V20FinamReadAdapter(
++                api=FinamAPI(token), robot_id=robot, account_id=account,
++                expected_account_hash=scope)
++            reader.authenticate()
++            now = datetime.now(timezone.utc)
++            broker = reader.snapshot(now=now)
++            outcome = _verify_protected_arm(journal, reader, broker, now)
++            db.execute("COMMIT")
++            blocked = db.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
++            if blocked is not None and json.loads(blocked[0]) is not None:
++                raise V20FinamBlocked("V20_LIVE_DURABLE_HALT_REQUIRES_RECOVERY")
++        latest, latest_error = load_kill_switch(instance)
++        if (latest_error or latest is None or latest.get("state") != "HALTED"
++                or latest.get("generation") != switch["generation"]):
++            raise V20FinamBlocked("V20_LIVE_SWITCH_CHANGED")
++        write_kill_switch(instance, "ARMED", allow_arm=True)
++    print("v20_08_4_switch=ARMED_" + robot + "_" + outcome, flush=True)
+     return 0
+ 
+ 
+@@ -1090,7 +1202,8 @@
+         while True:
+             now = datetime.now(timezone.utc)
+             try:
+-                state = run_cycle(sender, now)
++                with _V20SwitchLock(journal.instance_root / "v20-switch.lock"):
++                    state = run_cycle(sender, now)
+             except Exception as exc:
+                 if (isinstance(exc, V20FinamSnapshotReadRetry)
+                         and str(exc) == "FINAM_READ_AUTH_HTTP_401_UNVERIFIED"):
+@@ -1115,7 +1228,8 @@
+                     # must not publish a new kill-switch generation every 3s.
+                     current, switch_error = load_kill_switch(journal.instance_root)
+                     if switch_error or current is None or current["state"] != "HALTED":
+-                        emergency_halt(journal.instance_root)
++                        with _V20SwitchLock(journal.instance_root / "v20-switch.lock"):
++                            emergency_halt(journal.instance_root)
+                 label = str(exc)
+                 state = label if re.fullmatch(r"[A-Z0-9_]{1,100}", label) else type(exc).__name__
+                 # A generic H1 FinamError often embeds the account path,

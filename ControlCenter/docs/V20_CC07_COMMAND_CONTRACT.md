@@ -2,6 +2,8 @@
 
 **CODE AUTHORITY:** `v20_app.py` → `v20_admin_control.py` → `controller/cc07-v20-operator.ps1`. Срез MAIN: `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`. Документ НЕ разрешает живое управление. Историческая физическая приёмка — [CC-08](V20_CC08_OPERATIONS.md).
 
+**BASE+15 SOURCE candidate addendum:** START работающего Running/HALTED робота не требует FLAT только после успешной read-only reconciliation SQLite ↔ FINAM: каждая открытая позиция имеет точную active 100% SLTP (включая Protect3 successor), риск PASS, нет durable `execution_halt`, неизвестных или незавершённых операций; общий V20 lock сериализует worker/operator, а финальные durable-HALT и switch-generation rechecks отклоняют concurrent changes. START из Ready, STOP, RESTART и RECOVER сохраняют прежний FINAM FLAT-gate; установка и rollback не изменены. Никакого автоматического ARM нет.
+
 **PG10.2 SOURCE candidate addendum, PR #618:** новые pins перечислены в [SOURCE map](V20_START_HERE_SOURCE_MAP.md) и release manifest. `HALTED` — только запрет новых входов; свежие `PASS/PENDING` означают локальный worker cycle, не FINAM protection. Три Protect3-кода (`R070_PROTECT3_REPLACED_NEEDS_NEXT_BROKER_CHECK`, `PROTECT3_QUOTE_UNVERIFIED_KEEP_OLD_STOP`, `PROTECT3_QUOTE_GET_FAILED_KEEP_OLD_STOP`) классифицируются `PENDING`, не `PASS`; неизвестный код остаётся блокирующим. Controller принимает HALTED+PASS/PENDING для корректных preflight/postflight без ослабления FLAT/SID/SHA/release/durable-HALT gates.
 
 Адаптер создаёт `data/private/cc07-requests/<request_id>.jsonl` с checkpoints `prepared/release_created/dispatched/finished`; crash/timeout/`FAILED_UNKNOWN` сохраняет active release и блокирует новые команды как `RECOVERY_REQUIRED`. После независимой READONLY-сверки Task/switch/audit/FINAM positions/orders/SLTP оператор может вызвать `resolve_recovery` с точной фразой `cc07 resolve <robot> <action> <request_id>`: release перемещается в `cc07-release-history`, журнал сохраняется, исходная команда НЕ повторяется и ARM не создаётся. Неизвестные V20 intents не удаляются.
@@ -13,7 +15,7 @@
 | Команда | UI | Требуемая логика stock/PS |
 |---|---|---|
 | PAUSE | Одно нажатие (адаптер генерирует точную фразу) | Штатный V20 `stop`: HALT новых входов, worker не отключается |
-| START | Второе «Подтвердить» | V20 `start`, проверка итогового ARMED |
+| START | Второе «Подтвердить» | V20 `start`, для Running/HALTED — protected-position reconciliation без обязательного FLAT; проверка итогового ARMED |
 | STOP | Второе подтверждение | V20 `stop` (HALT) → **повторный FINAM FLAT** → `Stop-ScheduledTask` → Task не Running |
 | RESTART | Второе подтверждение | Stock V20 `restart`, FLAT-gate и итоговый ARMED |
 | RECOVER / ВОССТАНОВИТЬ | Второе подтверждение | Только проверенный HALTED/FAIL; stock `start`, без очистки V20 durable HALT/журнала |
@@ -24,7 +26,7 @@
 1. Admin adapter: Windows `URIU-PC`, административный контекст, pinned operator blob `10de325be0335733a248c412943f39d45bd93c62`, установленная private gateway-policy с `approved=false` (одновременный второй channel не допущен). `admin_ready` — только read-only readiness.
 2. PowerShell: PIN собственного и stock operator, allowlist **точных** Git blobs V20 launcher (включая установленный ранее `e1de4aad7a98cdc84768c1811131c3ad079d7d90`), отсутствие reparse, trusted ownership/ACL; actor SID должен совпасть с principal SID Windows Task. Mismatch → отказ, не отключать SHA/pins.
 3. Stock `-mode check`: строгое READONLY banner, согласованные Task/switch/cycle/age/code. Для Running обычный предел свежести 90 c, для `MOEX_CLOSED_PROTECTED_MONITOR` — 180 c. Есть строго описанные исключения для HALTED/Ready; неизвестное состояние не заменять «готово».
-4. Для всех действий **кроме PAUSE** stock launcher `-mode readonly` должен подтвердить `positions=0` и `active_orders=0`. Это preflight внутри V20, а не независимая внешняя проверка брокера. Для STOP повторить FINAM FLAT **после HALT и до остановки Task**. При отсутствии proof отказ.
+4. Для STOP, RESTART, RECOVER и START из Ready stock launcher `-mode readonly` должен подтвердить `positions=0` и `active_orders=0`. Для Running/HALTED START вместо FLAT применяется строгая protected-position reconciliation по addendum BASE+15. Это preflight внутри V20, а не независимая внешняя проверка брокера. Для STOP повторить FINAM FLAT **после HALT и до остановки Task**. При отсутствии proof отказ.
 5. Один global mutex; проверка уникального request ID относительно audit, лимит размера журнала, защищённое append-only `C:\Control Center\data\control-audit\v20-control.jsonl` (`cc.v20.audit.v1`). Phases `began` / `finished` и при инциденте `unknown_outcome_reconcile_manually`.
 6. После stock action — ограниченное наблюдение `-mode check` с максимум 12 попытками (оно **не повторяет** команду). Отсутствие однозначного postflight → неизвестный результат.
 
