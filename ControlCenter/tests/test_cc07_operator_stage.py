@@ -9,7 +9,8 @@ SCRIPT=PATH.read_text(encoding='utf-8')
 def test_action_semantics_and_immutable_v20_operator():
     assert "'start','pause','stop','restart','recover'" in SCRIPT
     assert "'preview','execute'" in SCRIPT
-    assert "83cc20df33abadf0895bb42bf9508de8ab45c08e" in SCRIPT
+    assert "1c2e282dc7a010638dcbc7fb88e65f000470cfe5" in SCRIPT
+    assert "67381ecf35f7dfb1d922c8528cf759e5b68676c4" not in SCRIPT
     assert "90e2171bd425015b6b7fd7f5d8e97e331e8b64cb" in SCRIPT
     assert "e68eba0b522a08493549a5cd9ed60d27188c700c" in SCRIPT
     assert "0ea762e73b76e64255489e2bb5428c62397a6e55" in SCRIPT
@@ -366,4 +367,93 @@ def test_stopped_task_start_only_guard():
     assert "cc07_recovery_not_required" in SCRIPT
     assert "HALT_V20_LIVE_POST_FILL_RISK_HALTED" in SCRIPT
     assert "$state=proof ($action -eq 'pause') ($action -in @('start','recover'))" in SCRIPT
-    assert "if($action -ne 'pause'){release;flat}" in SCRIPT
+    assert "if($action -ne 'pause'){release}" in SCRIPT
+    assert "($action -eq 'start' -and $state -eq 'READY_HALTED')){flat}" in SCRIPT
+
+
+def test_start_flat_gate_matches_worker_state_without_real_v20(tmp_path):
+    import os
+    import subprocess
+    import pytest
+    if os.name != "nt":
+        pytest.skip("native Windows PowerShell only")
+    payload = r'''
+$ErrorActionPreference='Stop'
+$source=Get-Content -LiteralPath $env:CC07_SOURCE_FILE -Raw -Encoding UTF8
+$needle='if($action -in @(''stop'',''restart'',''recover'') -or'
+$start=$source.IndexOf($needle,[StringComparison]::Ordinal)
+$end=$source.IndexOf('{flat}',$start,[StringComparison]::Ordinal)+6
+if($start -lt 0 -or $end -lt 6){throw 'CC07_FLAT_GATE_NOT_FOUND'}
+$gate=$source.Substring($start,$end-$start)
+function flat {$script:flatCalls++}
+$cases=@(
+ @('start','HALTED',0),
+ @('start','READY_HALTED',1),
+ @('stop','HALTED',1),
+ @('restart','HALTED',1),
+ @('recover','RECOVERY_HALTED',1)
+)
+foreach($case in $cases){
+ $action=[string]$case[0]
+ $state=[string]$case[1]
+ $script:flatCalls=0
+ Invoke-Expression $gate
+ if($script:flatCalls -ne [int]$case[2]){throw ('CC07_FLAT_GATE_WRONG_'+$action+'_'+$state)}
+}
+Write-Output 'CC07_BASE15_START_FLAT_SCOPE=PASS_NO_V20_NO_FINAM'
+'''
+    script = tmp_path / "cc07-base15-flat-gate.ps1"
+    script.write_text(payload, encoding="utf-8-sig")
+    environment = dict(os.environ, CC07_SOURCE_FILE=str(PATH))
+    completed = subprocess.run(
+        ["powershell.exe", "-noprofile", "-noninteractive",
+         "-executionpolicy", "bypass", "-file", str(script)],
+        cwd=tmp_path, env=environment, capture_output=True, text=True,
+        timeout=15, check=False)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "CC07_BASE15_START_FLAT_SCOPE=PASS_NO_V20_NO_FINAM" in completed.stdout
+
+
+def test_stock_start_accepts_only_clean_or_protected_arm_proof(tmp_path):
+    import os
+    import subprocess
+    import pytest
+    if os.name != "nt":
+        pytest.skip("native Windows PowerShell only")
+    stock = ROOT.parent / "V20_TradingSystem_M15/V20-08/v20-08-live-operator.ps1"
+    payload = r'''
+$ErrorActionPreference='Stop'
+$source=Get-Content -LiteralPath $env:STOCK_OPERATOR_FILE -Raw -Encoding UTF8
+$needle='    $up=@(call-launcher $name ''arm'')'
+$start=$source.IndexOf($needle,[StringComparison]::Ordinal)
+if($start -lt 0){throw 'STOCK_START_BLOCK_NOT_FOUND'}
+$end=$source.IndexOf("`n",$start)
+$next=$source.IndexOf('    Write-Output',$end+1,[StringComparison]::Ordinal)
+$end=$source.IndexOf("`n",$next)
+$block=$source.Substring($start,$end-$start)
+function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
+$name='v20-shallow'
+function call-launcher {
+ return @('v20_08_4_switch=ARMED_'+$name+'_'+$script:marker)
+}
+foreach($marker in @('BROKER_CLEAN','BROKER_PROTECTED')){
+ $script:marker=$marker
+ $result=Invoke-Expression $block
+ if($result -cne 'v20_08_5_v20-shallow=PASS_RUNNING_ARMED'){throw 'STOCK_VALID_MARKER_REFUSED'}
+}
+$script:marker='UNRECOGNIZED'
+$refused=$false
+try{Invoke-Expression $block}catch{$refused=$_.Exception.Message -ceq 'V20_08_5_START_ARM_FAIL'}
+if(-not $refused){throw 'STOCK_UNKNOWN_MARKER_ACCEPTED'}
+Write-Output 'V20_BASE15_STOCK_START_PROTECTED=PASS_NO_FINAM'
+'''
+    script = tmp_path / "v20-base15-stock-start.ps1"
+    script.write_text(payload, encoding="utf-8-sig")
+    environment = dict(os.environ, STOCK_OPERATOR_FILE=str(stock))
+    completed = subprocess.run(
+        ["powershell.exe", "-noprofile", "-noninteractive",
+         "-executionpolicy", "bypass", "-file", str(script)],
+        cwd=tmp_path, env=environment, capture_output=True, text=True,
+        timeout=15, check=False)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "V20_BASE15_STOCK_START_PROTECTED=PASS_NO_FINAM" in completed.stdout
