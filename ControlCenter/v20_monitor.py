@@ -160,10 +160,12 @@ def _confirm_launch(task_name, request_path, before, timeout=10, task_reader=dia
             task_started = False
             if after_run is not None:
                 task_started = (before_run is None or parse_time(after_run) > parse_time(before_run))
-                task_started = task_started and parse_time(after_run) >= parse_time(request["created_at"])
+            not_before = request["created_at"]
+            if after_run is not None and parse_time(after_run) > parse_time(not_before):
+                not_before = after_run
             accepted = _worker_accepted(request_path, request=request,
                                         previous_started_at=previous_started_at,
-                                        not_before=after_run or request["created_at"])
+                                        not_before=not_before)
             cancelled = (request.get("status") == "CANCELLED"
                          or (request_path.parent / "cancel-pending" / request_path.name).exists())
             if cancelled:

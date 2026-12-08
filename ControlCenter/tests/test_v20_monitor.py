@@ -1215,6 +1215,49 @@ def test_launch_requires_task_and_worker_acceptance_and_logs_attempt(tmp_path):
     assert all("stdout" not in record and "stderr" not in record for record in records)
 
 
+def test_launch_accepts_advanced_scheduler_timestamp_before_request_creation(tmp_path, monkeypatch):
+    paths, request_path = launch_request(tmp_path)
+    ticks = iter((0.0, 0.0, 11.0))
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        accept_request(request_path, NOW + timedelta(seconds=1))
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        return {"state": "Ready", "enabled": True,
+                "last_run_utc": (NOW - timedelta(seconds=6)).isoformat(), "last_result": 1}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "STARTED"
+    terminal = launch_records(paths)[-1]
+    assert terminal["task_started"] is True and terminal["worker_accepted"] is True
+
+
+def test_launch_rejects_worker_older_than_request_despite_advanced_task(tmp_path, monkeypatch):
+    paths, request_path = launch_request(tmp_path)
+    ticks = iter((0.0, 0.0, 11.0))
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+    calls = []
+    def starter(name):
+        calls.append(name)
+        accept_request(request_path, NOW - timedelta(seconds=1))
+        return 0
+    def reader(name):
+        if not calls:
+            return ready_task()
+        return {"state": "Ready", "enabled": True,
+                "last_run_utc": (NOW - timedelta(seconds=6)).isoformat(), "last_result": 1}
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter, task_reader=reader)
+    assert result == "START_UNCONFIRMED"
+    terminal = launch_records(paths)[-1]
+    assert terminal["task_started"] is True and terminal["worker_accepted"] is False
+    assert terminal["error_class"] == "WORKER_ACCEPTANCE_MISSING"
+
+
 @pytest.mark.parametrize("advance_task", [False, True])
 def test_launch_never_reports_started_without_task_or_worker_proof(tmp_path, monkeypatch, advance_task):
     paths, request_path = launch_request(tmp_path)
