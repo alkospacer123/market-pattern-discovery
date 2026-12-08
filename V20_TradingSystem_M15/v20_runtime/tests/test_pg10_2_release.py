@@ -244,18 +244,25 @@ def base12_installed_bytes(manifest, work):
         elif row["role"] == "OPERATOR":
             data = canonical(ROOT / row["package_path"]).replace(
                 b"    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_(?:BROKER_CLEAN|BROKER_PROTECTED)(?:\\||$)')) 'V20_08_5_START_ARM_FAIL'",
-                b"    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_BROKER_CLEAN')) 'V20_08_5_START_ARM_FAIL'")
+                b"    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_BROKER_CLEAN')) 'V20_08_5_START_ARM_FAIL'").replace(
+                b"    if((exact-task $name).State -ne 'Running'){\n"
+                b"        $flat=@(call-launcher $name 'readonly')\n"
+                b"        need (($flat -join '|') -match 'v20_08_4_positions=0' -and\n"
+                b"              ($flat -join '|') -match 'v20_08_4_active_orders=0') 'V20_08_5_START_REQUIRES_FINAM_FLAT'\n"
+                b"        Start-ScheduledTask",
+                b"    if((exact-task $name).State -ne 'Running'){\n"
+                b"        Start-ScheduledTask")
             assert identities(data)[1] == "83cc20df33abadf0895bb42bf9508de8ab45c08e"
         elif row["role"] == "CC_ADMIN":
             data = canonical(ROOT / row["package_path"]).replace(
-                b"a55b33fbce97b4581ed3e97726535b2da2398982",
+                b"bde1b3e0532977aaf139f885b7be1504c4298164",
                 b"62635924eafce66313f1020ecf1258c23c3e44f4")
             assert identities(data)[1] == "7d324a3fdec616e6050aed3a7d3b5c24ee9f9c8f"
         elif row["role"] == "CC_CONTROLLER":
             data = canonical(ROOT / row["package_path"]).replace(
                 b",\n 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'", b"").replace(
                 b",\n 'a1c867e79e96cfd0804ca38b199774ac4a9261cf'", b"").replace(
-                b"pin $operator '1c2e282dc7a010638dcbc7fb88e65f000470cfe5'",
+                b"pin $operator '9b8c9f1fd317e908b503f1abb86aead7b78c7aa9'",
                 b"pin $operator '83cc20df33abadf0895bb42bf9508de8ab45c08e'").replace(
                 b" # recover Ready/HALTED; a stopped START retains the separate FINAM FLAT gate.",
                 b" # recover Ready/HALTED, and FINAM FLAT is separately required.").replace(
@@ -471,7 +478,7 @@ class ReleaseTests(unittest.TestCase):
                  "V20_TradingSystem_M15.v20_runtime.tests.test_pg10_4_derived_halt_recovery"],
                 cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 46 tests", result.stderr)
+            self.assertIn("Ran 47 tests", result.stderr)
 
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":

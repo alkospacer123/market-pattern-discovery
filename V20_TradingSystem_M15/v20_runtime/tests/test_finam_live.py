@@ -2274,5 +2274,66 @@ Write-Output 'V20_BASE15_STOCK_START_PROTECTED=PASS_NO_FINAM'
         self.assertIn("V20_BASE15_STOCK_START_PROTECTED=PASS_NO_FINAM", completed.stdout)
 
 
+    def test_stopped_stock_start_requires_flat_before_task_start(self):
+        import subprocess
+        stock = Path(__file__).resolve().parents[2] / "V20-08/v20-08-live-operator.ps1"
+        payload = r'''
+$ErrorActionPreference='Stop'
+$source=Get-Content -LiteralPath $env:STOCK_OPERATOR_FILE -Raw -Encoding UTF8
+$needle='    $task=exact-task $name'
+$start=$source.IndexOf($needle,[StringComparison]::Ordinal)
+if($start -lt 0){throw 'STOCK_TASK_START_BLOCK_NOT_FOUND'}
+$write=$source.IndexOf('    Write-Output',$start,[StringComparison]::Ordinal)
+$end=$source.IndexOf("`n",$write)
+$block=$source.Substring($start,$end-$start)
+function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
+$name='v20-shallow'
+function exact-task {return [pscustomobject]@{State=$script:state}}
+function Enable-ScheduledTask {$script:calls.Add('enable')}
+function Start-ScheduledTask {$script:calls.Add('start');$script:state='Running'}
+function await-cycle {$script:calls.Add('await')}
+function call-launcher {
+ param($name,$mode)
+ $script:calls.Add($mode)
+ if($mode -eq 'readonly'){
+  if($script:flat){
+   return @('v20_08_4_positions=0','v20_08_4_active_orders=0')
+  }
+  return @('v20_08_4_positions=1','v20_08_4_active_orders=1')
+ }
+ return @('v20_08_4_switch=ARMED_'+$name+'_BROKER_PROTECTED')
+}
+function reset-case([string]$state,[bool]$flat){
+ $script:state=$state
+ $script:flat=$flat
+ $script:calls=[Collections.Generic.List[string]]::new()
+}
+reset-case 'Ready' $true
+$result=Invoke-Expression $block
+if(@($result).Count -ne 1 -or @($result)[0] -cne 'v20_08_5_v20-shallow=PASS_RUNNING_ARMED'){throw ('STOPPED_FLAT_START_FAILED_'+(@($result)-join '|'))}
+if(($script:calls -join ',') -cne 'readonly,start,await,arm'){throw ('STOPPED_FLAT_ORDER_WRONG_'+($script:calls -join ','))}
+reset-case 'Ready' $false
+$refused=$false
+try{Invoke-Expression $block}catch{$refused=$_.Exception.Message -ceq 'V20_08_5_START_REQUIRES_FINAM_FLAT'}
+if(-not $refused){throw 'STOPPED_NONFLAT_START_ACCEPTED'}
+if($script:calls -contains 'start' -or $script:calls -contains 'arm'){throw 'STOPPED_NONFLAT_REACHED_START_OR_ARM'}
+reset-case 'Running' $false
+$result=Invoke-Expression $block
+if(($script:calls -join ',') -cne 'arm'){throw 'RUNNING_PROTECTED_START_ADDED_READONLY'}
+Write-Output 'V20_BASE15_STOPPED_START_FLAT_GATE=PASS_NO_FINAM'
+'''
+        with TemporaryDirectory() as tmp:
+            script = Path(tmp) / "v20-base15-stopped-start.ps1"
+            script.write_text(payload, encoding="utf-8-sig")
+            environment = dict(os.environ, STOCK_OPERATOR_FILE=str(stock))
+            completed = subprocess.run(
+                ["powershell.exe", "-noprofile", "-noninteractive",
+                 "-executionpolicy", "bypass", "-file", str(script)],
+                cwd=tmp, env=environment, capture_output=True, text=True,
+                timeout=15, check=False)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn("V20_BASE15_STOPPED_START_FLAT_GATE=PASS_NO_FINAM", completed.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

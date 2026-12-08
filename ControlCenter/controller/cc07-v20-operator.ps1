@@ -187,7 +187,7 @@ function release {
  need ($issued -le $now.addseconds(30) -and $expires -ge $now -and $expires -le $issued.addminutes(5)) 'cc07_release_expired'
 }
 need ($env:os -ceq 'Windows_NT' -and $env:computername -ceq 'URIU-PC') 'cc07_wrong_host'
-pin $operator '1c2e282dc7a010638dcbc7fb88e65f000470cfe5'
+pin $operator '9b8c9f1fd317e908b503f1abb86aead7b78c7aa9'
 # Known launcher blobs: reviewed changes affect only pinned finam_live.py / finam_execution.py hashes.
 # Do not accept arbitrary V20 changes, bypass its own internal pinning, or mutate V20.
 pin-one-of $launcher @(

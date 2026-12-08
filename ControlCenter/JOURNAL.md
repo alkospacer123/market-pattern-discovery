@@ -495,3 +495,10 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 - **Gate:** controller больше не требует FINAM FLAT для Running/HALTED START; stock V20 выполняет read-only SQLite↔FINAM ownership, 100% SLTP/Protect3, риск и durable/unfinished/unknown checks до ARM. Ready START, STOP, RESTART и RECOVER сохраняют прежний FLAT-gate. Release/typed confirmation/global mutex/audit/SID/ACL/postflight и запрет automatic ARM сохранены.
 - **Evidence/identity:** CC targeted **28/28 PASS**, включая выполненную Windows PowerShell матрицу: Running START без flat, Ready START/STOP/RESTART/RECOVER с flat. Controller Git blob `a55b33fbce97b4581ed3e97726535b2da2398982`, admin `a4b132c1de656e69508dc89907f5f09967ac562e`, launcher pin `a1c867e79e96cfd0804ca38b199774ac4a9261cf`. Общий release/installer **8/8 PASS**, nested DERIVED **46/46**; fresh-context review **CLOSED**.
 - **Граница:** SOURCE candidate / NOT INSTALLED / EXACT-HEAD CI PENDING. Merge/install/ARM/RECOVER/restart/Tasks/FINAM writes и LIVE changes NOT_RUN. Фактический CC/LIVE остаётся BASE+14; установка только из принятого exact-head CI artifact по отдельному разрешению владельца. Новая PG10.7 точка не установлена.
+
+
+### 08.12.2026 — BASE+15 direct stopped START FLAT review fix
+
+- **Scope:** по замечанию к PR #654 добавлен собственный FLAT-gate в direct stock START для не-Running Task. CC Ready START уже имел FLAT; теперь оба call paths закрыты. Running protected START не изменён. Обновлены только stock/controller/admin pins и существующая документация.
+- **Evidence:** extracted stock block PASS для Ready+FLAT `readonly→start→await→arm`, non-FLAT refusal до Start/ARM и Running protected без readonly. CC **28/28**, release **8/8**, nested **47/47**. Controller `bde1b3e0532977aaf139f885b7be1504c4298164`, admin `6cce5f2e743b8b9bd5cf0ccb1edacde771139dc1`, stock operator `9b8c9f1fd317e908b503f1abb86aead7b78c7aa9`.
+- **Граница:** exact-head CI/artifact требуют обновления; Merge/install/ARM/RECOVER/restart/LIVE changes NOT_RUN.

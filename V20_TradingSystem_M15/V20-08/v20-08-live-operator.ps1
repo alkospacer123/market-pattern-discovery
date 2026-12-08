@@ -281,6 +281,9 @@ foreach($name in $selected){
     if($task.State -eq 'Disabled'){Enable-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop | Out-Null}
     $started=[datetimeoffset]::UtcNow
     if((exact-task $name).State -ne 'Running'){
+        $flat=@(call-launcher $name 'readonly')
+        need (($flat -join '|') -match 'v20_08_4_positions=0' -and
+              ($flat -join '|') -match 'v20_08_4_active_orders=0') 'V20_08_5_START_REQUIRES_FINAM_FLAT'
         Start-ScheduledTask -TaskName $name -TaskPath '\' -ErrorAction Stop
         await-cycle $name $started
     }
