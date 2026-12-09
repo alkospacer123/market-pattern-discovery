@@ -16,6 +16,7 @@ TOKEN = "TEST_TOKEN"
 ACCOUNT_HASH = hashlib.sha256(ACCOUNT.encode()).hexdigest()
 WRAPPER = r'''param([string]$Root,[string]$Robot,[string]$AccountHash)
 $ErrorActionPreference='Stop'
+Import-Module Microsoft.PowerShell.Security -ErrorAction Stop
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 function write-json([string]$Path,[object]$Value){
     [IO.File]::WriteAllText($Path,($Value|ConvertTo-Json -Depth 6 -Compress),[Text.UTF8Encoding]::new($false))
