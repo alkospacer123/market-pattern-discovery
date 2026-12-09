@@ -1230,6 +1230,14 @@ jobs:
           Require-Blob $live 'b80fb9eb135f7cdcb4c78337e2b808c4d7135195'
           Require-Blob $execution '6b600451178b42bd4f8b2037995e7db3a9ad27c8'
           Write-Output 'PG10_2_FROZEN_BASE_RESTORED=PASS'
+      - name: BASE+16 worker exit diagnostics on native PowerShell 5.1 (no FINAM or Tasks)
+        shell: pwsh
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -B -m unittest -v V20_TradingSystem_M15.v20_runtime.tests.test_pg10_6_worker_exit_logging
+          if($LASTEXITCODE -ne 0){throw 'BASE16_WORKER_EXIT_DIAGNOSTICS_FAILED'}
+          Write-Output 'BASE16_WORKER_EXIT_DIAGNOSTICS=PASS_5_OF_5_NO_FINAM_NO_TASK_CHANGES'
       - name: PG10.2 deterministic all-three and CC release artifact with compatible history recovery
         shell: pwsh
         env:

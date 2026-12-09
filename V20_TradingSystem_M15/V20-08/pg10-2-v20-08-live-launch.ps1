@@ -1,5 +1,6 @@
 # PG10.2 shared isolated DPAPI launcher for three V20-only live tasks.
 # verify: no FINAM and no token decryption. readonly: GET-only. run: owner-armed autonomous M15.
+# run failures: bounded worker-exit.jsonl with safe metadata, separate from live-m15.jsonl.
 [CmdletBinding()]
 param(
     [ValidateSet('verify','readonly','run','arm','halt')][string]$mode='verify',
@@ -27,6 +28,81 @@ function hashtext([string]$text) {
     $h=[Security.Cryptography.SHA256]::Create()
     try {return ([BitConverter]::ToString($h.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))).Replace('-','').ToLowerInvariant()}
     finally {$h.Dispose()}
+}
+$instance=Join-Path $root ('robots\'+$robot.Substring(4))
+$workerExitLog=Join-Path $instance 'logs\worker-exit.jsonl'
+$workerHoldCode='UNKNOWN'
+$workerReason=''
+$workerNativeExit=$null
+function write-worker-exit([int]$exitCode) {
+    try {
+        $logs=Split-Path -Parent $workerExitLog
+        $instanceRoot=Split-Path -Parent $logs
+        foreach($folder in @($instanceRoot,$logs)){
+            if(Test-Path -LiteralPath $folder){
+                $item=Get-Item -LiteralPath $folder -Force
+                if(-not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'V20_LIVE_WORKER_LOG_PATH_INVALID'}
+            }
+        }
+        if(-not (Test-Path -LiteralPath $logs)){[void][IO.Directory]::CreateDirectory($logs)}
+        $existing=$null
+        if(Test-Path -LiteralPath $workerExitLog){
+            $existing=Get-Item -LiteralPath $workerExitLog -Force
+            if($existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)){throw 'V20_LIVE_WORKER_LOG_FILE_INVALID'}
+        }
+        $record=[ordered]@{
+            schema='v20.worker_exit.v1'
+            utc=[datetimeoffset]::UtcNow.ToString('o',[globalization.cultureinfo]::InvariantCulture)
+            robot=$robot
+            exit_code=$exitCode
+            hold_code=$workerHoldCode
+            reason=$workerReason
+        } | ConvertTo-Json -Compress
+        $utf8=[Text.UTF8Encoding]::new($false)
+        $records=[Collections.Generic.List[string]]::new()
+        $records.Add($record)
+        $newlineBytes=$utf8.GetByteCount([Environment]::NewLine)
+        $size=$utf8.GetByteCount($record)+$newlineBytes
+        if($null -ne $existing){
+            $lines=[IO.File]::ReadAllLines($existing.FullName,[Text.Encoding]::UTF8)
+            for($i=$lines.Count-1;$i -ge 0;$i--){
+                if([string]::IsNullOrWhiteSpace($lines[$i])){continue}
+                $next=$size+$utf8.GetByteCount($lines[$i])+$newlineBytes
+                if($next -gt 1048576){break}
+                $records.Add($lines[$i])
+                $size=$next
+            }
+        }
+        $records.Reverse()
+        [IO.File]::WriteAllLines($workerExitLog,$records.ToArray(),$utf8)
+    } catch {
+        [Console]::Error.WriteLine('V20_LIVE_WORKER_DIAGNOSTIC_WRITE_FAILED')
+    }
+}
+trap {
+    if($mode -ne 'run'){throw $_}
+    $lastNative=Get-Variable -Name LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue
+    $exitCode=if($null -ne $workerNativeExit -and $workerNativeExit -ne 0){
+        [int]$workerNativeExit
+    }elseif($null -ne $lastNative -and $lastNative -ne 0){
+        [int]$lastNative
+    }else{1}
+    $safeMessage=[string]$_.Exception.Message
+    if([string]::IsNullOrEmpty($workerReason)){
+        if($safeMessage -match '^[A-Z0-9_]{1,100}$'){
+            $workerReason=$safeMessage
+        }else{
+            $safeType=$_.Exception.GetType().Name
+            $workerReason=if($safeType -match '^[A-Za-z0-9_]{1,100}$'){'POWERSHELL_'+$safeType.ToUpperInvariant()}else{'POWERSHELL_EXCEPTION'}
+        }
+    }
+    write-worker-exit $exitCode
+    if($safeMessage -match '^[A-Z0-9_]{1,100}$'){
+        [Console]::Error.WriteLine($safeMessage)
+    }else{
+        [Console]::Error.WriteLine('V20_LIVE_WORKER_POWERSHELL_EXCEPTION')
+    }
+    exit $exitCode
 }
 need ($env:OS -eq 'Windows_NT' -and $env:COMPUTERNAME -eq 'URIU-PC') 'V20_LIVE_WRONG_INTEL'
 foreach($item in @($live,$receipt,$python,$h1,$manifest)){
@@ -111,8 +187,26 @@ try {
     if($mode -eq 'readonly'){$params+='--readonly'}
     if($mode -eq 'arm'){$params+='--arm'}
     if($mode -eq 'halt'){$params+='--halt'}
-    & $python @params
-    need ($LASTEXITCODE -eq 0) 'V20_LIVE_MODULE_RETURNED_FAIL'
+    try {
+        $ErrorActionPreference='Continue'
+        & $python @params 2>&1 | ForEach-Object {
+            $line=$_
+            $text=[string]$line
+            if($workerHoldCode -eq 'UNKNOWN'){
+                $hold=[regex]::Match($text,'v20_08_4_live=(HOLD_[A-Za-z0-9_]{1,100})\s*$')
+                if($hold.Success){$script:workerHoldCode=$hold.Groups[1].Value}
+            }
+            if([string]::IsNullOrEmpty($workerReason)){
+                $pythonError=[regex]::Match($text,'^(?<name>(?:[A-Za-z_][A-Za-z0-9_]*\.)*[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Interrupt))(?::|$)')
+                if($pythonError.Success){$script:workerReason='PYTHON_'+$pythonError.Groups['name'].Value.Replace('.','_').ToUpperInvariant()}
+            }
+            Write-Output $line
+        }
+        $workerNativeExit=$LASTEXITCODE
+    } finally {
+        $ErrorActionPreference='Stop'
+    }
+    need ($workerNativeExit -eq 0) 'V20_LIVE_MODULE_RETURNED_FAIL'
 } finally {
     $env:PYTHONPATH=$oldPath
     $env:PYTHONDONTWRITEBYTECODE=$oldNoBytes
