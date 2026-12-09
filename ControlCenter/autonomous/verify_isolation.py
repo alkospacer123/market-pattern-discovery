@@ -7,7 +7,8 @@ import subprocess
 import uuid
 
 from activation import CHECKS, digest, validate_activation
-from engineering_agent import atomic_json, load_policy, prepare_incident, sandbox_command, scrub_environment
+from engineering_agent import (atomic_json, load_policy, prepare_incident, provision_incident,
+                               sandbox_command, scrub_environment)
 from publisher import verify_host_github, verify_publisher_guard
 from sandbox import package_sid, _directory_size
 
@@ -24,7 +25,7 @@ RUNTIME_PUBLIC = (
 def verify(policy_path, *, approve=False, activation_path=None):
     policy = load_policy(policy_path)
     incident = Path(policy["work_root"]) / ("activation-probe-" + uuid.uuid4().hex)
-    incident.mkdir(parents=True, exist_ok=False)
+    provision_incident(policy, incident, "activationprobe0000000001")
     incident_policy = prepare_incident(policy, incident, "activationprobe0000000001")
     incident_policy["environment"] = scrub_environment(policy, incident)
     checks = {key: False for key in CHECKS}

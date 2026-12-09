@@ -127,6 +127,148 @@ def test_stale_kimi_phase_fails_closed_but_readonly_phase_recovers(tmp_path):
     assert json.loads((root / ("b" * 24 + ".json")).read_text())["status"] == "QUEUED"
 
 
+def test_stale_readonly_recovery_is_bounded_and_preserves_terminal_requests(tmp_path):
+    root = tmp_path / "requests"
+    root.mkdir()
+    base = mon.agent_request({"incident_id": "a" * 24, "at": NOW.isoformat(), "robot": "V20_SHALLOW",
+                              "kind": "FAULT", "code": "FAULT_FINAM", "evidence": {}})
+    stale = dict(base, status="RUNNING", phase="PREPARING", attempt_count=3)
+    mon.atomic_json(root / ("a" * 24 + ".json"), stale)
+    terminals = {}
+    for index, status in enumerate(("COMPLETED", "CANCELLED", "FAILED"), start=1):
+        request_id = "a" * 23 + str(index)
+        value = dict(base, request_id=request_id, incident_id=request_id,
+                     status=status, phase=None, finished_at=NOW.isoformat())
+        terminals[request_id] = value
+        mon.atomic_json(root / (request_id + ".json"), value)
+    assert worker.recover_stale(root) == ["a" * 24]
+    recovered = mon.read_json(root / ("a" * 24 + ".json"))
+    assert recovered["status"] == "FAILED" and recovered["failure"] == "RESTART_ATTEMPTS_EXHAUSTED"
+    assert recovered["next_retry_at"] is None
+    for request_id, original in terminals.items():
+        assert mon.read_json(root / (request_id + ".json")) == original
+
+
+def test_worker_preflight_failure_is_safe_terminal_and_never_reaches_source_or_kimi(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    monkeypatch.setattr(worker, "prepare_incident",
+                        lambda *args: (_ for _ in ()).throw(ValueError("ENGINEERING_PROVISION_REQUIRED")))
+    calls = []
+    monkeypatch.setattr(worker, "prepare_source", lambda *args: calls.append("source"))
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: calls.append("kimi"))
+    request_path = request(tmp_path)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "FAILED" and result["failure"] == "ENGINEERING_PROVISION_REQUIRED"
+    document = mon.read_json(request_path)
+    assert document["attempt_count"] == 1 and document["failure_phase"] == "PREPARING"
+    assert document["next_retry_at"] is None and document["finished_at"]
+    assert calls == []
+    second = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert second["result"] == "AGENT_QUEUE_EMPTY" and calls == []
+
+
+def test_worker_transient_preflight_failure_has_at_most_three_attempts(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    monkeypatch.setattr(worker, "prepare_incident",
+                        lambda *args: (_ for _ in ()).throw(TimeoutError("temporary provisioning transport")))
+    calls = []
+    monkeypatch.setattr(worker, "prepare_source", lambda *args: calls.append("source"))
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: calls.append("kimi"))
+    request_path = request(tmp_path)
+    for expected_attempt in (1, 2, 3):
+        document = mon.read_json(request_path)
+        if expected_attempt > 1:
+            document["next_retry_at"] = NOW.isoformat()
+            mon.atomic_json(request_path, document)
+        result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                                   activation_file(tmp_path), request_path.parent, enforce_paths=False)
+        document = mon.read_json(request_path)
+        assert document["attempt_count"] == expected_attempt
+        assert document["failure"] == "TimeoutError" and document["failure_phase"] == "PREPARING"
+        if expected_attempt < 3:
+            assert result["result"] == "QUEUED" and document["phase"] == "RETRY_WAIT"
+            assert datetime.fromisoformat(document["next_retry_at"]) > datetime.now(timezone.utc)
+        else:
+            assert result["result"] == "FAILED" and document["phase"] == "PREPARING"
+            assert document["next_retry_at"] is None
+    final = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                              activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert final["result"] == "AGENT_QUEUE_EMPTY" and calls == []
+
+
+@pytest.mark.parametrize("phase", ["KIMI_STARTED", "PR_VERIFY"])
+def test_worker_never_retries_unknown_model_or_publication_outcome(tmp_path, monkeypatch, phase):
+    mock_worker(monkeypatch)
+    calls = []
+    if phase == "KIMI_STARTED":
+        monkeypatch.setattr(worker, "sandbox_command",
+                            lambda *args: (_ for _ in ()).throw(TimeoutError("model outcome unknown")))
+    else:
+        monkeypatch.setattr(worker, "sandbox_command",
+                            lambda *args: {"code": 0, "stdout": b"PR_REQUEST_READY", "stderr": b""})
+        def publish(*args, **kwargs):
+            calls.append("publish")
+            raise ConnectionError("publication outcome unknown")
+        monkeypatch.setattr(worker, "publish_incident", publish)
+    request_path = request(tmp_path)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "FAILED"
+    document = mon.read_json(request_path)
+    assert document["failure_phase"] == phase and document["next_retry_at"] is None
+    assert document["failure"] in ("TimeoutError", "ConnectionError")
+    assert document["attempt_count"] == 1
+    assert calls == (["publish"] if phase == "PR_VERIFY" else [])
+    again = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                              activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert again["result"] == "AGENT_QUEUE_EMPTY"
+    assert calls == (["publish"] if phase == "PR_VERIFY" else [])
+
+
+def test_cancel_pending_prevents_preflight_and_model_launch(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    request_path = request(tmp_path)
+    pending = request_path.parent / "cancel-pending"
+    pending.mkdir()
+    mon.atomic_json(pending / request_path.name,
+                    {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
+                     "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
+    monkeypatch.setattr(worker, "prepare_incident",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("cancelled incident must not provision")))
+    monkeypatch.setattr(worker, "sandbox_command",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("cancelled incident must not launch Kimi")))
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "AGENT_QUEUE_EMPTY"
+    assert mon.read_json(request_path)["status"] == "CANCELLED"
+    assert not (pending / request_path.name).exists()
+
+
+def test_stale_cancel_is_terminal_before_retry_limit_without_preflight_or_kimi(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    request_path = request(tmp_path)
+    stale = mon.read_json(request_path)
+    stale.update(status="RUNNING", phase="PREPARING", attempt_count=3, started_at=NOW.isoformat())
+    mon.atomic_json(request_path, stale)
+    pending = request_path.parent / "cancel-pending"
+    pending.mkdir()
+    mon.atomic_json(pending / request_path.name,
+                    {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
+                     "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
+    monkeypatch.setattr(worker, "prepare_incident",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("cancel must precede preflight")))
+    monkeypatch.setattr(worker, "sandbox_command",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("cancel must precede Kimi")))
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "AGENT_QUEUE_EMPTY"
+    document = mon.read_json(request_path)
+    assert document["status"] == "CANCELLED" and document["failure"] == "CANCELLED_BY_RECOVERY"
+    assert document["attempt_count"] == 3 and not (pending / request_path.name).exists()
+
+
 def test_worker_completes_pr_through_host_publisher(tmp_path, monkeypatch):
     mock_worker(monkeypatch)
     outputs = []
@@ -173,7 +315,7 @@ def test_worker_requires_explicit_publish_readiness(tmp_path, monkeypatch):
     monkeypatch.setattr(worker, "publish_incident", lambda *args: (_ for _ in ()).throw(AssertionError("no PR expected")))
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
-    assert result["result"] == "FAILED" and result["failure"] == "ValueError"
+    assert result["result"] == "FAILED" and result["failure"] == "AGENT_RESULT_INCOMPLETE"
 
 
 def test_pr_identity_mismatch_is_rejected_before_ci(tmp_path, monkeypatch):
@@ -252,17 +394,85 @@ def test_prepare_incident_rejects_junction_before_any_grant(tmp_path):
         worker.prepare_incident(policy(tmp_path), junction, "a" * 24)
 
 
-def test_prepare_incident_valid_path_invokes_icacls_without_name_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "package_sid", lambda profile: "S-1-15-2-1-2-3-4")
+def test_prepare_incident_valid_path_only_validates_existing_acl(tmp_path, monkeypatch):
     calls = []
-    class Result:
-        returncode = 0
-    monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: calls.append(args) or Result())
+    def sid(profile, *, create=True):
+        assert create is False
+        return "S-1-15-2-1-2-3-4"
+    monkeypatch.setattr(worker, "package_sid", sid)
+    monkeypatch.setattr(worker, "validate_incident_acl",
+                        lambda path, value, rights: calls.append((Path(path), value, rights)))
+    monkeypatch.setattr(worker.subprocess, "run",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("worker must not invoke icacls")))
     incident = tmp_path / "incidents" / ("a" * 24)
     incident.mkdir(parents=True)
     value = worker.prepare_incident(policy(tmp_path), incident, "a" * 24)
     assert value["appcontainer"].endswith("a" * 24)
-    assert calls
+    assert len(calls) == 4
+    assert calls[0][0] == incident and calls[0][2] == "FullControl"
+    assert calls[1][0] == tmp_path / "home" and calls[1][2] == "FullControl"
+    assert calls[2][2] == calls[3][2] == "ReadAndExecute"
+
+
+def test_validate_incident_acl_distinguishes_missing_denied_and_read_failure(tmp_path, monkeypatch):
+    class Result:
+        def __init__(self, output="", code=0):
+            self.stdout, self.returncode = output, code
+    monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: Result("OK\n"))
+    worker.validate_incident_acl(tmp_path, "S-1-15-2-1-2-3-4", "ReadAndExecute")
+    for output, code, expected in (("MISSING\n", 0, "ENGINEERING_PROVISION_REQUIRED"),
+                                   ("DENIED\n", 0, "ENGINEERING_ACL_DENIED"),
+                                   ("", 1, "ENGINEERING_ACL_VALIDATION_FAILED")):
+        monkeypatch.setattr(worker.subprocess, "run", lambda *args, _output=output, _code=code, **kwargs: Result(_output, _code))
+        with pytest.raises(ValueError, match=expected):
+            worker.validate_incident_acl(tmp_path, "S-1-15-2-1-2-3-4", "ReadAndExecute")
+
+
+def test_provision_incident_creates_home_and_reports_safe_grant_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "package_sid", lambda profile: "S-1-15-2-1-2-3-4")
+    calls = []
+    class Result:
+        returncode = 0
+    monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: calls.append(args[0]) or Result())
+    incident = tmp_path / "incidents" / ("a" * 24)
+    worker.provision_incident(policy(tmp_path), incident, "a" * 24)
+    assert incident.is_dir() and (tmp_path / "home").is_dir()
+    assert len(calls) == 4
+    assert all(command[0] == "icacls.exe" and command[2] == "/grant:r" for command in calls)
+    monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: type("Result", (), {"returncode": 5})())
+    with pytest.raises(worker.ProvisionError) as failure:
+        worker.provision_incident(policy(tmp_path), incident, "a" * 24)
+    assert failure.value.target == "INCIDENT" and failure.value.return_code == 5
+    assert str(failure.value) == "ENGINEERING_ACL_GRANT_FAILED"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PowerShell ACL predicate is Windows-specific")
+def test_validate_incident_acl_requires_inheritance_with_synthetic_acl(tmp_path, monkeypatch):
+    original = subprocess.run
+    inheritance = "None"
+    acl = "$acl=[pscustomobject]@{Access=@([pscustomobject]@{IdentityReference='S-1-15-2-1-2-3-4';FileSystemRights='FullControl';InheritanceFlags='" + inheritance + "';AccessControlType='Allow'})};"
+    target = tmp_path / "directory"
+    def fake(*args, **kwargs):
+        arguments = list(args[0])
+        arguments[-1] = arguments[-1].replace("$acl=Get-Acl -LiteralPath '" + str(target) + "'", acl)
+        return original(arguments, *args[1:], **kwargs)
+    monkeypatch.setattr(worker.subprocess, "run", fake)
+    with pytest.raises(ValueError, match="ENGINEERING_PROVISION_REQUIRED"):
+        worker.validate_incident_acl(target, "S-1-15-2-1-2-3-4", "FullControl")
+    inheritance = "ContainerInherit,ObjectInherit"
+    acl = "$acl=[pscustomobject]@{Access=@([pscustomobject]@{IdentityReference='S-1-15-2-1-2-3-4';FileSystemRights='FullControl';InheritanceFlags='" + inheritance + "';AccessControlType='Allow'})};"
+    assert worker.validate_incident_acl(target, "S-1-15-2-1-2-3-4", "FullControl") is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows NTFS junction required")
+def test_ensure_directory_rejects_junction_before_creating_child(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    junction = tmp_path / "incidents"
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(real)], check=True, capture_output=True)
+    with pytest.raises(ValueError, match="ENGINEERING_INCIDENT_REPARSE"):
+        worker.ensure_directory(junction / ("a" * 24), junction)
+    assert list(real.iterdir()) == []
 
 
 def test_scrub_environment_keeps_host_and_drops_github_credentials(tmp_path, monkeypatch):

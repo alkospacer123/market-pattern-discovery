@@ -1,5 +1,5 @@
 """One-shot durable queue worker for the AppContainer engineering agent."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -192,21 +192,94 @@ def assert_no_reparse(path, boundary):
         current = current.parent
 
 
-def prepare_incident(policy, incident, request_id):
-    assert_no_reparse(incident, policy["work_root"])
+class ProvisionError(ValueError):
+    def __init__(self, target, return_code):
+        super().__init__("ENGINEERING_ACL_GRANT_FAILED")
+        self.target = target
+        self.return_code = return_code
+
+
+def incident_profile(policy, request_id):
     profile = policy["appcontainer"] + "." + request_id
     if len(profile) > 64:
         raise ValueError("ENGINEERING_PROFILE_NAME_INVALID")
-    sid = package_sid(profile)
-    for path, rights in ((incident, "F"), (Path(policy["agent_home"]), "F"),
-                         (Path(policy["kimi_executable"]).parents[1], "RX"),
-                         (Path(__file__).parent, "RX")):
+    return profile
+
+
+def incident_acl_targets(policy, incident):
+    return (("INCIDENT", Path(incident), "F"),
+            ("AGENT_HOME", Path(policy["agent_home"]), "F"),
+            ("TOOLS", Path(policy["kimi_executable"]).parents[1], "RX"),
+            ("AUTONOMOUS", Path(__file__).parent, "RX"))
+
+
+def provision_incident(policy, incident, request_id):
+    incident = ensure_directory(incident, policy["work_root"])
+    ensure_directory(policy["agent_home"], Path(policy["agent_home"]).parent)
+    sid = package_sid(incident_profile(policy, request_id))
+    for target, path, rights in incident_acl_targets(policy, incident):
+        assert_no_reparse(path, Path(path.anchor))
         result = subprocess.run(["icacls.exe", str(path), "/grant:r", f"*{sid}:(OI)(CI){rights}"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 timeout=30, check=False)
         if result.returncode != 0:
-            raise ValueError("ENGINEERING_ACL_GRANT_FAILED")
-    return dict(policy, appcontainer=profile)
+            raise ProvisionError(target, result.returncode)
+
+
+def validate_incident_acl(path, sid, rights):
+    def literal(value):
+        return "'" + str(value).replace("'", "''") + "'"
+    command = (
+        "$ErrorActionPreference='Stop';"
+        "$acl=Get-Acl -LiteralPath " + literal(path) + ";"
+        "$required=[Security.AccessControl.FileSystemRights]" + literal(rights) + ";"
+        "$inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit';"
+        "$allowed=$false;"
+        "foreach($entry in @($acl.Access)){"
+        "if([string]$entry.IdentityReference -ne " + literal(sid) + "){continue};"
+        "$actual=[Security.AccessControl.FileSystemRights]$entry.FileSystemRights;"
+        "if($entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny "
+        "-and ($actual -band $required)){ 'DENIED';exit 0 };"
+        "if($entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow "
+        "-and ($actual -band $required) -eq $required "
+        "-and ($entry.InheritanceFlags -band $inherit) -eq $inherit){$allowed=$true}"
+        "};"
+        "if($allowed){'OK'}else{'MISSING'}")
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError("ENGINEERING_ACL_VALIDATION_FAILED") from error
+    if result.returncode != 0:
+        raise ValueError("ENGINEERING_ACL_VALIDATION_FAILED")
+    if result.stdout.strip() == "DENIED":
+        raise ValueError("ENGINEERING_ACL_DENIED")
+    if result.stdout.strip() != "OK":
+        raise ValueError("ENGINEERING_PROVISION_REQUIRED")
+
+
+def ensure_directory(path, boundary):
+    path, boundary = Path(path), Path(boundary)
+    if boundary != path and boundary not in path.parents:
+        raise ValueError("ENGINEERING_INCIDENT_OUTSIDE_WORK_ROOT")
+    existing = path
+    while not existing.exists():
+        if existing == existing.parent:
+            raise ValueError("ENGINEERING_DIRECTORY_ROOT_INVALID")
+        existing = existing.parent
+    assert_no_reparse(existing, Path(path.anchor))
+    path.mkdir(parents=True, exist_ok=True)
+    assert_no_reparse(path, boundary)
+    return path
+
+
+def prepare_incident(policy, incident, request_id):
+    assert_no_reparse(incident, policy["work_root"])
+    sid = package_sid(incident_profile(policy, request_id), create=False)
+    for _, path, rights in incident_acl_targets(policy, incident):
+        validate_incident_acl(path, sid, "FullControl" if rights == "F" else "ReadAndExecute")
+    return dict(policy, appcontainer=incident_profile(policy, request_id))
 
 
 def sandbox_command(policy, incident, executable, arguments, timeout, name, *, max_working_bytes=None,
@@ -311,6 +384,43 @@ def result_of(request):
             "pr_verified": request.get("pr_verified", False)}
 
 
+MAX_ATTEMPTS = 3
+RETRY_SECONDS = 300
+
+
+def safe_failure(error):
+    text = str(error)
+    if re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", text):
+        return text
+    name = type(error).__name__
+    return name if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,99}", name) else "ENGINEERING_FAILURE"
+
+
+def attempt_count(request):
+    value = request.get("attempt_count", 0)
+    return value if type(value) is int and value >= 0 else 0
+
+
+def record_failure(request, error, *, retry=False):
+    now = datetime.now(timezone.utc)
+    request["failure"] = safe_failure(error)
+    request["failure_phase"] = request.get("phase") or "UNKNOWN"
+    request["failure_at"] = now.isoformat()
+    request["next_retry_at"] = None
+    request.pop("finished_at", None)
+    if isinstance(error, ProvisionError):
+        request["failure_return_code"] = error.return_code
+        request["failure_target"] = error.target
+    if retry and attempt_count(request) < MAX_ATTEMPTS:
+        request["status"] = "QUEUED"
+        request["phase"] = "RETRY_WAIT"
+        request["next_retry_at"] = (now + timedelta(seconds=RETRY_SECONDS)).isoformat()
+    else:
+        request["status"] = "FAILED"
+        request["finished_at"] = now.isoformat()
+    return request
+
+
 def recover_stale(requests_root):
     recovered = []
     with cancel_gate(requests_root) as acquired:
@@ -321,12 +431,12 @@ def recover_stale(requests_root):
             if value.get("status") != "RUNNING":
                 continue
             if value.get("phase") in ("PREPARING", "GITHUB_VERIFY"):
-                value["status"] = "QUEUED"
-                value["phase"] = None
+                error = ValueError("RESTART_RETRY_REQUIRED")
+                if attempt_count(value) >= MAX_ATTEMPTS:
+                    error = ValueError("RESTART_ATTEMPTS_EXHAUSTED")
+                record_failure(value, error, retry=True)
             else:
-                value["status"] = "FAILED"
-                value["failure"] = "RESTART_OUTCOME_UNKNOWN"
-                value["finished_at"] = utc_now()
+                record_failure(value, ValueError("RESTART_OUTCOME_UNKNOWN"))
             atomic_json(path, value)
             recovered.append(value["request_id"])
     return recovered
@@ -406,6 +516,7 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
             return {"result": "AGENT_BUSY"}
         policy = load_policy(policy_path, enforce_paths=enforce_paths)
         validate_activation(activation_path, Path(__file__).parent)
+        apply_cancel_pending(requests_root, finish_running=True)
         recovered = recover_stale(requests_root)
         apply_cancel_pending(requests_root)
         candidates = []
@@ -430,6 +541,10 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                     continue
                 request["status"] = "RUNNING"
                 request["phase"] = "PREPARING"
+                request["attempt_count"] = attempt_count(request) + 1
+                for key in ("failure", "failure_phase", "failure_at", "failure_return_code",
+                            "failure_target", "next_retry_at", "finished_at"):
+                    request.pop(key, None)
                 request["started_at"] = utc_now()
                 atomic_json(path, request)
                 selected = path, request
@@ -438,10 +553,10 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
             return {"result": "AGENT_QUEUE_EMPTY", "recovered": recovered}
         path, request = selected
         incident = Path(policy["work_root"]) / request["request_id"]
-        incident.mkdir(parents=True, exist_ok=True)
-        incident_policy = prepare_incident(policy, incident, request["request_id"])
-        incident_policy["environment"] = scrub_environment(policy, incident)
         try:
+            ensure_directory(incident, policy["work_root"])
+            incident_policy = prepare_incident(policy, incident, request["request_id"])
+            incident_policy["environment"] = scrub_environment(policy, incident)
             request = advance_phase(requests_root, path, "PREPARING", "GITHUB_VERIFY")
             if request["status"] != "RUNNING":
                 return result_of(request)
@@ -503,9 +618,9 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 if marker.exists():
                     request = apply_cancel_marker(requests_root, marker, finish_running=True)
                 elif request.get("status") != "CANCELLED":
-                    request["status"] = "FAILED"
-                    request["failure"] = type(error).__name__
-                    request["finished_at"] = utc_now()
+                    transient = (request.get("phase") in ("PREPARING", "GITHUB_VERIFY")
+                                 and isinstance(error, (subprocess.TimeoutExpired, TimeoutError, ConnectionError)))
+                    record_failure(request, error, retry=transient)
                     atomic_json(path, request)
                 return result_of(request)
 
