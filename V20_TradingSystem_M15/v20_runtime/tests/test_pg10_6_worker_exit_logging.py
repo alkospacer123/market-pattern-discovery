@@ -100,6 +100,7 @@ class WorkerExitLoggingTests(unittest.TestCase):
             wrapper_path = root / "invoke-fixture.ps1"
             wrapper_path.write_bytes(WRAPPER.encode())
             env = dict(os.environ, SYNTHETIC_WORKER_BEHAVIOR=behavior)
+            env["PSModulePath"] = r"C:\Windows\System32\WindowsPowerShell\v1.0\Modules"
             env.pop("SYNTHETIC_SKIP_APPROVAL", None)
             diagnostic = logs / "worker-exit.jsonl"
             if prepare is not None:
