@@ -544,3 +544,9 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 
 - **Pin-only scope:** CC controller допускает новый V20 launcher blob `39ce25658c39eb017a4ffdca1fcd304f3609a592`; controller `90a3fa9a1fc305859ba42bcc72bc5f9dfa4295ee`, admin pin/blob `780523dcfa1fdfad509653088863f5a118e888f1`. Прежние OLD и актуальные CC-02/manual/exporter/monitor identities сохранены. CC command logic, autonomous agent и activation не изменялись.
 - **Evidence/граница:** общий V20 release **8/8 PASS**, nested DERIVED **47/47**. Локальный CC pytest отсутствует; targeted CC проверка оставлена exact-head CI без установки зависимостей. Merge/install/restart/ARM/HALT/RECOVER не выполнялись. READONLY robot/install gate и граница UNKNOWN ночной первопричины зафиксированы в V20 STATUS/JOURNAL.
+
+
+### 09.12.2026 — BASE+16 installed pins и ARM/LIVE closeout (Kimi Code)
+
+- **Installed:** PR #659 MERGED, MAIN `e548dacaee7fe3f5d23e87af373607d49cc4add5`. Launcher `39ce25658c39eb017a4ffdca1fcd304f3609a592`, CC controller `90a3fa9a1fc305859ba42bcc72bc5f9dfa4295ee`, admin `780523dcfa1fdfad509653088863f5a118e888f1` совпадают с принятым manifest. Transaction `c9f9820f64fe455ab0066a2564ab462b=COMPLETED`; CC-02/manual/exporter/monitor identities, command logic и activation сохранены.
+- **LIVE:** один разрешённый stock ARM 3/3 выполнен без перезапуска работающих Tasks. Shallow/OBV/Inside Running/ARMED, свежие `WAIT_NEXT_M15_OPEN`, `v20_08_5_check=PASS_3_OF_3`; CC health/root HTTP 200/200. Новая точка PG10.7 `2026-12-09T07:30:07.6329175Z`; подробности backups и FINAM/SQLite — V20 STATUS/JOURNAL. Дополнительная разработка и повторные тесты не выполнялись.
