@@ -166,6 +166,7 @@ jobs:
               'V20_TradingSystem_M15/v20_runtime/tests/test_finam_live.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_margin_after_protect3.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_release.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_6_worker_exit_logging.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_3_flat_recovery.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_linked_sltp.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_overnight_session.py',
@@ -211,7 +212,7 @@ jobs:
           assert len(pg10_4_overnight_paths)==16 and pg10_4_overnight_paths<=pg10_2_paths
           assert len(pg10_4_cc_pins)==3 and pg10_4_cc_pins<=active_source
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
-          assert len(pg10_2_paths)==77
+          assert len(pg10_2_paths)==78
           workflows={
               '.github/workflows/controlcenter-cc03-windows-native.yml',
               '.github/workflows/controlcenter-docs-only.yml',

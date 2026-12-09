@@ -176,8 +176,25 @@ def raw_git_blob(path, cwd):
         cwd=cwd, text=True).strip()
 
 
+def launcher_without_worker_exit_logging(data):
+    data = data.replace(
+        b"# run failures: bounded worker-exit.jsonl with safe metadata, separate from live-m15.jsonl.\n",
+        b"")
+    start = data.index(
+        b"$instance=Join-Path $root ('robots\\'+$robot.Substring(4))\n$workerExitLog")
+    end = data.index(b"need ($env:OS -eq 'Windows_NT'", start)
+    data = data[:start] + data[end:]
+    start = data.index(
+        b"    try {\n        $ErrorActionPreference='Continue'\n        & $python @params")
+    end = data.index(b"} finally {\n    $env:PYTHONPATH=$oldPath", start)
+    return (data[:start]
+            + b"    & $python @params\n    need ($LASTEXITCODE -eq 0) 'V20_LIVE_MODULE_RETURNED_FAIL'\n"
+            + data[end:])
+
+
 def old_launcher_bytes():
-    data = canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1")
+    data = launcher_without_worker_exit_logging(
+        canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1"))
     replacements = (
         (b"# PG10.2 shared isolated DPAPI launcher",
          b"# V20-08.4 shared isolated DPAPI launcher"),
@@ -235,7 +252,8 @@ def base12_installed_bytes(manifest, work):
         elif source == "V20_TradingSystem_M15/v20_runtime/finam_execution.py":
             data = derived13[row["package_path"]]
         elif row["role"] == "LAUNCHER":
-            data = canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1").replace(
+            data = launcher_without_worker_exit_logging(
+                canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1")).replace(
                 b"acd4a2748d6a698ca2c88762375c87325eaddc96",
                 b"bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5").replace(
                 b"6e6443369f90686d98ebedb8d36d49022e0f100c",
@@ -255,11 +273,14 @@ def base12_installed_bytes(manifest, work):
             assert identities(data)[1] == "83cc20df33abadf0895bb42bf9508de8ab45c08e"
         elif row["role"] == "CC_ADMIN":
             data = canonical(ROOT / row["package_path"]).replace(
-                b"bde1b3e0532977aaf139f885b7be1504c4298164",
+                b"90a3fa9a1fc305859ba42bcc72bc5f9dfa4295ee",
                 b"62635924eafce66313f1020ecf1258c23c3e44f4")
             assert identities(data)[1] == "7d324a3fdec616e6050aed3a7d3b5c24ee9f9c8f"
         elif row["role"] == "CC_CONTROLLER":
             data = canonical(ROOT / row["package_path"]).replace(
+                b"# Known launcher blobs retain the pinned worker contract; BASE+16 adds safe exit diagnostics.",
+                b"# Known launcher blobs: reviewed changes affect only pinned finam_live.py / finam_execution.py hashes.").replace(
+                b",\n '39ce25658c39eb017a4ffdca1fcd304f3609a592'", b"").replace(
                 b",\n 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'", b"").replace(
                 b",\n 'a1c867e79e96cfd0804ca38b199774ac4a9261cf'", b"").replace(
                 b"pin $operator '9b8c9f1fd317e908b503f1abb86aead7b78c7aa9'",
