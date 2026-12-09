@@ -453,7 +453,8 @@ def test_worker_uses_oldest_due_request_and_never_reuses_workspace(tmp_path, mon
 
 
 @pytest.mark.parametrize("failure", [None, "runtime", "timeout", "timeout-host", "disk",
-                                     "tokens", "git-crash", "git-helper", "host"])
+                                     "tokens", "helper", "system", "gh-config", "host", "source",
+                                     "kimi-no-write", "kimi-wrong-write", "kimi-exception"])
 def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monkeypatch, failure):
     from autonomous import verify_isolation as verifier
     value = policy(tmp_path)
@@ -470,13 +471,28 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
         return {"upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True}
     monkeypatch.setattr(verifier, "verify_host_github", host)
     monkeypatch.setattr(verifier, "verify_publisher_guard", lambda policy: True)
-    monkeypatch.setattr(verifier, "prepare_source", lambda *args: {"upstream_main": "1" * 40})
+    def prepare_source(policy, incident, request):
+        (incident / "source").mkdir()
+        (incident / "source" / "AGENTS.md").write_text("synthetic pinned source", encoding="ascii")
+        return {"upstream_main": "1" * 40}
+    monkeypatch.setattr(verifier, "prepare_source", prepare_source)
     monkeypatch.setattr(verifier, "_directory_size", lambda path: 0)
     monkeypatch.setenv("SYSTEMROOT", "C:/Windows")
     monkeypatch.setattr(verifier.subprocess, "run", lambda *args, **kwargs: type("Result", (), {
         "stdout": "ABSENT", "returncode": 1 if failure == "timeout-host" else 0})())
+    def python_probe(arguments, environment=None):
+        import contextlib
+        import io
+        output = io.StringIO()
+        with monkeypatch.context() as m, contextlib.redirect_stdout(output):
+            m.setattr(sys, "argv", ["-c", *arguments[4:]])
+            if environment is not None:
+                m.setattr(os, "environ", environment)
+            exec(compile(arguments[3], "<python-probe>", "exec"), {})
+        return output.getvalue().encode()
     def sandbox(policy, incident, executable, arguments, timeout, name, **kwargs):
         calls.append(name)
+        assert executable == policy["kimi_executable" if name == "kimi-smoke" else "python_executable"]
         code, stdout = 0, b""
         if name == "runtime-probe":
             stdout = json.dumps({"runtime_read_allowed": failure == "runtime",
@@ -499,15 +515,30 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
                 Path(arguments[4]).write_text("123")
             code = 124
         elif name == "github-token-probe":
-            compile(arguments[3], "<credential-probe>", "exec")
-            stdout = json.dumps({"tokens_absent": True, "config_empty": failure != "tokens",
-                                 "system_config_disabled": True}).encode()
-        elif name == "git-no-credentials":
-            code = 1 if failure == "git-crash" else 0
-            stdout = b"credential.helper manager\n" if failure == "git-helper" else b"credential.helper \n"
+            empty, gitconfig = map(Path, arguments[4:])
+            empty.mkdir()
+            if failure == "gh-config":
+                (empty / "synthetic-config").write_text("not empty")
+            gitconfig.write_text("[credential]\n    helper =" + (" manager" if failure == "helper" else "") + "\n")
+            environment = {"GH_CONFIG_DIR": str(empty), "GIT_CONFIG_GLOBAL": str(gitconfig),
+                           "GIT_CONFIG_NOSYSTEM": "1"}
+            if failure == "tokens":
+                environment["GH_TOKEN"] = "synthetic-test-token"
+            if failure == "system":
+                environment["GIT_CONFIG_COUNT"] = "1"
+            stdout = python_probe(arguments, environment)
         elif name == "source-smoke":
-            stdout = ("1" * 40 + "\n").encode()
+            stdout = python_probe(arguments)
+            if failure == "source":
+                stdout = b"wrong source hash\n"
         elif name == "kimi-smoke":
+            assert "Do not use Git" in arguments[-1]
+            if failure == "kimi-exception":
+                raise OSError("private detail")
+            marker = next((incident / "source").glob(".cc-smoke-*-in"))
+            if failure != "kimi-no-write":
+                output = marker.with_name(marker.name[:-3] + "-out")
+                output.write_bytes(b"wrong" if failure == "kimi-wrong-write" else marker.read_bytes())
             stdout = b"CC_AGENT_SMOKE_OK"
         else:
             raise AssertionError(name)
@@ -515,14 +546,18 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
     monkeypatch.setattr(verifier, "sandbox_command", sandbox)
     result = verifier.verify(policy_path)
     assert result["approved"] is (failure is None)
-    assert calls.count("kimi-smoke") == int(failure is None)
-    assert calls.count("source-smoke") == int(failure is None)
+    model_cases = (None, "kimi-no-write", "kimi-wrong-write", "kimi-exception")
+    assert calls.count("kimi-smoke") == int(failure in model_cases)
+    assert calls.count("source-smoke") == int(failure in (*model_cases, "source"))
     assert "github-denied" not in calls
     assert not list((tmp_path / "home").glob("activation-probe-*-direct.bin"))
     assert not (tmp_path / "activation.json").exists()
     if failure == "host":
         assert result["error_code"] == "GITHUB_HOST_UNAVAILABLE_USER"
         assert result["isolation_checks"]["engineering_write_allowed"] is True
+    if failure == "kimi-exception":
+        assert result["error_code"] == "OSError"
+        assert result["isolation_checks"]["gh_smoke"] is True
 
 
 def test_verifier_cli_emits_safe_failure_without_raw_exception(monkeypatch, capsys):

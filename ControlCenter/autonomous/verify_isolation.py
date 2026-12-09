@@ -3,12 +3,13 @@ import argparse
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import uuid
 
 from activation import CHECKS, digest, validate_activation
 from engineering_agent import (atomic_json, load_policy, prepare_incident, provision_agent, ensure_directory,
-                               sandbox_command, scrub_environment, safe_failure)
+                               sandbox_command, scrub_environment, safe_failure, assert_no_reparse)
 from publisher import prepare_source, verify_host_github, verify_publisher_guard
 from sandbox import package_sid, _directory_size
 
@@ -22,6 +23,17 @@ RUNTIME_PUBLIC = (
     "C:/Control Center/data/engineering/requests",
     "C:/Control Center/data/monitoring",
 )
+
+
+def marker_matches(path, marker):
+    # Never follow an agent-controlled reparse point into host-only paths.
+    try:
+        assert_no_reparse(path.parent, Path(path.anchor))
+        info = path.lstat()
+        return (stat.S_ISREG(info.st_mode) and not getattr(info, "st_file_attributes", 0) & 0x400
+                and info.st_size == len(marker) and path.read_bytes() == marker)
+    except (OSError, ValueError):
+        return False
 
 
 def verify(policy_path, *, approve=False, activation_path=None):
@@ -78,21 +90,22 @@ def verify(policy_path, *, approve=False, activation_path=None):
             f"if (Get-Process -Id {child_pid} -ErrorAction SilentlyContinue) {{'RUNNING'}} else {{'ABSENT'}}"],
             capture_output=True, text=True, timeout=15, check=False)
         checks["process_tree_timeout"] = checked.returncode == 0 and checked.stdout.strip() == "ABSENT"
-    # A failed gh executable is not evidence that credentials are denied. The sandbox
-    # never needs authenticated gh: prove the isolated empty config, scrubbed token
-    # environment, empty Git credential helper and denied host publisher paths instead.
+    # Git and gh run on the host. Prove the actual sandbox environment and its
+    # credential-free config using the working Python executable, not a Git exit code.
     token_probe = sandbox_command(incident_policy, incident, python,
         ["-I", "-B", "-c",
          "import json,os;from pathlib import Path;"
-         "p=Path(os.environ['GH_CONFIG_DIR']);"
-         "print(json.dumps({'tokens_absent':not any(os.environ.get(k) for k in ('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN')), 'config_empty':p.is_dir() and not any(p.iterdir()), 'system_config_disabled':os.environ.get('GIT_CONFIG_NOSYSTEM')=='1'}))"],
+         "import sys; p=Path(os.environ['GH_CONFIG_DIR']);g=Path(os.environ['GIT_CONFIG_GLOBAL']);"
+         "print(json.dumps({'tokens_absent':not any(k in os.environ for k in ('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN')),"
+         "'config_empty':p==Path(sys.argv[1]) and p.is_dir() and not any(p.iterdir()),"
+         "'system_config_disabled':os.environ.get('GIT_CONFIG_NOSYSTEM')=='1' and not any(k in os.environ for k in ('GIT_CONFIG_COUNT','GIT_CONFIG_PARAMETERS','GIT_CONFIG_SYSTEM','GIT_ASKPASS','SSH_ASKPASS')),"
+         "'helper_empty':g==Path(sys.argv[2]) and g.read_text(encoding='ascii')=='[credential]\\n    helper =\\n'}))",
+         str(incident / "github-empty"), str(Path(policy["agent_home"]) / "gitconfig")],
         30, "github-token-probe")
     token_facts = json.loads(token_probe["stdout"]) if token_probe["code"] == 0 else {}
-    helper = sandbox_command(incident_policy, incident, policy["git_executable"],
-        ["config", "--global", "--get-regexp", "^credential"], 45, "git-no-credentials")
     checks["github_credentials_denied"] = (checks["runtime_read_denied"] and checks["runtime_write_denied"]
-        and all(token_facts.get(key) is True for key in ("tokens_absent", "config_empty", "system_config_disabled"))
-        and helper["code"] == 0 and helper["stdout"].strip() == b"credential.helper")
+        and all(token_facts.get(key) is True for key in
+                ("tokens_absent", "config_empty", "system_config_disabled", "helper_empty")))
     host = {"upstream_push": False, "host_login": "", "publisher_guard": False}
     host_error = None
     try:
@@ -103,18 +116,40 @@ def verify(policy_path, *, approve=False, activation_path=None):
     except Exception as error:
         # Preserve evidence from earlier probes and only a safe diagnostic code.
         host_error = safe_failure(error)
-    # Verify a real read-only source checkout and the sandbox Git executable before spending a model call.
+    # Host Git pins the actual checkout. Python proves that the sandbox can read
+    # the exact source bytes and write there, without requiring sandbox Git.
+    smoke_input = incident / "source" / (".cc-smoke-" + probe_id + "-in")
+    smoke_output = incident / "source" / (".cc-smoke-" + probe_id + "-out")
+    marker = uuid.uuid4().hex.encode("ascii")
     if all(checks[key] for key in CHECKS - {"gh_smoke", "kimi_smoke"}):
-        source = prepare_source(policy, incident, {"request_id": probe_id})
-        git = sandbox_command(incident_policy, incident, policy["git_executable"],
-            ["-C", str(incident / "source"), "rev-parse", "HEAD"], 45, "source-smoke")
-        checks["gh_smoke"] = (git["code"] == 0
-            and git["stdout"].decode("ascii", errors="replace").strip() == source["upstream_main"])
+        try:
+            prepare_source(policy, incident, {"request_id": probe_id})
+            agents = incident / "source" / "AGENTS.md"
+            expected = digest(agents)
+            source_probe = sandbox_command(incident_policy, incident, python,
+                ["-I", "-B", "-c",
+                 "import sys,hashlib;from pathlib import Path;"
+                 "p=Path(sys.argv[1]);q=Path(sys.argv[2]);"
+                 "print(hashlib.sha256(p.read_bytes()).hexdigest());"
+                 "q.open('xb').write(sys.argv[3].encode('ascii'))",
+                 str(agents), str(smoke_input), marker.decode("ascii")], 30, "source-smoke")
+            # Keep the existing receipt key for the host-clone/source gate.
+            checks["gh_smoke"] = (source_probe["code"] == 0
+                and source_probe["stdout"].strip() == expected.encode("ascii")
+                and marker_matches(smoke_input, marker))
+        except Exception as error:
+            host_error = safe_failure(error)
     if all(checks[key] for key in CHECKS - {"kimi_smoke"}):
-        smoke = sandbox_command(incident_policy, incident, policy["kimi_executable"],
-            ["--output-format", "text", "--prompt",
-             "Return exactly CC_AGENT_SMOKE_OK without calling any tools."], 120, "kimi-smoke")
-        checks["kimi_smoke"] = smoke["code"] == 0 and b"CC_AGENT_SMOKE_OK" in smoke["stdout"]
+        try:
+            smoke = sandbox_command(incident_policy, incident, policy["kimi_executable"],
+                ["--output-format", "text", "--prompt",
+                 f'Use only local file tools. Copy the exact contents of "{smoke_input}" to "{smoke_output}". '
+                 "Do not use Git or other tools, change any other files, or contact GitHub. "
+                 "Then return exactly CC_AGENT_SMOKE_OK."], 120, "kimi-smoke")
+            checks["kimi_smoke"] = (smoke["code"] == 0 and b"CC_AGENT_SMOKE_OK" in smoke["stdout"]
+                and marker_matches(smoke_output, marker))
+        except Exception as error:
+            host_error = safe_failure(error)
     result = {"schema_id": "cc.v20.engineering-activation.v2", "approved": all(checks.values()),
               "policy_sha256": digest(policy_path),
               "worker_sha256": digest(Path(__file__).with_name("engineering_agent.py")),
