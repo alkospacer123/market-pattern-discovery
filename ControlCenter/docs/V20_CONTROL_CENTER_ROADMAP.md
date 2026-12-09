@@ -1,5 +1,7 @@
 # Control Center — V20 roadmap CC-00–CC-08
 
+**09.12.2026 — #662 HOST_NONADMIN SOURCE CANDIDATE.** #661 закрыт без Merge. Последняя физическая проверка старой схемы 10/11: GitHub/source PASS, Kimi FAIL; CLI 2.5.3 вне AppContainer PASS, внутри exit 0xffffffff. Владелец выбрал обычный процесс ccpanel без контейнера, без новых учётных записей/ACL/provisioning. Сохраняются Job Object, ограничения, publisher, мониторинг и существующие Tasks; это не OS-изоляция. Новая физическая приёмка NOT_RUN, agent=false. [STATUS](../STATUS.md) и [штатный маршрут](V20_AUTONOMOUS_MONITORING.md). Merge/install/activate — только по отдельному разрешению.
+
 **GitHub status 22.11.2026:** MAIN `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`, PR #568 MERGED. Актуальный source guide: [START HERE](V20_START_HERE_SOURCE_MAP.md), [CC-07](V20_CC07_COMMAND_CONTRACT.md), [CC-08](V20_CC08_OPERATIONS.md), [Kimi exam](V20_KIMI_EXAM.md). Следующий этап — Maintenance → проверяемая документация/Kimi → физическая приёмка по необходимости → Recovery в конце. Ниже срез 20.11 и более ранняя хронология остаются датированными свидетельствами, а не свежим LIVE.
 
 **Актуальная операторская сводка: 20.11.2026.** Подтверждения от владельца Intel и GitHub зафиксированы на дату наблюдения; не трактовать как постоянное состояние FINAM или роботов. GitHub `main` при подготовке: `0881d1e08b51a564fb54bb7d334d1578fc130400`; PR #568 head `b9da21b3b5e530460ed54100add999fa5afcf131`, только `ControlCenter/`.

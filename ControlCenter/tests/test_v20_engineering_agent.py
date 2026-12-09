@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -20,7 +20,7 @@ def activation_file(tmp_path):
     root = Path(worker.__file__).parent
     value = {"schema_id": SCHEMA, "approved": True,
              "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
-             "appcontainer_sid": "S-1-15-2-1-2-3-4", "isolation_checks": {key: True for key in CHECKS}}
+             "execution_mode": "host_nonadmin", "readiness_checks": {key: True for key in CHECKS}}
     for key, name in (("policy_sha256", "agent-policy.json"), ("worker_sha256", "engineering_agent.py"),
                       ("sandbox_sha256", "sandbox.py"), ("child_sha256", "sandbox_child.py"),
                       ("prompt_sha256", "engineering_agent.md"), ("publisher_sha256", "publisher.py")):
@@ -32,7 +32,7 @@ def activation_file(tmp_path):
 
 def policy(tmp_path):
     return {"schema_id": worker.POLICY_SCHEMA, "upstream": worker.UPSTREAM,
-            "appcontainer": "ControlCenter.Test", "python_executable": str(tmp_path / "python.exe"),
+            "python_executable": str(tmp_path / "python.exe"),
             "kimi_executable": str(tmp_path / "kimi.exe"), "gh_executable": str(tmp_path / "gh.exe"),
             "git_executable": str(tmp_path / "git.exe"), "work_root": str(tmp_path / "incidents"),
             "agent_home": str(tmp_path / "home"), "publisher_home": str(tmp_path / "publisher-home"),
@@ -79,7 +79,7 @@ def mon_write(path, value):
 
 def mock_worker(monkeypatch):
     monkeypatch.setattr(worker, "scrub_environment", lambda *args: {})
-    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
+    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy))
     monkeypatch.setattr(worker, "prepare_source", source_result)
 
 
@@ -92,7 +92,7 @@ def test_policy_and_prompt_require_same_repo_host_publication(tmp_path):
     assert "PR_REQUEST_READY" in prompt
     assert "host publisher" in prompt
     assert document["branch"] in prompt and document["upstream_main"] in prompt
-    assert "no GitHub credentials" in prompt
+    assert "Do not access credentials" in prompt and "not an access-control sandbox" in prompt
     assert "fork" not in prompt.lower()
     assert "Never merge" in prompt and "--agent-file" not in prompt
 
@@ -127,11 +127,153 @@ def test_stale_kimi_phase_fails_closed_but_readonly_phase_recovers(tmp_path):
     assert json.loads((root / ("b" * 24 + ".json")).read_text())["status"] == "QUEUED"
 
 
+def test_stale_readonly_recovery_is_bounded_and_preserves_terminal_requests(tmp_path):
+    root = tmp_path / "requests"
+    root.mkdir()
+    base = mon.agent_request({"incident_id": "a" * 24, "at": NOW.isoformat(), "robot": "V20_SHALLOW",
+                              "kind": "FAULT", "code": "FAULT_FINAM", "evidence": {}})
+    stale = dict(base, status="RUNNING", phase="PREPARING", attempt_count=3)
+    mon.atomic_json(root / ("a" * 24 + ".json"), stale)
+    terminals = {}
+    for index, status in enumerate(("COMPLETED", "CANCELLED", "FAILED"), start=1):
+        request_id = "a" * 23 + str(index)
+        value = dict(base, request_id=request_id, incident_id=request_id,
+                     status=status, phase=None, finished_at=NOW.isoformat())
+        terminals[request_id] = value
+        mon.atomic_json(root / (request_id + ".json"), value)
+    assert worker.recover_stale(root) == ["a" * 24]
+    recovered = mon.read_json(root / ("a" * 24 + ".json"))
+    assert recovered["status"] == "FAILED" and recovered["failure"] == "RESTART_ATTEMPTS_EXHAUSTED"
+    assert recovered["next_retry_at"] is None
+    for request_id, original in terminals.items():
+        assert mon.read_json(root / (request_id + ".json")) == original
+
+
+def test_worker_preflight_failure_is_safe_terminal_and_never_reaches_source_or_kimi(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    monkeypatch.setattr(worker, "prepare_incident",
+                        lambda *args: (_ for _ in ()).throw(ValueError("ENGINEERING_PROVISION_REQUIRED")))
+    calls = []
+    monkeypatch.setattr(worker, "prepare_source", lambda *args: calls.append("source"))
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: calls.append("kimi"))
+    request_path = request(tmp_path)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "FAILED" and result["failure"] == "ENGINEERING_PROVISION_REQUIRED"
+    document = mon.read_json(request_path)
+    assert document["attempt_count"] == 1 and document["failure_phase"] == "PREPARING"
+    assert document["next_retry_at"] is None and document["finished_at"]
+    assert calls == []
+    second = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert second["result"] == "AGENT_QUEUE_EMPTY" and calls == []
+
+
+def test_worker_transient_preflight_failure_has_at_most_three_attempts(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    monkeypatch.setattr(worker, "prepare_incident",
+                        lambda *args: (_ for _ in ()).throw(TimeoutError("temporary provisioning transport")))
+    calls = []
+    monkeypatch.setattr(worker, "prepare_source", lambda *args: calls.append("source"))
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: calls.append("kimi"))
+    request_path = request(tmp_path)
+    for expected_attempt in (1, 2, 3):
+        document = mon.read_json(request_path)
+        if expected_attempt > 1:
+            document["next_retry_at"] = NOW.isoformat()
+            mon.atomic_json(request_path, document)
+        result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                                   activation_file(tmp_path), request_path.parent, enforce_paths=False)
+        document = mon.read_json(request_path)
+        assert document["attempt_count"] == expected_attempt
+        assert document["failure"] == "TimeoutError" and document["failure_phase"] == "PREPARING"
+        if expected_attempt < 3:
+            assert result["result"] == "QUEUED" and document["phase"] == "RETRY_WAIT"
+            assert datetime.fromisoformat(document["next_retry_at"]) > datetime.now(timezone.utc)
+        else:
+            assert result["result"] == "FAILED" and document["phase"] == "PREPARING"
+            assert document["next_retry_at"] is None
+    final = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                              activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert final["result"] == "AGENT_QUEUE_EMPTY" and calls == []
+
+
+@pytest.mark.parametrize("phase", ["KIMI_STARTED", "PR_VERIFY"])
+def test_worker_never_retries_unknown_model_or_publication_outcome(tmp_path, monkeypatch, phase):
+    mock_worker(monkeypatch)
+    calls = []
+    if phase == "KIMI_STARTED":
+        monkeypatch.setattr(worker, "engineering_command",
+                            lambda *args: (_ for _ in ()).throw(TimeoutError("model outcome unknown")))
+    else:
+        monkeypatch.setattr(worker, "engineering_command",
+                            lambda *args: {"code": 0, "stdout": b"PR_REQUEST_READY", "stderr": b""})
+        def publish(*args, **kwargs):
+            calls.append("publish")
+            raise ConnectionError("publication outcome unknown")
+        monkeypatch.setattr(worker, "publish_incident", publish)
+    request_path = request(tmp_path)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "FAILED"
+    document = mon.read_json(request_path)
+    assert document["failure_phase"] == phase and document["next_retry_at"] is None
+    assert document["failure"] in ("TimeoutError", "ConnectionError")
+    assert document["attempt_count"] == 1
+    assert calls == (["publish"] if phase == "PR_VERIFY" else [])
+    again = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                              activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert again["result"] == "AGENT_QUEUE_EMPTY"
+    assert calls == (["publish"] if phase == "PR_VERIFY" else [])
+
+
+def test_cancel_pending_prevents_preflight_and_model_launch(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    request_path = request(tmp_path)
+    pending = request_path.parent / "cancel-pending"
+    pending.mkdir()
+    mon.atomic_json(pending / request_path.name,
+                    {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
+                     "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
+    monkeypatch.setattr(worker, "prepare_incident",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("cancelled incident must not provision")))
+    monkeypatch.setattr(worker, "engineering_command",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("cancelled incident must not launch Kimi")))
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "AGENT_QUEUE_EMPTY"
+    assert mon.read_json(request_path)["status"] == "CANCELLED"
+    assert not (pending / request_path.name).exists()
+
+
+def test_stale_cancel_is_terminal_before_retry_limit_without_preflight_or_kimi(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    request_path = request(tmp_path)
+    stale = mon.read_json(request_path)
+    stale.update(status="RUNNING", phase="PREPARING", attempt_count=3, started_at=NOW.isoformat())
+    mon.atomic_json(request_path, stale)
+    pending = request_path.parent / "cancel-pending"
+    pending.mkdir()
+    mon.atomic_json(pending / request_path.name,
+                    {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
+                     "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
+    monkeypatch.setattr(worker, "prepare_incident",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("cancel must precede preflight")))
+    monkeypatch.setattr(worker, "engineering_command",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("cancel must precede Kimi")))
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), request_path.parent, enforce_paths=False)
+    assert result["result"] == "AGENT_QUEUE_EMPTY"
+    document = mon.read_json(request_path)
+    assert document["status"] == "CANCELLED" and document["failure"] == "CANCELLED_BY_RECOVERY"
+    assert document["attempt_count"] == 3 and not (pending / request_path.name).exists()
+
+
 def test_worker_completes_pr_through_host_publisher(tmp_path, monkeypatch):
     mock_worker(monkeypatch)
     outputs = []
     url = "https://github.com/" + worker.UPSTREAM + "/pull/123"
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {"code": 0, "stdout": b"PR_REQUEST_READY", "stderr": b""})
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {"code": 0, "stdout": b"PR_REQUEST_READY", "stderr": b""})
     monkeypatch.setattr(worker, "publish_incident", lambda *args, **kwargs: outputs.append("publish") or {"url": url, "head_sha": "1" * 40})
     monkeypatch.setattr(worker, "wait_for_ci", lambda *args: outputs.append("wait") or True)
     def verified(policy, incident, pr_url, request_id, **kwargs):
@@ -150,7 +292,7 @@ def test_worker_completes_pr_through_host_publisher(tmp_path, monkeypatch):
 
 def test_worker_no_fix_is_explicit_and_needs_no_pr(tmp_path, monkeypatch):
     mock_worker(monkeypatch)
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {
         "code": 0, "stdout": b"NO_FIX_REQUIRED: transient self-recovered", "stderr": b""})
     monkeypatch.setattr(worker, "publish_incident", lambda *args: (_ for _ in ()).throw(AssertionError("no PR expected")))
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
@@ -160,7 +302,7 @@ def test_worker_no_fix_is_explicit_and_needs_no_pr(tmp_path, monkeypatch):
 
 def test_worker_kimi_failure_does_not_create_or_verify_pr(tmp_path, monkeypatch):
     mock_worker(monkeypatch)
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {"code": 1, "stdout": b"failed", "stderr": b""})
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {"code": 1, "stdout": b"failed", "stderr": b""})
     monkeypatch.setattr(worker, "publish_incident", lambda *args: (_ for _ in ()).throw(AssertionError("no PR expected")))
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
@@ -169,16 +311,16 @@ def test_worker_kimi_failure_does_not_create_or_verify_pr(tmp_path, monkeypatch)
 
 def test_worker_requires_explicit_publish_readiness(tmp_path, monkeypatch):
     mock_worker(monkeypatch)
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {"code": 0, "stdout": b"Done without marker", "stderr": b""})
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {"code": 0, "stdout": b"Done without marker", "stderr": b""})
     monkeypatch.setattr(worker, "publish_incident", lambda *args: (_ for _ in ()).throw(AssertionError("no PR expected")))
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
-    assert result["result"] == "FAILED" and result["failure"] == "ValueError"
+    assert result["result"] == "FAILED" and result["failure"] == "AGENT_RESULT_INCOMPLETE"
 
 
 def test_pr_identity_mismatch_is_rejected_before_ci(tmp_path, monkeypatch):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/999"
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {
         "code": 0, "stdout": json.dumps(valid_pr_view(url, headRepositoryOwner={"login": "someone-else"})).encode(), "stderr": b""})
     with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
@@ -186,7 +328,7 @@ def test_pr_identity_mismatch_is_rejected_before_ci(tmp_path, monkeypatch):
 
 def test_pr_incident_branch_mismatch_is_rejected(tmp_path, monkeypatch):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/1003"
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {
         "code": 0, "stdout": json.dumps(valid_pr_view(url, headRefName="agent/" + "a" * 24 + "-other")).encode(), "stderr": b""})
     with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
@@ -194,7 +336,7 @@ def test_pr_incident_branch_mismatch_is_rejected(tmp_path, monkeypatch):
 
 def test_pr_base_branch_mismatch_is_rejected(tmp_path, monkeypatch):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/1000"
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {
         "code": 0, "stdout": json.dumps(valid_pr_view(url, baseRefName="feature")).encode(), "stderr": b""})
     with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
@@ -227,14 +369,14 @@ def test_pr_rest_identity_and_exact_head_ci_are_enforced(tmp_path, monkeypatch, 
             document["base"]["repo"]["full_name"] = "someone-else/repository"
             return {"code": 0, "stdout": json.dumps(document).encode(), "stderr": b""}
         raise AssertionError(name)
-    monkeypatch.setattr(worker, "sandbox_command", fake)
+    monkeypatch.setattr(worker, "engineering_command", fake)
     with pytest.raises(ValueError, match=expected):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24)
 
 
 def test_pr_expected_head_pinning_is_enforced(tmp_path, monkeypatch):
     url = "https://github.com/" + worker.UPSTREAM + "/pull/1002"
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {
         "code": 0, "stdout": json.dumps(valid_pr_view(url, headRefOid="2" * 40)).encode(), "stderr": b""})
     with pytest.raises(ValueError, match="PR_IDENTITY_MISMATCH"):
         worker.verify_pr(policy(tmp_path), tmp_path, url, "a" * 24, expected_head_sha="1" * 40)
@@ -252,17 +394,196 @@ def test_prepare_incident_rejects_junction_before_any_grant(tmp_path):
         worker.prepare_incident(policy(tmp_path), junction, "a" * 24)
 
 
-def test_prepare_incident_valid_path_invokes_icacls_without_name_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "package_sid", lambda profile: "S-1-15-2-1-2-3-4")
+def test_prepare_incident_without_acl_or_process_calls(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("no per-incident profile or ACL setup")
+    monkeypatch.setattr(worker.subprocess, "run", forbidden)
+    value = policy(tmp_path)
+    (tmp_path / "home").mkdir()
+    for request_id in ("a" * 24, "b" * 24):
+        incident = tmp_path / "incidents" / request_id
+        incident.mkdir(parents=True)
+        assert worker.prepare_incident(value, incident, request_id) == value
+
+
+def test_engineering_command_uses_bounded_host_runner(tmp_path, monkeypatch):
+    value = policy(tmp_path)
     calls = []
-    class Result:
-        returncode = 0
-    monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: calls.append(args) or Result())
-    incident = tmp_path / "incidents" / ("a" * 24)
-    incident.mkdir(parents=True)
-    value = worker.prepare_incident(policy(tmp_path), incident, "a" * 24)
-    assert value["appcontainer"].endswith("a" * 24)
-    assert calls
+    def runner(executable, arguments, directory, stdout, stderr, **kwargs):
+        calls.append((executable, kwargs))
+        stdout.write_bytes(b"host")
+        stderr.write_bytes(b"")
+        return 0
+    monkeypatch.setattr(worker, "run_host_process", runner)
+    result = worker.engineering_command(value, tmp_path, value["kimi_executable"], ["--version"], 30, "version")
+    assert result == {"code": 0, "stdout": b"host", "stderr": b""}
+    assert calls[0][0] == value["kimi_executable"]
+    assert calls[0][1]["timeout_seconds"] == 30
+    assert "capabilities" not in calls[0][1]
+
+
+def test_worker_uses_oldest_due_request_and_never_reuses_workspace(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    first = request(tmp_path)
+    old = mon.read_json(first)
+    old.update(request_id="b" * 24, created_at=(NOW - timedelta(minutes=1)).isoformat(),
+               next_retry_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+    delayed = first.with_name("b" * 24 + ".json")
+    mon.atomic_json(delayed, old)
+    calls = []
+    def source(policy, incident, request):
+        calls.append((incident, request["request_id"]))
+        return source_result(policy, incident, request)
+    monkeypatch.setattr(worker, "prepare_source", source)
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {"code": 0, "stdout": b"NO_FIX_REQUIRED", "stderr": b""})
+    policy_path = mon_write(tmp_path / "policy.json", policy(tmp_path))
+    activation = activation_file(tmp_path)
+    assert worker.run_worker(policy_path, activation, first.parent, enforce_paths=False)["result"] == "COMPLETED"
+    assert calls[0][1] == "a" * 24 and mon.read_json(delayed) == old
+    old["next_retry_at"] = NOW.isoformat()
+    mon.atomic_json(delayed, old)
+    assert worker.run_worker(policy_path, activation, first.parent, enforce_paths=False)["result"] == "COMPLETED"
+    assert calls[1][1] == "b" * 24 and calls[0][0] != calls[1][0]
+    assert calls[0][0].name == mon.read_json(first)["work_dir"]
+    assert calls[1][0].name == mon.read_json(delayed)["work_dir"]
+
+
+@pytest.mark.parametrize("failure", [None, "engineering", "principal", "admin", "timeout", "timeout-host", "disk",
+                                     "tokens", "helper", "system", "gh-config", "host", "source",
+                                     "kimi-no-write", "kimi-wrong-write", "kimi-extra-newline", "kimi-exception"])
+def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monkeypatch, failure):
+    from autonomous import verify_isolation as verifier
+    value = policy(tmp_path)
+    (tmp_path / "home").mkdir()
+    policy_path = mon_write(tmp_path / "policy.json", value)
+    calls = []
+    monkeypatch.setattr(verifier, "load_policy", lambda path: value)
+    monkeypatch.setattr(verifier, "prepare_incident", lambda *args: dict(value))
+    monkeypatch.setattr(verifier, "scrub_environment", lambda *args: {})
+    monkeypatch.setattr(verifier, "host_identity_checks", lambda: {"principal_ccpanel": failure != "principal", "non_admin": failure != "admin"})
+    def host(policy):
+        if failure == "host":
+            raise ValueError("GITHUB_HOST_UNAVAILABLE_USER")
+        return {"upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True}
+    monkeypatch.setattr(verifier, "verify_host_github", host)
+    monkeypatch.setattr(verifier, "verify_publisher_guard", lambda policy: True)
+    def prepare_source(policy, incident, request):
+        (incident / "source").mkdir()
+        (incident / "source" / "AGENTS.md").write_text("synthetic pinned source", encoding="ascii")
+        return {"upstream_main": "1" * 40}
+    monkeypatch.setattr(verifier, "prepare_source", prepare_source)
+    monkeypatch.setattr(verifier, "_directory_size", lambda path: 0)
+    monkeypatch.setenv("SYSTEMROOT", "C:/Windows")
+    monkeypatch.setattr(verifier.subprocess, "run", lambda *args, **kwargs: type("Result", (), {
+        "stdout": "ABSENT", "returncode": 1 if failure == "timeout-host" else 0})())
+    def python_probe(arguments, environment=None):
+        import contextlib
+        import io
+        output = io.StringIO()
+        with monkeypatch.context() as m, contextlib.redirect_stdout(output):
+            m.setattr(sys, "argv", ["-c", *arguments[4:]])
+            if environment is not None:
+                m.setattr(os, "environ", environment)
+            exec(compile(arguments[3], "<python-probe>", "exec"), {})
+        return output.getvalue().encode()
+    def sandbox(policy, incident, executable, arguments, timeout, name, **kwargs):
+        calls.append(name)
+        assert executable == policy["kimi_executable" if name == "kimi-smoke" else "python_executable"]
+        code, stdout = 0, b""
+        if name == "engineering-write":
+            if failure != "engineering":
+                stdout = python_probe(arguments)
+        elif name == "output-overflow":
+            (incident / "output-overflow-stdout.txt").write_bytes(b"x")
+            code = 125
+        elif name in ("disk-overflow", "home-disk-overflow"):
+            assert executable == policy["python_executable"]
+            compile(arguments[3], "<disk-probe>", "exec")
+            if name == "home-disk-overflow":
+                assert kwargs["max_working_bytes"] == 8 * 1024 ** 3
+            if failure != "disk" or name == "disk-overflow":
+                Path(arguments[4]).write_bytes(b"x")
+            code = 125
+        elif name == "timeout-probe":
+            assert executable == policy["python_executable"]
+            compile(arguments[3], "<timeout-probe>", "exec")
+            if failure != "timeout":
+                Path(arguments[4]).write_text("123")
+            code = 124
+        elif name == "github-token-probe":
+            empty, gitconfig = map(Path, arguments[4:])
+            empty.mkdir()
+            if failure == "gh-config":
+                (empty / "synthetic-config").write_text("not empty")
+            gitconfig.write_text("[credential]\n    helper =" + (" manager" if failure == "helper" else "") + "\n")
+            environment = {"GH_CONFIG_DIR": str(empty), "GIT_CONFIG_GLOBAL": str(gitconfig),
+                           "GIT_CONFIG_NOSYSTEM": "1"}
+            if failure == "tokens":
+                environment["GH_TOKEN"] = "synthetic-test-token"
+            if failure == "system":
+                environment["GIT_CONFIG_COUNT"] = "1"
+            stdout = python_probe(arguments, environment)
+        elif name == "source-smoke":
+            stdout = python_probe(arguments)
+            if failure == "source":
+                stdout = b"wrong source hash\n"
+        elif name == "kimi-smoke":
+            assert "Do not use Git" in arguments[-1]
+            assert "NO trailing newline" in arguments[-1] and "no LF, CR, BOM" in arguments[-1]
+            if failure == "kimi-exception":
+                raise OSError("private detail")
+            marker = next((incident / "source").glob(".cc-smoke-*-in"))
+            if failure != "kimi-no-write":
+                output = marker.with_name(marker.name[:-3] + "-out")
+                content = b"wrong" if failure == "kimi-wrong-write" else marker.read_bytes()
+                output.write_bytes(content + b"\n" if failure == "kimi-extra-newline" else content)
+            stdout = b"CC_AGENT_SMOKE_OK"
+        else:
+            raise AssertionError(name)
+        return {"code": code, "stdout": stdout, "stderr": b""}
+    monkeypatch.setattr(verifier, "engineering_command", sandbox)
+    if failure in ("principal", "admin"):
+        with pytest.raises(ValueError, match="ENGINEERING_HOST_IDENTITY_INVALID"):
+            verifier.verify(policy_path)
+        assert not calls
+        return
+    result = verifier.verify(policy_path)
+    assert result["approved"] is (failure is None)
+    model_cases = (None, "kimi-no-write", "kimi-wrong-write", "kimi-extra-newline", "kimi-exception")
+    assert calls.count("kimi-smoke") == int(failure in model_cases)
+    assert calls.count("source-smoke") == int(failure in (*model_cases, "source"))
+    assert "github-denied" not in calls
+    assert not list((tmp_path / "home").glob("activation-probe-*-direct.bin"))
+    assert not (tmp_path / "activation.json").exists()
+    if failure == "host":
+        assert result["error_code"] == "GITHUB_HOST_UNAVAILABLE_USER"
+        assert result["readiness_checks"]["engineering_write_allowed"] is True
+    if failure == "kimi-extra-newline":
+        assert result["error_code"] == "KIMI_SMOKE_MARKER_MISMATCH"
+    if failure == "kimi-exception":
+        assert result["error_code"] == "OSError"
+        assert result["readiness_checks"]["source_smoke"] is True
+
+
+def test_verifier_cli_emits_safe_failure_without_raw_exception(monkeypatch, capsys):
+    from autonomous import verify_isolation as verifier
+    def fail(*args, **kwargs):
+        raise OSError("raw private path or credential detail")
+    monkeypatch.setattr(verifier, "verify", fail)
+    monkeypatch.setattr(sys, "argv", ["verify_isolation.py"])
+    assert verifier.main() == 1
+    assert json.loads(capsys.readouterr().out) == {"approved": False, "error_code": "OSError"}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows NTFS junction required")
+def test_ensure_directory_rejects_junction_before_creating_child(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    junction = tmp_path / "incidents"
+    subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(real)], check=True, capture_output=True)
+    with pytest.raises(ValueError, match="ENGINEERING_INCIDENT_REPARSE"):
+        worker.ensure_directory(junction / ("a" * 24), junction)
+    assert list(real.iterdir()) == []
 
 
 def test_scrub_environment_keeps_host_and_drops_github_credentials(tmp_path, monkeypatch):
@@ -332,7 +653,7 @@ def test_cancel_pending_covers_kimi_and_terminal_write(tmp_path, monkeypatch, la
         if not late:
             mark(incident.parent.parent / "requests")
         return {"code": 0, "stdout": b"NO_FIX_REQUIRED: recovered", "stderr": b""}
-    monkeypatch.setattr(worker, "sandbox_command", fake)
+    monkeypatch.setattr(worker, "engineering_command", fake)
     if late:
         original_atomic = worker.atomic_json
         def mark_before_terminal(path, value):
@@ -359,7 +680,7 @@ def test_cancel_after_selection_prevents_kimi_launch(tmp_path, monkeypatch):
         assert mon.read_json(request_path)["status"] == "RUNNING"
         return source_result(policy, incident, request)
     monkeypatch.setattr(worker, "prepare_source", cancel_before_launch)
-    monkeypatch.setattr(worker, "sandbox_command", lambda *args: (_ for _ in ()).throw(AssertionError("cancelled incident must not launch Kimi")))
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: (_ for _ in ()).throw(AssertionError("cancelled incident must not launch Kimi")))
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request_path.parent, enforce_paths=False)
     assert result["result"] == "CANCELLED"
@@ -486,17 +807,17 @@ def test_publish_incident_rejects_github_changes_before_push_or_pr(tmp_path, mon
     calls = []
     def git(policy, arguments, cwd, accepted=(0,)):
         calls.append(arguments)
-        if "clone" in arguments:
-            clean = Path(policy["publisher_work"]) / request_id
-            (clean / ".git").mkdir(parents=True)
+        if arguments == ["init"]:
+            clean = cwd
+            (clean / ".git").mkdir()
             (clean / ".github/workflows").mkdir(parents=True)
             (clean / ".github/workflows/monitor.yml").write_text("on: pull_request\n")
-        return {"code": 0, "stdout": b"3" * 40 + b"\n", "stderr": b""}
+        return {"code": 0, "stdout": base.encode() + b"\n", "stderr": b""}
     monkeypatch.setattr(publisher, "git_host", git)
     with pytest.raises(ValueError, match="PUBLISH_GITHUB_METADATA_FORBIDDEN"):
         publisher.publish_incident(policy(tmp_path), incident,
             {"request_id": request_id, "upstream_main": base, "branch": branch})
-    assert [arguments[0] for arguments in calls] == ["clone", "switch"]
+    assert [arguments[0] for arguments in calls] == ["init", "remote", "fetch", "rev-parse", "switch", "rev-parse"]
     clean = tmp_path / "publisher-work" / request_id
     assert (clean / ".github/workflows/monitor.yml").read_text() == "on: pull_request\n"
 
@@ -542,8 +863,10 @@ def test_publish_cancel_checkpoints_stop_external_writes(tmp_path, monkeypatch, 
     calls = []
     def git(policy, arguments, cwd, accepted=(0,)):
         calls.append(arguments)
-        if "clone" in arguments:
-            (cwd / ("a" * 24) / ".git").mkdir(parents=True)
+        if arguments == ["init"]:
+            (cwd / ".git").mkdir()
+        if arguments[:2] == ["rev-parse", "FETCH_HEAD"] or arguments == ["rev-parse", "HEAD"] and not any("commit" in call for call in calls):
+            return {"code": 0, "stdout": base.encode(), "stderr": b""}
         if arguments[:2] == ["diff", "--cached"] and arguments[-1] == "--quiet":
             return {"code": 1, "stdout": b"", "stderr": b""}
         return {"code": 0, "stdout": b"3" * 40, "stderr": b""}
@@ -594,6 +917,8 @@ def test_publisher_environment_scopes_host_credentials(tmp_path, monkeypatch):
     assert environment["GH_CONFIG_DIR"] == str(Path(value["publisher_home"]) / "gh")
     config = Path(environment["GIT_CONFIG_GLOBAL"]).read_text()
     assert "https://github.com" in config and "!gh auth git-credential" in config
+    assert environment["PATH"].split(os.pathsep)[0] == str(Path(value["gh_executable"]).parent)
+    assert environment["GH_PROMPT_DISABLED"] == "1"
 
 
 def test_publisher_environment_git_invokes_credential_helper(tmp_path):
@@ -612,7 +937,7 @@ def test_publisher_environment_git_invokes_credential_helper(tmp_path):
     assert b"password=synthetic-not-a-token" in result.stdout
 
 
-def test_prepare_source_clones_main_and_creates_incident_branch(tmp_path, monkeypatch):
+def test_prepare_source_fetches_exact_main_and_creates_incident_branch(tmp_path, monkeypatch):
     base = "1" * 40
     def api(policy, endpoint, name, paginate=False):
         if endpoint == "user":
@@ -624,16 +949,17 @@ def test_prepare_source_clones_main_and_creates_incident_branch(tmp_path, monkey
     calls = []
     def git(policy, arguments, cwd, accepted=(0,)):
         calls.append(arguments)
-        if "clone" in arguments:
-            (cwd / "source" / ".git").mkdir(parents=True)
+        if arguments == ["init"]:
+            (cwd / ".git").mkdir()
         return {"code": 0, "stdout": (base + "\n").encode(), "stderr": b""}
     monkeypatch.setattr(publisher, "git_host", git)
     incident = tmp_path / "incident"
     incident.mkdir()
     result = publisher.prepare_source(policy(tmp_path), incident, {"request_id": "a" * 24})
     assert result["upstream_main"] == base and result["branch"] == "agent/" + "a" * 24 + "-fix"
-    assert calls[0][0] == "clone" and calls[0][-2].endswith(".git")
-    assert calls[-1] == ["switch", "-c", result["branch"], base]
+    assert calls == [["init"], ["remote", "add", "origin", "https://github.com/" + worker.UPSTREAM + ".git"],
+                     ["fetch", "--depth=1", "--no-tags", "origin", base], ["rev-parse", "FETCH_HEAD"],
+                     ["switch", "-c", result["branch"], base], ["rev-parse", "HEAD"]]
 
 
 def test_publish_incident_reconstructs_clean_branch_and_draft_pr(tmp_path, monkeypatch):
@@ -652,10 +978,16 @@ def test_publish_incident_reconstructs_clean_branch_and_draft_pr(tmp_path, monke
         {"login": "alkospacer123", "id": 42} if args[1] == "user"
         else {"permissions": {"pull": True, "push": True}}))
     pushes = []
+    committed = False
     def git(policy, arguments, cwd, accepted=(0,)):
-        if "clone" in arguments:
-            (cwd / request_id / ".git").mkdir(parents=True)
-            (cwd / request_id / "fix.txt").write_text("old")
+        nonlocal committed
+        if arguments == ["init"]:
+            (cwd / ".git").mkdir()
+            (cwd / "fix.txt").write_text("old")
+        if "commit" in arguments:
+            committed = True
+        if arguments[0] == "rev-parse" and not committed:
+            return {"code": 0, "stdout": base.encode(), "stderr": b""}
         if "push" in arguments:
             pushes.append(arguments)
         if arguments[:2] == ["diff", "--cached"] and arguments[-1] == "--quiet":
@@ -675,3 +1007,82 @@ def test_publish_incident_reconstructs_clean_branch_and_draft_pr(tmp_path, monke
     assert result == {"url": url, "head_sha": "3" * 40}
     assert pushes[-1][-1] == branch + ":refs/heads/" + branch
     assert not any(argument in ("--force", "-f", "--mirror") for argument in pushes[-1])
+
+
+def test_checkout_pinned_source_rejects_mismatched_fetch(tmp_path, monkeypatch):
+    calls = []
+    def git(policy, arguments, cwd, accepted=(0,)):
+        calls.append(arguments)
+        if arguments == ["init"]:
+            (cwd / ".git").mkdir()
+        return {"code": 0, "stdout": b"2" * 40, "stderr": b""}
+    monkeypatch.setattr(publisher, "git_host", git)
+    with pytest.raises(ValueError, match="ENGINEERING_MAIN_MISMATCH"):
+        publisher.checkout_pinned_source(policy(tmp_path), tmp_path / "source", publisher.validate_branch("a" * 24), "1" * 40)
+    assert not any(call[0] == "switch" for call in calls)
+
+
+def test_git_host_reports_specific_timeout_and_preserves_retry_type(tmp_path, monkeypatch):
+    def command(*args):
+        raise subprocess.TimeoutExpired(["git", "fetch"], 300)
+    monkeypatch.setattr(publisher, "host_command", command)
+    with pytest.raises(TimeoutError, match="PUBLISH_GIT_TIMEOUT_FETCH"):
+        publisher.git_host(policy(tmp_path), ["fetch", "--depth=1", "origin", "1" * 40], tmp_path)
+
+
+def test_pinned_shallow_checkout_and_local_push_after_main_advances(tmp_path, monkeypatch):
+    # Real Git transport, synthetic repository only; no GitHub credentials or writes.
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    def git(cwd, *args):
+        return subprocess.check_output(["git", "-C", str(cwd), *args], stderr=subprocess.STDOUT).decode().strip()
+    git(remote, "init", "-b", "main")
+    git(remote, "config", "user.name", "Synthetic")
+    git(remote, "config", "user.email", "synthetic@example.invalid")
+    (remote / "AGENTS.md").write_text("first\n")
+    git(remote, "add", ".")
+    git(remote, "commit", "-m", "root")
+    (remote / "AGENTS.md").write_text("pinned\n")
+    git(remote, "commit", "-am", "base")
+    base = git(remote, "rev-parse", "HEAD")
+    (remote / "AGENTS.md").write_text("new main\n")
+    git(remote, "commit", "-am", "advanced main")
+    main = git(remote, "rev-parse", "HEAD")
+    value = policy(tmp_path)
+    value["git_executable"] = shutil.which("git")
+    original = publisher.host_command
+    def local_transport(policy, executable, arguments, cwd, timeout):
+        arguments = [remote.resolve().as_uri() if arg == "https://github.com/" + worker.UPSTREAM + ".git" else arg
+                     for arg in arguments]
+        return original(policy, executable, arguments, cwd, timeout)
+    monkeypatch.setattr(publisher, "host_command", local_transport)
+    # Native Windows assertion is covered on Windows CI.
+    if os.name != "nt":
+        monkeypatch.setattr(publisher, "assert_git_directory", lambda path: None)
+    branch = publisher.validate_branch("a" * 24)
+    source = tmp_path / "source"
+    publisher.checkout_pinned_source(value, source, branch, base)
+    assert git(source, "rev-parse", "HEAD") == base
+    assert git(source, "rev-list", "--count", "HEAD") == "1"
+    assert git(source, "rev-parse", "--is-shallow-repository") == "true"
+    assert (source / "AGENTS.md").read_text() == "pinned\n"
+    git(source, "config", "user.name", "Synthetic")
+    git(source, "config", "user.email", "synthetic@example.invalid")
+    (source / "fix.txt").write_text("fix\n")
+    git(source, "add", "fix.txt")
+    git(source, "commit", "-m", "fix")
+    publisher.git_host(value, publisher.push_arguments(branch), source)
+    assert git(remote, "rev-parse", "main") == main
+    assert git(remote, "rev-parse", branch + "^") == base
+
+
+def test_activation_rejects_old_isolation_receipt(tmp_path):
+    path = activation_file(tmp_path)
+    root = Path(worker.__file__).parent
+    from autonomous.activation import validate_activation
+    assert validate_activation(path, root)["execution_mode"] == "host_nonadmin"
+    value = mon.read_json(path)
+    value["schema_id"] = "cc.v20.engineering-activation.v2"
+    mon.atomic_json(path, value)
+    with pytest.raises(ValueError, match="AGENT_ACTIVATION_INVALID"):
+        validate_activation(path, root)

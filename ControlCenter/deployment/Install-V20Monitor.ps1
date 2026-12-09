@@ -186,11 +186,8 @@ if($ProvisionAgent){
     copy-tool-tree $gitSource (Join-Path $tools 'git') @('cmd\git.exe','bin\bash.exe','mingw64\bin\git-remote-https.exe')
     $account=Get-LocalUser -Name 'ccpanel' -ErrorAction Stop
     $panelSid=$account.SID.Value
-    $packageSid=& (Join-Path $tools 'python312\python.exe') -I -B -c "import sys;sys.path.insert(0,r'C:\Control Center\autonomous');from sandbox import package_sid;print(package_sid('ControlCenter.V20.Engineering'))"
-    need ($LASTEXITCODE -eq 0 -and $packageSid -match '^S-1-15-2-') 'CC_MONITOR_APPCONTAINER_SID_FAILED'
     foreach($folder in @((Join-Path $root 'autonomous'),$tools)){
         grant $folder $panelSid 'RX'
-        grant $folder $packageSid 'RX'
     }
     grant $engineering $panelSid 'F'
     $kimiHome=Join-Path $engineering 'home\kimi'

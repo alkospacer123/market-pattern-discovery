@@ -1,5 +1,5 @@
-"""One-shot durable queue worker for the AppContainer engineering agent."""
-from datetime import datetime, timezone
+"""One-shot durable queue worker for the host engineering agent."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 AUTONOMOUS_ROOT = Path(__file__).resolve().parent
@@ -14,11 +15,11 @@ if str(AUTONOMOUS_ROOT) not in sys.path:
     sys.path.insert(0, str(AUTONOMOUS_ROOT))
 
 from activation import validate_activation
-from sandbox import run_appcontainer, package_sid
+from sandbox import run_host_process
 from contextlib import contextmanager
 from publisher import host_command, prepare_source, publish_incident, wait_for_ci
 
-POLICY_SCHEMA = "cc.v20.engineering-policy.v2"
+POLICY_SCHEMA = "cc.v20.engineering-policy.v3"
 REQUEST_SCHEMA = "cc.v20.engineering-request.v1"
 UPSTREAM = "alkospacer123/market-pattern-discovery"
 PRODUCTION_TOOLS = Path("C:/Control Center/agent-tools")
@@ -107,13 +108,12 @@ def atomic_json(path, value):
 
 def load_policy(path, *, enforce_paths=True):
     value = read_json(path, 16384)
-    fields = {"schema_id", "upstream", "appcontainer",
+    fields = {"schema_id", "upstream",
               "python_executable", "kimi_executable", "gh_executable", "git_executable", "work_root",
               "agent_home", "publisher_home", "publisher_work", "timeout_seconds"}
     if type(value) is not dict or set(value) != fields or value["schema_id"] != POLICY_SCHEMA:
         raise ValueError("ENGINEERING_POLICY_INVALID")
     if (value["upstream"] != UPSTREAM
-            or not re.fullmatch(r"[-_. A-Za-z0-9]{1,64}", value["appcontainer"])
             or type(value["timeout_seconds"]) is not int
             or not 300 <= value["timeout_seconds"] <= 7200):
         raise ValueError("ENGINEERING_POLICY_INVALID")
@@ -148,13 +148,17 @@ def validate_request(path):
 
 def scrub_environment(policy, incident):
     home = Path(policy["agent_home"])
-    home.mkdir(parents=True, exist_ok=True)
-    temporary = incident / "temp"
-    temporary.mkdir(parents=True, exist_ok=True)
+    ensure_directory(home, home.parent)
+    temporary = ensure_directory(incident / "temp", incident)
     git_config = home / "gitconfig"
-    git_config.write_text('[credential]\n    helper =\n', encoding="ascii")
-    github_home = incident / "github-empty"
-    github_home.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=home, delete=False) as stream:
+        stream.write('[credential]\n    helper =\n')
+        temporary_config = Path(stream.name)
+    try:
+        os.replace(temporary_config, git_config)
+    finally:
+        temporary_config.unlink(missing_ok=True)
+    github_home = ensure_directory(incident / "github-empty", incident)
     if any(github_home.iterdir()):
         raise ValueError("ENGINEERING_GITHUB_CREDENTIALS_PRESENT")
     systemroot = os.environ.get("SYSTEMROOT", os.environ.get("SystemRoot", r"C:\Windows"))
@@ -174,7 +178,7 @@ def scrub_environment(policy, incident):
         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1",
         "TERM": "dumb", "KIMI_DISABLE_CRON": "1"}
     for key in ("roaming", "local", "kimi"):
-        (home / key).mkdir(parents=True, exist_ok=True)
+        ensure_directory(home / key, home)
     return environment
 
 
@@ -185,36 +189,66 @@ def assert_no_reparse(path, boundary):
     current = path
     while True:
         info = os.lstat(current)
-        if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & 0x400:
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
             raise ValueError("ENGINEERING_INCIDENT_REPARSE")
         if current == boundary:
             return
         current = current.parent
 
 
+def host_identity_checks():
+    """Check the actual Windows process identity and effective administrator token."""
+    import ctypes
+    from ctypes import wintypes
+    if os.name != "nt":
+        raise ValueError("ENGINEERING_WINDOWS_ONLY")
+    name = ctypes.create_unicode_buffer(257)
+    size = wintypes.DWORD(len(name))
+    if not ctypes.windll.advapi32.GetUserNameW(name, ctypes.byref(size)):
+        raise ctypes.WinError()
+    return {"principal_ccpanel": name.value.casefold() == "ccpanel",
+            "non_admin": not bool(ctypes.windll.shell32.IsUserAnAdmin())}
+
+
+def ensure_directory(path, boundary):
+    path, boundary = Path(path), Path(boundary)
+    if boundary != path and boundary not in path.parents:
+        raise ValueError("ENGINEERING_INCIDENT_OUTSIDE_WORK_ROOT")
+    existing = path
+    while not existing.exists():
+        if existing == existing.parent:
+            raise ValueError("ENGINEERING_DIRECTORY_ROOT_INVALID")
+        existing = existing.parent
+    assert_no_reparse(existing, Path(path.anchor))
+    path.mkdir(parents=True, exist_ok=True)
+    assert_no_reparse(path, boundary)
+    return path
+
+
 def prepare_incident(policy, incident, request_id):
+    """Use ordinary existing engineering directories; no per-incident ACL setup."""
     assert_no_reparse(incident, policy["work_root"])
-    profile = policy["appcontainer"] + "." + request_id
-    if len(profile) > 64:
-        raise ValueError("ENGINEERING_PROFILE_NAME_INVALID")
-    sid = package_sid(profile)
-    for path, rights in ((incident, "F"), (Path(policy["agent_home"]), "F"),
-                         (Path(policy["kimi_executable"]).parents[1], "RX"),
-                         (Path(__file__).parent, "RX")):
-        result = subprocess.run(["icacls.exe", str(path), "/grant:r", f"*{sid}:(OI)(CI){rights}"],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=30, check=False)
-        if result.returncode != 0:
-            raise ValueError("ENGINEERING_ACL_GRANT_FAILED")
-    return dict(policy, appcontainer=profile)
+    home = Path(policy["agent_home"])
+    assert_no_reparse(home, Path(home.anchor))
+    return dict(policy)
 
 
-def sandbox_command(policy, incident, executable, arguments, timeout, name, *, max_working_bytes=None,
+def retry_due(request, now=None):
+    retry_at = request.get("next_retry_at")
+    if retry_at is None:
+        return True
+    try:
+        return datetime.fromisoformat(retry_at) <= (now or datetime.now(timezone.utc))
+    except (TypeError, ValueError):
+        return False
+
+
+def engineering_command(policy, incident, executable, arguments, timeout, name, *, max_working_bytes=None,
                     max_home_bytes=None):
     stdout = incident / (name + "-stdout.txt")
     stderr = incident / (name + "-stderr.txt")
-    code = run_appcontainer(policy["appcontainer"], executable, arguments, incident,
-                            stdout, stderr, capabilities=("internetClient",),
+    code = run_host_process(executable, arguments, incident,
+                            stdout, stderr,
                             timeout_seconds=timeout, python_executable=policy["python_executable"],
                             child_script=Path(__file__).with_name("sandbox_child.py"),
                             max_working_bytes=max_working_bytes or 8 * 1024 ** 3,
@@ -230,12 +264,12 @@ def build_prompt(policy, request):
     if not 0 < len(runbook) <= 32768:
         raise ValueError("ENGINEERING_RUNBOOK_INVALID")
     return (runbook + "\n\nAutonomous engineering incident. Work only inside the source directory of this incident. "
-            "The host AppContainer is the runtime boundary; do not attempt to read or change production paths. "
+            "This is an ordinary non-admin host process, not an access-control sandbox. Do not read or change production paths. "
             "The host already cloned " + policy["upstream"] + " and created branch " + request["branch"]
             + " at exact upstream MAIN commit " + request["upstream_main"] + ". "
             "Read AGENTS.md, applicable COC and project profile. Investigate the sanitized evidence, implement only the necessary fix with tests and self-review. "
             "For a V20 defect follow V20_TradingSystem_M15/AGENTS.md and preserve frozen strategy/risk and operational gates. "
-            "You have no GitHub credentials and must not fetch, push, call authenticated GitHub APIs or create a PR yourself. "
+            "Do not access credentials, fetch, push, call authenticated GitHub APIs or create a PR yourself. "
             "Never merge, force-push, install, change Scheduled Tasks, ARM/HALT or perform broker operations. "
             "If no source defect is proven, end with NO_FIX_REQUIRED and the evidence. Otherwise finish with PR_REQUEST_READY after the offline tests and self-review. "
             "The host publisher reconstructs the file diff in a clean clone, pushes only this incident branch without force and creates the Draft PR, then verifies exact-HEAD CI. "
@@ -243,7 +277,7 @@ def build_prompt(policy, request):
 
 
 def verify_pr(policy, incident, url, request_id, *, command=None, expected_head_sha=None):
-    command = sandbox_command if command is None else command
+    command = engineering_command if command is None else command
     match = re.fullmatch(re.escape("https://github.com/" + policy["upstream"] + "/pull/") + r"([1-9][0-9]*)", url)
     if not match:
         raise ValueError("PR_IDENTITY_MISMATCH")
@@ -311,6 +345,40 @@ def result_of(request):
             "pr_verified": request.get("pr_verified", False)}
 
 
+MAX_ATTEMPTS = 3
+RETRY_SECONDS = 300
+
+
+def safe_failure(error):
+    text = str(error)
+    if re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", text):
+        return text
+    name = type(error).__name__
+    return name if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,99}", name) else "ENGINEERING_FAILURE"
+
+
+def attempt_count(request):
+    value = request.get("attempt_count", 0)
+    return value if type(value) is int and value >= 0 else 0
+
+
+def record_failure(request, error, *, retry=False):
+    now = datetime.now(timezone.utc)
+    request["failure"] = safe_failure(error)
+    request["failure_phase"] = request.get("phase") or "UNKNOWN"
+    request["failure_at"] = now.isoformat()
+    request["next_retry_at"] = None
+    request.pop("finished_at", None)
+    if retry and attempt_count(request) < MAX_ATTEMPTS:
+        request["status"] = "QUEUED"
+        request["phase"] = "RETRY_WAIT"
+        request["next_retry_at"] = (now + timedelta(seconds=RETRY_SECONDS)).isoformat()
+    else:
+        request["status"] = "FAILED"
+        request["finished_at"] = now.isoformat()
+    return request
+
+
 def recover_stale(requests_root):
     recovered = []
     with cancel_gate(requests_root) as acquired:
@@ -321,12 +389,12 @@ def recover_stale(requests_root):
             if value.get("status") != "RUNNING":
                 continue
             if value.get("phase") in ("PREPARING", "GITHUB_VERIFY"):
-                value["status"] = "QUEUED"
-                value["phase"] = None
+                error = ValueError("RESTART_RETRY_REQUIRED")
+                if attempt_count(value) >= MAX_ATTEMPTS:
+                    error = ValueError("RESTART_ATTEMPTS_EXHAUSTED")
+                record_failure(value, error, retry=True)
             else:
-                value["status"] = "FAILED"
-                value["failure"] = "RESTART_OUTCOME_UNKNOWN"
-                value["finished_at"] = utc_now()
+                record_failure(value, ValueError("RESTART_OUTCOME_UNKNOWN"))
             atomic_json(path, value)
             recovered.append(value["request_id"])
     return recovered
@@ -406,6 +474,9 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
             return {"result": "AGENT_BUSY"}
         policy = load_policy(policy_path, enforce_paths=enforce_paths)
         validate_activation(activation_path, Path(__file__).parent)
+        if enforce_paths and not all(host_identity_checks().values()):
+            raise ValueError("ENGINEERING_HOST_IDENTITY_INVALID")
+        apply_cancel_pending(requests_root, finish_running=True)
         recovered = recover_stale(requests_root)
         apply_cancel_pending(requests_root)
         candidates = []
@@ -414,7 +485,8 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 value = validate_request(path)
             except ValueError:
                 continue
-            candidates.append((value["created_at"], path))
+            if retry_due(value):
+                candidates.append((value["created_at"], path))
         selected = None
         with cancel_gate(requests_root) as cancel_acquired:
             if not cancel_acquired:
@@ -428,8 +500,14 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                     request = validate_request(path)
                 except ValueError:
                     continue
+                if not retry_due(request):
+                    continue
                 request["status"] = "RUNNING"
                 request["phase"] = "PREPARING"
+                request["attempt_count"] = attempt_count(request) + 1
+                for key in ("failure", "failure_phase", "failure_at", "failure_return_code",
+                            "failure_target", "next_retry_at", "finished_at"):
+                    request.pop(key, None)
                 request["started_at"] = utc_now()
                 atomic_json(path, request)
                 selected = path, request
@@ -437,12 +515,14 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
         if selected is None:
             return {"result": "AGENT_QUEUE_EMPTY", "recovered": recovered}
         path, request = selected
-        incident = Path(policy["work_root"]) / request["request_id"]
-        incident.mkdir(parents=True, exist_ok=True)
-        incident_policy = prepare_incident(policy, incident, request["request_id"])
-        incident_policy["environment"] = scrub_environment(policy, incident)
         try:
-            request = advance_phase(requests_root, path, "PREPARING", "GITHUB_VERIFY")
+            work = Path(policy["work_root"])
+            ensure_directory(work, work.parent)
+            # Never reuse a previous agent-writable source checkout with host credentials.
+            incident = Path(tempfile.mkdtemp(prefix=request["request_id"] + "-", dir=work))
+            incident_policy = prepare_incident(policy, incident, request["request_id"])
+            incident_policy["environment"] = scrub_environment(policy, incident)
+            request = advance_phase(requests_root, path, "PREPARING", "GITHUB_VERIFY", {"work_dir": incident.name})
             if request["status"] != "RUNNING":
                 return result_of(request)
             source = prepare_source(policy, incident, request)
@@ -451,7 +531,7 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
             request = advance_phase(requests_root, path, "GITHUB_VERIFY", "KIMI_STARTED")
             if request["status"] != "RUNNING":
                 return result_of(request)
-            result = sandbox_command(incident_policy, incident, policy["kimi_executable"],
+            result = engineering_command(incident_policy, incident, policy["kimi_executable"],
                 ["--output-format", "text", "--prompt", build_prompt(policy, request)],
                 policy["timeout_seconds"], "kimi")
             text = result["stdout"].decode("utf-8", errors="replace")
@@ -503,9 +583,9 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 if marker.exists():
                     request = apply_cancel_marker(requests_root, marker, finish_running=True)
                 elif request.get("status") != "CANCELLED":
-                    request["status"] = "FAILED"
-                    request["failure"] = type(error).__name__
-                    request["finished_at"] = utc_now()
+                    transient = (request.get("phase") in ("PREPARING", "GITHUB_VERIFY")
+                                 and isinstance(error, (subprocess.TimeoutExpired, TimeoutError, ConnectionError)))
+                    record_failure(request, error, retry=transient)
                     atomic_json(path, request)
                 return result_of(request)
 

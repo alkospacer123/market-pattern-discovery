@@ -12,6 +12,7 @@ import pytest
 
 from cc import v20_contract
 from cc import v20_monitor as mon
+from autonomous import engineering_agent as worker
 import v20_monitor as cli
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
@@ -328,10 +329,10 @@ def test_activation_requires_all_hashes_and_checks(tmp_path):
     names = {"policy_sha256": "agent-policy.json", "worker_sha256": "engineering_agent.py",
              "sandbox_sha256": "sandbox.py", "child_sha256": "sandbox_child.py",
              "prompt_sha256": "engineering_agent.md", "publisher_sha256": "publisher.py"}
-    value = {"schema_id": "cc.v20.engineering-activation.v2", "approved": True,
+    value = {"schema_id": "cc.v20.engineering-activation.v3", "approved": True,
              "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
-             "appcontainer_sid": "S-1-15-2-1-2-3-4",
-             "isolation_checks": {key: True for key in CHECKS}}
+             "execution_mode": "host_nonadmin",
+             "readiness_checks": {key: True for key in CHECKS}}
     for key, name in names.items():
         (tmp_path / name).write_text(name)
         value[key] = digest(tmp_path / name)
@@ -392,10 +393,10 @@ def test_agent_activation_imports_from_installed_sibling_layout(tmp_path):
     autonomous = tmp_path / "autonomous"
     autonomous.mkdir()
     (autonomous / "activation.py").write_text((Path(__file__).parents[1] / "autonomous" / "activation.py").read_text())
-    value = {"schema_id": "cc.v20.engineering-activation.v2", "approved": True,
+    value = {"schema_id": "cc.v20.engineering-activation.v3", "approved": True,
              "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
-             "appcontainer_sid": "S-1-15-2-1-2-3-4",
-             "isolation_checks": {key: True for key in CHECKS}}
+             "execution_mode": "host_nonadmin",
+             "readiness_checks": {key: True for key in CHECKS}}
     for key, name in (("policy_sha256", "agent-policy.json"), ("worker_sha256", "engineering_agent.py"),
                       ("sandbox_sha256", "sandbox.py"), ("child_sha256", "sandbox_child.py"),
                       ("prompt_sha256", "engineering_agent.md"), ("publisher_sha256", "publisher.py")):
@@ -633,10 +634,18 @@ def test_lock_free_reconcile_cancels_completed_request(tmp_path):
 
 
 def disposable_paths(root):
+    engineering_policy = root / "engineering-policy.json"
+    mon.atomic_json(engineering_policy, {
+        "schema_id": worker.POLICY_SCHEMA, "upstream": worker.UPSTREAM,
+        "python_executable": str(root / "tools/python/python.exe"),
+        "kimi_executable": str(root / "tools/kimi/kimi.exe"), "gh_executable": str(root / "tools/gh/gh.exe"),
+        "git_executable": str(root / "tools/git/cmd/git.exe"), "work_root": str(root / "incidents"),
+        "agent_home": str(root / "home"), "publisher_home": str(root / "publisher-home"),
+        "publisher_work": str(root / "publisher-work"), "timeout_seconds": 5400})
     return {"monitor": root / "monitoring", "history": root / "history",
             "outbox": root / "outbox", "requests": root / "requests",
             "audit": root / "audit.jsonl", "policy": root / "policy.json",
-            "activation": root / "activation.json"}
+            "activation": root / "activation.json", "engineering_policy": engineering_policy}
 
 
 def test_disabled_email_never_accumulates_outbox_or_loses_incident_history(tmp_path):
@@ -1180,6 +1189,11 @@ def launch_policy():
     return dict(cli.default_policy(), agent_enabled=True)
 
 
+@pytest.fixture(autouse=True)
+def isolate_monitor_runtime(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "export_gate", lambda: mon.file_gate(tmp_path / "test-export.lock"))
+
+
 def launch_records(paths):
     root = paths["monitor"] / "launch-attempts"
     return [event for path in root.glob("*.jsonl") for event in mon.read_history(path)]
@@ -1189,6 +1203,55 @@ def accept_request(request_path, at=NOW):
     request = mon.read_json(request_path)
     request.update(status="RUNNING", started_at=at.isoformat(), phase="PREPARING")
     mon.atomic_json(request_path, request)
+
+
+def test_launch_uses_oldest_due_request_without_acl_setup(tmp_path, monkeypatch):
+    paths, newer = launch_request(tmp_path)
+    older = newer.with_name("b" * 24 + ".json")
+    value = mon.read_json(newer)
+    value.update(request_id="b" * 24, created_at=(NOW - timedelta(minutes=1)).isoformat())
+    mon.atomic_json(older, value)
+    assert cli.queued_requests(paths["requests"]) == [older, newer]
+    calls = []
+    def starter(name):
+        calls.append(name)
+        accept_request(older, NOW)
+        return 0
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter,
+        task_reader=lambda name: dict(ready_task(), last_run_utc=NOW.isoformat() if calls else None))
+    assert result == "STARTED" and calls == [cli.DIAGNOSTICS_TASK]
+    assert launch_records(paths)[-1]["request_id"] == "b" * 24
+
+
+def test_queued_requests_honor_retry_delay(tmp_path):
+    paths, request_path = launch_request(tmp_path)
+    value = mon.read_json(request_path)
+    value.update(phase="RETRY_WAIT", next_retry_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+    mon.atomic_json(request_path, value)
+    assert cli.queued_requests(paths["requests"]) == []
+    value["next_retry_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+    mon.atomic_json(request_path, value)
+    assert cli.queued_requests(paths["requests"]) == [request_path]
+
+
+def test_launch_pending_cancel_uses_worker_without_provisioning_or_kimi(tmp_path):
+    paths, request_path = launch_request(tmp_path)
+    accept_request(request_path)
+    marker = request_path.parent / "cancel-pending" / request_path.name
+    marker.parent.mkdir()
+    mon.atomic_json(marker, {"schema_id": "cc.v20.cancel-request.v1", "request_id": "a" * 24,
+                             "status": "CANCEL_REQUESTED", "cancel_requested_at": NOW.isoformat()})
+    calls = []
+    def starter(name):
+        calls.append(name)
+        worker.apply_cancel_pending(request_path.parent, finish_running=True)
+        return 0
+    result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter,
+        task_reader=lambda name: dict(ready_task(), last_run_utc=(NOW + timedelta(seconds=1)).isoformat() if calls else None))
+    assert result == "CANCELLED" and calls == [cli.DIAGNOSTICS_TASK]
+    assert mon.read_json(request_path)["status"] == "CANCELLED"
+    assert not marker.exists()
+    assert launch_records(paths)[-1]["task_started"] is True
 
 
 def test_launch_requires_task_and_worker_acceptance_and_logs_attempt(tmp_path):
@@ -1387,6 +1450,7 @@ def test_launch_retry_after_restart_keeps_same_request_and_attempt_history(tmp_p
                  started_at=(NOW - timedelta(hours=1)).isoformat())
     mon.atomic_json(request_path, stale)
     ticks = iter([0.0, 0.0, 11.0])
+    real_monotonic, real_sleep = cli.time.monotonic, cli.time.sleep
     monkeypatch.setattr(cli.time, "monotonic", lambda: next(ticks))
     monkeypatch.setattr(cli.time, "sleep", lambda _: None)
     first_calls = []
@@ -1400,7 +1464,8 @@ def test_launch_retry_after_restart_keeps_same_request_and_attempt_history(tmp_p
     first = cli.launch_diagnostics(launch_policy(), paths, activation={},
                                    starter=first_starter, task_reader=first_reader)
     assert first == "START_UNCONFIRMED"
-    monkeypatch.undo()
+    monkeypatch.setattr(cli.time, "monotonic", real_monotonic)
+    monkeypatch.setattr(cli.time, "sleep", real_sleep)
     request = mon.read_json(request_path)
     assert request["status"] == "RUNNING"
     assert request["started_at"] == (NOW - timedelta(hours=1)).isoformat()

@@ -1,6 +1,10 @@
 # V20 Control Center — data/telemetry, security, test gates
 
-## 06.12.2026 — autonomous monitoring and engineering isolation
+## 09.12.2026 — #662: simplified agent security and verification
+
+Current #662 host_nonadmin candidate: ordinary ccpanel process, no AppContainer or new ACL provisioning. Existing NTFS permissions apply; same-account access to publisher credentials, queue and runtime is not prevented by an OS sandbox. Owner accepts these residual risks; operational contract prohibits credential access, direct GitHub publication/merge, installation and trading control. Job Object/output/disk limits, host publisher, reparse checks, locks/cancel/retry and new v3 readiness receipt remain. Old receipt rejected; no claim of runtime or credential denial in the new mode. Physical host Kimi --version PASS versus AppContainer 0xffffffff; actual model smoke for new mode NOT_RUN. See [current route](V20_AUTONOMOUS_MONITORING.md). Earlier evidence below is historical.
+
+## 06.12.2026 — historical autonomous monitoring and engineering isolation
 
 [Архитектура и rollout](V20_AUTONOMOUS_MONITORING.md). Новый monitor использует существующий pinned exporter/receiver без изменения TTL/history. Дополнительные обязательные классы: incident dedup/restart, expected/unexpected HALT, transient recovery без агента, persistent FAULT/PENDING/source/TASK, SMTP до/после `DATA`, daily catch-up, AppContainer dual-principal ACL, Job-tree timeout, worker phase recovery, host GitHub identity, PR base/head repository/incident identity и hash-checked install/rollback.
 
@@ -18,7 +22,7 @@
 
 Прежний нефильтрованный полный запуск дал **859 passed/15 existing POSIX skips/6 failed** до последующих regression tests. Отказы несвязанных monitor тестов локальной среды: два `test_intel_preflight_native`, два `test_manual_os_native`, один `test_manual_os` termination-gate и один `test_windows_reader` ACL. Они не скрываются и не исправлялись вне scope. На текущем diff доступный suite с этими шестью явными исключениями: **916 passed/15 skipped/6 deselected**. Это не полный hosted PASS; новый exact-head Windows CI и отдельный deterministic monitor artifact обязательны.
 
-**NOT_RUN:** production install/Tasks, реальная SMTP доставка, отдельная Kimi auth, host GitHub provisioning, physical AppContainer activation и автоматический PR agent. Activation требует host identity с `pull/push`, credential-free sandbox, physical read/write denial включая publisher-home/work, engineering write, timeout, output cap, incident+home disk watchdog, publisher guard, gh/Kimi smoke и v2 receipt с `publisher_sha256`. Mocks и runtime-shaped native tests не доказывают физическую изоляцию Intel. `email_enabled=false`, `agent_enabled=false` по умолчанию.
+**NOT_RUN:** production install/Tasks, реальная SMTP доставка, отдельная Kimi auth, host GitHub provisioning, physical AppContainer activation и автоматический PR agent. Activation требует host identity с `pull/push`, credential-free sandbox, physical read/write denial включая publisher-home/work, engineering write, timeout, output cap, incident+home disk watchdog, publisher guard, host-pinned source checkout + sandbox Python read/write (`gh_smoke`) и один Kimi file-copy smoke, v2 receipt с `publisher_sha256`. Mocks и runtime-shaped native tests не доказывают физическую изоляцию Intel. `email_enabled=false`, `agent_enabled=false` по умолчанию.
 
 ## 27.11.2026 — C3.2: текущий CI и дополнительные диагностические регрессии
 

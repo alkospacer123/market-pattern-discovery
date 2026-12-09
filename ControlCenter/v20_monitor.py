@@ -94,8 +94,15 @@ def queued_requests(root):
         value = read_json(path, 131072)
         if (value.get("schema_id") == AGENT_SCHEMA and value.get("status") in ("QUEUED", "RUNNING")
                 and re.fullmatch(r"[a-f0-9]{24}", path.stem)):
-            result.append(path)
-    return result
+            retry_at = value.get("next_retry_at")
+            if retry_at is not None:
+                try:
+                    if parse_time(retry_at) > datetime.now(timezone.utc):
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            result.append((value.get("created_at", ""), path))
+    return [path for _, path in sorted(result)]
 
 
 def start_diagnostics(task_name):
@@ -226,7 +233,8 @@ def launch_diagnostics(policy, paths, *, activation, starter, task_reader):
         _record_launch(log_root, request, uuid.uuid4().hex, "PRECHECK", "ALREADY_RUNNING",
                        task_started=True, worker_accepted=_worker_accepted(request_path))
         return "ALREADY_RUNNING"
-    if request.get("status") == "RUNNING" and request.get("phase") in ("KIMI_STARTED", "PR_VERIFY"):
+    if (request.get("status") == "RUNNING" and request.get("phase") in ("KIMI_STARTED", "PR_VERIFY")
+            and not (request_path.parent / "cancel-pending" / request_path.name).exists()):
         _record_launch(log_root, request, uuid.uuid4().hex, "PRECHECK", "RECOVERY_REQUIRED",
                        worker_accepted=True)
         return "RECOVERY_REQUIRED"
@@ -237,12 +245,17 @@ def launch_diagnostics(policy, paths, *, activation, starter, task_reader):
                            error_class="AGENT_LOCK_BUSY")
             return "AGENT_BUSY"
         request = read_json(request_path, 131072)
-        if (request.get("status") == "CANCELLED"
-                or (request_path.parent / "cancel-pending" / request_path.name).exists()):
+        if request.get("status") == "CANCELLED":
             _record_launch(log_root, request, attempt_id, "PRECHECK", "CANCELLED")
             return "CANCELLED"
         if request.get("status") not in ("QUEUED", "RUNNING"):
             return "ALREADY_ACCEPTED"
+        cancel_pending = (request_path.parent / "cancel-pending" / request_path.name).exists()
+        if (request.get("status") == "RUNNING" and request.get("phase") in ("KIMI_STARTED", "PR_VERIFY")
+                and not cancel_pending):
+            _record_launch(log_root, request, attempt_id, "PRECHECK", "RECOVERY_REQUIRED",
+                           worker_accepted=True)
+            return "RECOVERY_REQUIRED"
         previous_started_at = request.get("started_at")
         _record_launch(log_root, request, attempt_id, "COMMAND", "ATTEMPTING")
         try:
