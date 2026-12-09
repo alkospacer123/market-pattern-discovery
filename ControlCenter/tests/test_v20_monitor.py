@@ -329,10 +329,10 @@ def test_activation_requires_all_hashes_and_checks(tmp_path):
     names = {"policy_sha256": "agent-policy.json", "worker_sha256": "engineering_agent.py",
              "sandbox_sha256": "sandbox.py", "child_sha256": "sandbox_child.py",
              "prompt_sha256": "engineering_agent.md", "publisher_sha256": "publisher.py"}
-    value = {"schema_id": "cc.v20.engineering-activation.v2", "approved": True,
+    value = {"schema_id": "cc.v20.engineering-activation.v3", "approved": True,
              "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
-             "appcontainer_sid": "S-1-15-2-1-2-3-4",
-             "isolation_checks": {key: True for key in CHECKS}}
+             "execution_mode": "host_nonadmin",
+             "readiness_checks": {key: True for key in CHECKS}}
     for key, name in names.items():
         (tmp_path / name).write_text(name)
         value[key] = digest(tmp_path / name)
@@ -393,10 +393,10 @@ def test_agent_activation_imports_from_installed_sibling_layout(tmp_path):
     autonomous = tmp_path / "autonomous"
     autonomous.mkdir()
     (autonomous / "activation.py").write_text((Path(__file__).parents[1] / "autonomous" / "activation.py").read_text())
-    value = {"schema_id": "cc.v20.engineering-activation.v2", "approved": True,
+    value = {"schema_id": "cc.v20.engineering-activation.v3", "approved": True,
              "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
-             "appcontainer_sid": "S-1-15-2-1-2-3-4",
-             "isolation_checks": {key: True for key in CHECKS}}
+             "execution_mode": "host_nonadmin",
+             "readiness_checks": {key: True for key in CHECKS}}
     for key, name in (("policy_sha256", "agent-policy.json"), ("worker_sha256", "engineering_agent.py"),
                       ("sandbox_sha256", "sandbox.py"), ("child_sha256", "sandbox_child.py"),
                       ("prompt_sha256", "engineering_agent.md"), ("publisher_sha256", "publisher.py")):
@@ -637,7 +637,7 @@ def disposable_paths(root):
     engineering_policy = root / "engineering-policy.json"
     mon.atomic_json(engineering_policy, {
         "schema_id": worker.POLICY_SCHEMA, "upstream": worker.UPSTREAM,
-        "appcontainer": "ControlCenter.Test", "python_executable": str(root / "tools/python/python.exe"),
+        "python_executable": str(root / "tools/python/python.exe"),
         "kimi_executable": str(root / "tools/kimi/kimi.exe"), "gh_executable": str(root / "tools/gh/gh.exe"),
         "git_executable": str(root / "tools/git/cmd/git.exe"), "work_root": str(root / "incidents"),
         "agent_home": str(root / "home"), "publisher_home": str(root / "publisher-home"),
@@ -1212,8 +1212,6 @@ def test_launch_uses_oldest_due_request_without_acl_setup(tmp_path, monkeypatch)
     value.update(request_id="b" * 24, created_at=(NOW - timedelta(minutes=1)).isoformat())
     mon.atomic_json(older, value)
     assert cli.queued_requests(paths["requests"]) == [older, newer]
-    monkeypatch.setattr(worker, "provision_agent",
-                        lambda *args: (_ for _ in ()).throw(AssertionError("no launch-time ACL setup")))
     calls = []
     def starter(name):
         calls.append(name)

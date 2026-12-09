@@ -278,3 +278,18 @@ def test_appcontainer_explicit_environment_does_not_inherit_host_tokens(tmp_path
         assert "CREDENTIALS_LEAKED" not in (tmp_path / "env-stdout.txt").read_text()
     finally:
         sandbox.delete_profile(profile)
+
+
+def test_host_runner_ordinary_process_without_appcontainer(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unexpected package SID/capability")
+    monkeypatch.setattr(sandbox, "package_sid", forbidden)
+    monkeypatch.setattr(sandbox, "_capability", forbidden)
+    stdout, stderr = tmp_path / "out.txt", tmp_path / "err.txt"
+    code = sandbox.run_host_process(sys.executable, ["-I", "-B", "-c", "print('HOST_OK')"],
+        tmp_path, stdout, stderr, timeout_seconds=30)
+    assert code == 0 and stdout.read_bytes().strip() == b"HOST_OK"
+    assert stderr.read_bytes() == b""
+    code = sandbox.run_host_process(sys.executable, ["-I", "-B", "-c", "import time;time.sleep(30)"],
+        tmp_path, stdout, stderr, timeout_seconds=3)
+    assert code == 124

@@ -1,4 +1,4 @@
-"""Windows AppContainer launcher with scrubbed environment and job-tree timeout."""
+"""Bounded Windows Job Object launcher; legacy AppContainer helpers for native tests."""
 import argparse
 import ctypes
 from ctypes import wintypes as w
@@ -73,13 +73,10 @@ class EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
                 ("PeakJobMemoryUsed", ctypes.c_size_t)]
 
 
-def _api():
+def _api(use_appcontainer=True):
     if os.name != "nt":
         raise ValueError("APPCONTAINER_WINDOWS_ONLY")
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-    userenv = ctypes.WinDLL("userenv", use_last_error=True)
-    kernel.DeriveCapabilitySidsFromName = ctypes.WinDLL("KernelBase").DeriveCapabilitySidsFromName
     common = {
         "CreateJobObjectW": ([w.LPVOID, w.LPVOID], w.HANDLE),
         "CloseHandle": ([w.HANDLE], w.BOOL),
@@ -95,6 +92,11 @@ def _api():
     for name, (args, result) in common.items():
         function = getattr(kernel, name)
         function.argtypes, function.restype = args, result
+    if not use_appcontainer:
+        return kernel, None
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    userenv = ctypes.WinDLL("userenv", use_last_error=True)
+    kernel.DeriveCapabilitySidsFromName = ctypes.WinDLL("KernelBase").DeriveCapabilitySidsFromName
     signatures = {
         "CreateAppContainerProfile": ([w.LPCWSTR, w.LPCWSTR, w.LPCWSTR,
             ctypes.POINTER(SID_AND_ATTRIBUTES), w.DWORD, ctypes.POINTER(w.LPVOID)], w.LONG),
@@ -195,11 +197,11 @@ def _directory_size(path):
     return total
 
 
-def run_appcontainer(profile, executable, arguments, working_directory, stdout_path,
+def _run_bounded_process(profile, executable, arguments, working_directory, stdout_path,
                      stderr_path, *, capabilities=(), timeout_seconds=600,
                      python_executable=None, child_script=None, max_working_bytes=8 * 1024 ** 3,
                      additional_watch_limits=(), environment=None):
-    kernel, advapi = _api()
+    kernel, advapi = _api(profile is not None)
     package = w.LPVOID()
     capability_data = []
     attribute_list = None
@@ -218,43 +220,48 @@ def run_appcontainer(profile, executable, arguments, working_directory, stdout_p
 
     def over_limit():
         return any(_directory_size(path) > limit for path, limit in watch_limits)
-    profile_created = kernel.CreateAppContainerProfile(profile, profile, profile, None, 0,
-                                                        ctypes.byref(package))
-    if profile_created != 0 and (profile_created & 0xFFFFFFFF) != ERROR_ALREADY_EXISTS:
-        raise ctypes.WinError(profile_created)
-    if not package.value:
-        result = kernel.DeriveAppContainerSidFromAppContainerName(profile, ctypes.byref(package))
-        if result != 0:
-            raise ctypes.WinError(result)
+    if profile is not None:
+        profile_created = kernel.CreateAppContainerProfile(profile, profile, profile, None, 0,
+                                                            ctypes.byref(package))
+        if profile_created != 0 and (profile_created & 0xFFFFFFFF) != ERROR_ALREADY_EXISTS:
+            raise ctypes.WinError(profile_created)
+        if not package.value:
+            result = kernel.DeriveAppContainerSidFromAppContainerName(profile, ctypes.byref(package))
+            if result != 0:
+                raise ctypes.WinError(result)
     try:
-        rows = []
-        for name in capabilities:
-            data = _capability(kernel, name)
-            capability_data.append(data)
-            rows.append(SID_AND_ATTRIBUTES(data[0], SE_GROUP_ENABLED))
-        capabilities_array = (SID_AND_ATTRIBUTES * len(rows))(*rows) if rows else None
-        security = SECURITY_CAPABILITIES_STRUCT(package, capabilities_array, len(rows), 0)
-        size = ctypes.c_size_t()
-        kernel.InitializeProcThreadAttributeList.argtypes = [w.LPVOID, w.DWORD, w.DWORD,
-                                                               ctypes.POINTER(ctypes.c_size_t)]
-        kernel.InitializeProcThreadAttributeList.restype = w.BOOL
-        kernel.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
-        if ctypes.get_last_error() != 122:
-            raise ctypes.WinError(ctypes.get_last_error())
-        attribute_list = ctypes.create_string_buffer(size.value)
-        _check(kernel, kernel.InitializeProcThreadAttributeList(attribute_list, 2, 0, ctypes.byref(size)))
-        kernel.UpdateProcThreadAttribute.argtypes = [w.LPVOID, w.DWORD, ctypes.c_size_t,
-            w.LPVOID, ctypes.c_size_t, w.LPVOID, w.LPVOID]
-        kernel.UpdateProcThreadAttribute.restype = w.BOOL
-        _check(kernel, kernel.UpdateProcThreadAttribute(attribute_list, 0, SECURITY_CAPABILITIES,
-            ctypes.byref(security), ctypes.sizeof(security), None, None))
         startup = STARTUPINFOEX()
-        startup.StartupInfo.cb = ctypes.sizeof(startup)
-        startup.lpAttributeList = ctypes.cast(attribute_list, w.LPVOID)
+        startup.StartupInfo.cb = ctypes.sizeof(STARTUPINFO)
+        flags = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+        if profile is not None:
+            rows = []
+            for name in capabilities:
+                data = _capability(kernel, name)
+                capability_data.append(data)
+                rows.append(SID_AND_ATTRIBUTES(data[0], SE_GROUP_ENABLED))
+            capabilities_array = (SID_AND_ATTRIBUTES * len(rows))(*rows) if rows else None
+            security = SECURITY_CAPABILITIES_STRUCT(package, capabilities_array, len(rows), 0)
+            size = ctypes.c_size_t()
+            kernel.InitializeProcThreadAttributeList.argtypes = [w.LPVOID, w.DWORD, w.DWORD,
+                                                                   ctypes.POINTER(ctypes.c_size_t)]
+            kernel.InitializeProcThreadAttributeList.restype = w.BOOL
+            kernel.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
+            if ctypes.get_last_error() != 122:
+                raise ctypes.WinError(ctypes.get_last_error())
+            attribute_list = ctypes.create_string_buffer(size.value)
+            _check(kernel, kernel.InitializeProcThreadAttributeList(attribute_list, 2, 0, ctypes.byref(size)))
+            kernel.UpdateProcThreadAttribute.argtypes = [w.LPVOID, w.DWORD, ctypes.c_size_t,
+                w.LPVOID, ctypes.c_size_t, w.LPVOID, w.LPVOID]
+            kernel.UpdateProcThreadAttribute.restype = w.BOOL
+            _check(kernel, kernel.UpdateProcThreadAttribute(attribute_list, 0, SECURITY_CAPABILITIES,
+                ctypes.byref(security), ctypes.sizeof(security), None, None))
+            startup.StartupInfo.cb = ctypes.sizeof(startup)
+            startup.lpAttributeList = ctypes.cast(attribute_list, w.LPVOID)
+            flags |= EXTENDED_STARTUPINFO_PRESENT
         for path in (stdout_path, stderr_path):
             if any(character in str(path) for character in ('%', '^', '&', '|', '<', '>', '"', '\r', '\n')):
                 raise ValueError("APPCONTAINER_OUTPUT_PATH_INVALID")
-        runner = Path(working_directory) / ".cc-appcontainer-request.json"
+        runner = Path(working_directory) / (".cc-appcontainer-request.json" if profile is not None else ".cc-process-request.json")
         runner.write_text(json.dumps({"executable": executable, "arguments": list(arguments),
                                       "stdout": str(stdout_path), "stderr": str(stderr_path)}),
                           encoding="utf-8")
@@ -284,7 +291,7 @@ def run_appcontainer(profile, executable, arguments, working_directory, stdout_p
         _check(kernel, kernel.SetInformationJobObject(job, 9, ctypes.byref(limit), ctypes.sizeof(limit)))
         try:
             _check(kernel, kernel.CreateProcessW(python_executable, command, None, None, False,
-                CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                flags,
                 environment_block, str(working_directory), ctypes.byref(startup), ctypes.byref(information)))
             process, thread = information.hProcess, information.hThread
             _check(kernel, kernel.AssignProcessToJobObject(job, process))
@@ -329,7 +336,18 @@ def run_appcontainer(profile, executable, arguments, working_directory, stdout_p
             kernel.DeleteProcThreadAttributeList(attribute_list)
         for data in capability_data:
             _free_capability(kernel, *data)
-        advapi.FreeSid(package)
+        if package.value:
+            advapi.FreeSid(package)
+
+
+def run_host_process(executable, arguments, working_directory, stdout_path, stderr_path, **kwargs):
+    """Ordinary Windows child in a bounded Job Object; not an access-control sandbox."""
+    return _run_bounded_process(None, executable, arguments, working_directory, stdout_path, stderr_path, **kwargs)
+
+
+def run_appcontainer(profile, executable, arguments, working_directory, stdout_path, stderr_path, **kwargs):
+    """Legacy entrypoint used by historical native isolation tests."""
+    return _run_bounded_process(profile, executable, arguments, working_directory, stdout_path, stderr_path, **kwargs)
 
 
 def main(argv=None):

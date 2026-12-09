@@ -1,7 +1,6 @@
 {
-  "schema_id": "cc.v20.engineering-policy.v2",
+  "schema_id": "cc.v20.engineering-policy.v3",
   "upstream": "alkospacer123/market-pattern-discovery",
-  "appcontainer": "ControlCenter.V20.Engineering",
   "python_executable": "C:/Control Center/agent-tools/python312/python.exe",
   "kimi_executable": "C:/Control Center/agent-tools/kimi/kimi.exe",
   "gh_executable": "C:/Control Center/agent-tools/gh/gh.exe",
