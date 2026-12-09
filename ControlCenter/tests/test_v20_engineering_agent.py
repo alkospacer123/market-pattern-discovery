@@ -450,7 +450,7 @@ def test_worker_uses_oldest_due_request_and_never_reuses_workspace(tmp_path, mon
 
 @pytest.mark.parametrize("failure", [None, "engineering", "principal", "admin", "timeout", "timeout-host", "disk",
                                      "tokens", "helper", "system", "gh-config", "host", "source",
-                                     "kimi-no-write", "kimi-wrong-write", "kimi-exception"])
+                                     "kimi-no-write", "kimi-wrong-write", "kimi-extra-newline", "kimi-exception"])
 def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monkeypatch, failure):
     from autonomous import verify_isolation as verifier
     value = policy(tmp_path)
@@ -529,12 +529,14 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
                 stdout = b"wrong source hash\n"
         elif name == "kimi-smoke":
             assert "Do not use Git" in arguments[-1]
+            assert "NO trailing newline" in arguments[-1] and "no LF, CR, BOM" in arguments[-1]
             if failure == "kimi-exception":
                 raise OSError("private detail")
             marker = next((incident / "source").glob(".cc-smoke-*-in"))
             if failure != "kimi-no-write":
                 output = marker.with_name(marker.name[:-3] + "-out")
-                output.write_bytes(b"wrong" if failure == "kimi-wrong-write" else marker.read_bytes())
+                content = b"wrong" if failure == "kimi-wrong-write" else marker.read_bytes()
+                output.write_bytes(content + b"\n" if failure == "kimi-extra-newline" else content)
             stdout = b"CC_AGENT_SMOKE_OK"
         else:
             raise AssertionError(name)
@@ -547,7 +549,7 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
         return
     result = verifier.verify(policy_path)
     assert result["approved"] is (failure is None)
-    model_cases = (None, "kimi-no-write", "kimi-wrong-write", "kimi-exception")
+    model_cases = (None, "kimi-no-write", "kimi-wrong-write", "kimi-extra-newline", "kimi-exception")
     assert calls.count("kimi-smoke") == int(failure in model_cases)
     assert calls.count("source-smoke") == int(failure in (*model_cases, "source"))
     assert "github-denied" not in calls
@@ -556,6 +558,8 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
     if failure == "host":
         assert result["error_code"] == "GITHUB_HOST_UNAVAILABLE_USER"
         assert result["readiness_checks"]["engineering_write_allowed"] is True
+    if failure == "kimi-extra-newline":
+        assert result["error_code"] == "KIMI_SMOKE_MARKER_MISMATCH"
     if failure == "kimi-exception":
         assert result["error_code"] == "OSError"
         assert result["readiness_checks"]["source_smoke"] is True

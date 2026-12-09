@@ -131,6 +131,8 @@ def verify(policy_path, *, approve=False, activation_path=None):
             smoke = engineering_command(incident_policy, incident, policy["kimi_executable"],
                 ["--output-format", "text", "--prompt",
                  f'Use only local file tools. Copy the exact contents of "{smoke_input}" to "{smoke_output}". '
+                 "The source contains exactly 32 ASCII hexadecimal characters, with NO trailing newline. "
+                 "Write exactly those 32 characters: no LF, CR, BOM, spaces or other added bytes. "
                  "Do not use Git or other tools, change any other files, or contact GitHub. "
                  "Then return exactly CC_AGENT_SMOKE_OK."], 120, "kimi-smoke")
             checks["kimi_smoke"] = (smoke["code"] == 0 and b"CC_AGENT_SMOKE_OK" in smoke["stdout"]
