@@ -802,17 +802,17 @@ def test_publish_incident_rejects_github_changes_before_push_or_pr(tmp_path, mon
     calls = []
     def git(policy, arguments, cwd, accepted=(0,)):
         calls.append(arguments)
-        if "clone" in arguments:
-            clean = Path(policy["publisher_work"]) / request_id
-            (clean / ".git").mkdir(parents=True)
+        if arguments == ["init"]:
+            clean = cwd
+            (clean / ".git").mkdir()
             (clean / ".github/workflows").mkdir(parents=True)
             (clean / ".github/workflows/monitor.yml").write_text("on: pull_request\n")
-        return {"code": 0, "stdout": b"3" * 40 + b"\n", "stderr": b""}
+        return {"code": 0, "stdout": base.encode() + b"\n", "stderr": b""}
     monkeypatch.setattr(publisher, "git_host", git)
     with pytest.raises(ValueError, match="PUBLISH_GITHUB_METADATA_FORBIDDEN"):
         publisher.publish_incident(policy(tmp_path), incident,
             {"request_id": request_id, "upstream_main": base, "branch": branch})
-    assert [arguments[0] for arguments in calls] == ["clone", "switch"]
+    assert [arguments[0] for arguments in calls] == ["init", "remote", "fetch", "rev-parse", "switch", "rev-parse"]
     clean = tmp_path / "publisher-work" / request_id
     assert (clean / ".github/workflows/monitor.yml").read_text() == "on: pull_request\n"
 
@@ -858,8 +858,10 @@ def test_publish_cancel_checkpoints_stop_external_writes(tmp_path, monkeypatch, 
     calls = []
     def git(policy, arguments, cwd, accepted=(0,)):
         calls.append(arguments)
-        if "clone" in arguments:
-            (cwd / ("a" * 24) / ".git").mkdir(parents=True)
+        if arguments == ["init"]:
+            (cwd / ".git").mkdir()
+        if arguments[:2] == ["rev-parse", "FETCH_HEAD"] or arguments == ["rev-parse", "HEAD"] and not any("commit" in call for call in calls):
+            return {"code": 0, "stdout": base.encode(), "stderr": b""}
         if arguments[:2] == ["diff", "--cached"] and arguments[-1] == "--quiet":
             return {"code": 1, "stdout": b"", "stderr": b""}
         return {"code": 0, "stdout": b"3" * 40, "stderr": b""}
@@ -910,6 +912,8 @@ def test_publisher_environment_scopes_host_credentials(tmp_path, monkeypatch):
     assert environment["GH_CONFIG_DIR"] == str(Path(value["publisher_home"]) / "gh")
     config = Path(environment["GIT_CONFIG_GLOBAL"]).read_text()
     assert "https://github.com" in config and "!gh auth git-credential" in config
+    assert environment["PATH"].split(os.pathsep)[0] == str(Path(value["gh_executable"]).parent)
+    assert environment["GH_PROMPT_DISABLED"] == "1"
 
 
 def test_publisher_environment_git_invokes_credential_helper(tmp_path):
@@ -928,7 +932,7 @@ def test_publisher_environment_git_invokes_credential_helper(tmp_path):
     assert b"password=synthetic-not-a-token" in result.stdout
 
 
-def test_prepare_source_clones_main_and_creates_incident_branch(tmp_path, monkeypatch):
+def test_prepare_source_fetches_exact_main_and_creates_incident_branch(tmp_path, monkeypatch):
     base = "1" * 40
     def api(policy, endpoint, name, paginate=False):
         if endpoint == "user":
@@ -940,16 +944,17 @@ def test_prepare_source_clones_main_and_creates_incident_branch(tmp_path, monkey
     calls = []
     def git(policy, arguments, cwd, accepted=(0,)):
         calls.append(arguments)
-        if "clone" in arguments:
-            (cwd / "source" / ".git").mkdir(parents=True)
+        if arguments == ["init"]:
+            (cwd / ".git").mkdir()
         return {"code": 0, "stdout": (base + "\n").encode(), "stderr": b""}
     monkeypatch.setattr(publisher, "git_host", git)
     incident = tmp_path / "incident"
     incident.mkdir()
     result = publisher.prepare_source(policy(tmp_path), incident, {"request_id": "a" * 24})
     assert result["upstream_main"] == base and result["branch"] == "agent/" + "a" * 24 + "-fix"
-    assert calls[0][0] == "clone" and calls[0][-2].endswith(".git")
-    assert calls[-1] == ["switch", "-c", result["branch"], base]
+    assert calls == [["init"], ["remote", "add", "origin", "https://github.com/" + worker.UPSTREAM + ".git"],
+                     ["fetch", "--depth=1", "--no-tags", "origin", base], ["rev-parse", "FETCH_HEAD"],
+                     ["switch", "-c", result["branch"], base], ["rev-parse", "HEAD"]]
 
 
 def test_publish_incident_reconstructs_clean_branch_and_draft_pr(tmp_path, monkeypatch):
@@ -968,10 +973,16 @@ def test_publish_incident_reconstructs_clean_branch_and_draft_pr(tmp_path, monke
         {"login": "alkospacer123", "id": 42} if args[1] == "user"
         else {"permissions": {"pull": True, "push": True}}))
     pushes = []
+    committed = False
     def git(policy, arguments, cwd, accepted=(0,)):
-        if "clone" in arguments:
-            (cwd / request_id / ".git").mkdir(parents=True)
-            (cwd / request_id / "fix.txt").write_text("old")
+        nonlocal committed
+        if arguments == ["init"]:
+            (cwd / ".git").mkdir()
+            (cwd / "fix.txt").write_text("old")
+        if "commit" in arguments:
+            committed = True
+        if arguments[0] == "rev-parse" and not committed:
+            return {"code": 0, "stdout": base.encode(), "stderr": b""}
         if "push" in arguments:
             pushes.append(arguments)
         if arguments[:2] == ["diff", "--cached"] and arguments[-1] == "--quiet":
@@ -991,3 +1002,70 @@ def test_publish_incident_reconstructs_clean_branch_and_draft_pr(tmp_path, monke
     assert result == {"url": url, "head_sha": "3" * 40}
     assert pushes[-1][-1] == branch + ":refs/heads/" + branch
     assert not any(argument in ("--force", "-f", "--mirror") for argument in pushes[-1])
+
+
+def test_checkout_pinned_source_rejects_mismatched_fetch(tmp_path, monkeypatch):
+    calls = []
+    def git(policy, arguments, cwd, accepted=(0,)):
+        calls.append(arguments)
+        if arguments == ["init"]:
+            (cwd / ".git").mkdir()
+        return {"code": 0, "stdout": b"2" * 40, "stderr": b""}
+    monkeypatch.setattr(publisher, "git_host", git)
+    with pytest.raises(ValueError, match="ENGINEERING_MAIN_MISMATCH"):
+        publisher.checkout_pinned_source(policy(tmp_path), tmp_path / "source", publisher.validate_branch("a" * 24), "1" * 40)
+    assert not any(call[0] == "switch" for call in calls)
+
+
+def test_git_host_reports_specific_timeout_and_preserves_retry_type(tmp_path, monkeypatch):
+    def command(*args):
+        raise subprocess.TimeoutExpired(["git", "fetch"], 300)
+    monkeypatch.setattr(publisher, "host_command", command)
+    with pytest.raises(TimeoutError, match="PUBLISH_GIT_TIMEOUT_FETCH"):
+        publisher.git_host(policy(tmp_path), ["fetch", "--depth=1", "origin", "1" * 40], tmp_path)
+
+
+def test_pinned_shallow_checkout_and_local_push_after_main_advances(tmp_path, monkeypatch):
+    # Real Git transport, synthetic repository only; no GitHub credentials or writes.
+    remote = tmp_path / "remote"
+    remote.mkdir()
+    def git(cwd, *args):
+        return subprocess.check_output(["git", "-C", str(cwd), *args], stderr=subprocess.STDOUT).decode().strip()
+    git(remote, "init", "-b", "main")
+    git(remote, "config", "user.name", "Synthetic")
+    git(remote, "config", "user.email", "synthetic@example.invalid")
+    (remote / "AGENTS.md").write_text("first\n")
+    git(remote, "add", ".")
+    git(remote, "commit", "-m", "root")
+    (remote / "AGENTS.md").write_text("pinned\n")
+    git(remote, "commit", "-am", "base")
+    base = git(remote, "rev-parse", "HEAD")
+    (remote / "AGENTS.md").write_text("new main\n")
+    git(remote, "commit", "-am", "advanced main")
+    main = git(remote, "rev-parse", "HEAD")
+    value = policy(tmp_path)
+    value["git_executable"] = shutil.which("git")
+    original = publisher.host_command
+    def local_transport(policy, executable, arguments, cwd, timeout):
+        arguments = [remote.resolve().as_uri() if arg == "https://github.com/" + worker.UPSTREAM + ".git" else arg
+                     for arg in arguments]
+        return original(policy, executable, arguments, cwd, timeout)
+    monkeypatch.setattr(publisher, "host_command", local_transport)
+    # Native Windows assertion is covered on Windows CI.
+    if os.name != "nt":
+        monkeypatch.setattr(publisher, "assert_git_directory", lambda path: None)
+    branch = publisher.validate_branch("a" * 24)
+    source = tmp_path / "source"
+    publisher.checkout_pinned_source(value, source, branch, base)
+    assert git(source, "rev-parse", "HEAD") == base
+    assert git(source, "rev-list", "--count", "HEAD") == "1"
+    assert git(source, "rev-parse", "--is-shallow-repository") == "true"
+    assert (source / "AGENTS.md").read_text() == "pinned\n"
+    git(source, "config", "user.name", "Synthetic")
+    git(source, "config", "user.email", "synthetic@example.invalid")
+    (source / "fix.txt").write_text("fix\n")
+    git(source, "add", "fix.txt")
+    git(source, "commit", "-m", "fix")
+    publisher.git_host(value, publisher.push_arguments(branch), source)
+    assert git(remote, "rev-parse", "main") == main
+    assert git(remote, "rev-parse", branch + "^") == base

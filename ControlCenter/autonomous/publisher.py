@@ -28,7 +28,8 @@ def publisher_environment(policy):
             environment.pop(name, None)
     environment.update({"GH_CONFIG_DIR": str(home / "gh"), "GIT_CONFIG_GLOBAL": str(git_config),
                         "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
-                        "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1"})
+                        "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1", "GH_PROMPT_DISABLED": "1",
+                        "PATH": str(Path(policy["gh_executable"]).parent) + os.pathsep + environment.get("PATH", "")})
     return environment
 
 
@@ -90,10 +91,16 @@ def verify_host_github(policy):
 
 def git_host(policy, arguments, cwd, *, accepted=(0,)):
     hooks = Path(policy["publisher_home"]) / "empty-hooks"
-    arguments = ["-c", "core.hooksPath=" + str(hooks), *arguments]
-    result = host_command(policy, policy["git_executable"], arguments, cwd, 300)
+    operation = next((arg for i, arg in enumerate(arguments)
+                      if not arg.startswith("-") and (i == 0 or arguments[i - 1] != "-c")), "UNKNOWN")
+    label = operation.replace("-", "_").upper()
+    try:
+        result = host_command(policy, policy["git_executable"],
+                              ["-c", "core.hooksPath=" + str(hooks), *arguments], cwd, 300)
+    except subprocess.TimeoutExpired as error:
+        raise TimeoutError("PUBLISH_GIT_TIMEOUT_" + label) from error
     if result["code"] not in accepted:
-        raise ValueError("PUBLISH_GIT_FAILED_" + arguments[0].replace("-", "_").upper())
+        raise ValueError("PUBLISH_GIT_FAILED_" + label)
     return result
 
 
@@ -118,6 +125,25 @@ def assert_git_directory(source):
         raise ValueError("PUBLISH_GIT_METADATA_INVALID")
 
 
+def checkout_pinned_source(policy, target, branch, base):
+    """Fetch only the exact admitted commit; never download unrelated history."""
+    if not re.fullmatch(r"[a-f0-9]{40}", base):
+        raise ValueError("ENGINEERING_MAIN_INVALID")
+    target = Path(target)
+    target.mkdir()
+    git_host(policy, ["init"], target)
+    assert_git_directory(target)
+    git_host(policy, ["remote", "add", "origin", "https://github.com/" + policy["upstream"] + ".git"], target)
+    git_host(policy, ["fetch", "--depth=1", "--no-tags", "origin", base], target)
+    actual = git_host(policy, ["rev-parse", "FETCH_HEAD"], target)["stdout"].decode().strip()
+    if actual != base:
+        raise ValueError("ENGINEERING_MAIN_MISMATCH")
+    git_host(policy, ["switch", "-c", branch, base], target)
+    actual = git_host(policy, ["rev-parse", "HEAD"], target)["stdout"].decode().strip()
+    if actual != base:
+        raise ValueError("ENGINEERING_MAIN_MISMATCH")
+
+
 def prepare_source(policy, incident, request):
     branch = validate_branch(request["request_id"])
     source = Path(incident) / "source"
@@ -130,15 +156,7 @@ def prepare_source(policy, incident, request):
         return info
     verify_host_github(policy)
     base = host_json(policy, "repos/" + policy["upstream"] + "/commits/main", "MAIN")["sha"]
-    if not re.fullmatch(r"[a-f0-9]{40}", base):
-        raise ValueError("ENGINEERING_MAIN_INVALID")
-    git_host(policy, ["clone", "--no-tags", "--single-branch", "--branch", "main", "--",
-                      "https://github.com/" + policy["upstream"] + ".git", str(source)], incident)
-    actual = git_host(policy, ["rev-parse", "HEAD"], source)["stdout"].decode().strip()
-    if actual != base:
-        raise ValueError("ENGINEERING_MAIN_MISMATCH")
-    assert_git_directory(source)
-    git_host(policy, ["switch", "-c", branch, base], source)
+    checkout_pinned_source(policy, source, branch, base)
     info = {"schema_id": "cc.v20.engineering-source.v1", "request_id": request["request_id"],
             "branch": branch, "upstream_main": base}
     (Path(incident) / "source-info.json").write_text(json.dumps(info, sort_keys=True, indent=2) + "\n", encoding="ascii")
@@ -231,10 +249,7 @@ def publish_incident(policy, incident, request, *, cancel_check=None):
     if clean.exists():
         raise ValueError("PUBLISH_RECOVERY_REQUIRED")
     clean.parent.mkdir(parents=True, exist_ok=True)
-    git_host(policy, ["clone", "--no-tags", "--single-branch", "--branch", "main", "--",
-                      "https://github.com/" + policy["upstream"] + ".git", str(clean)], clean.parent)
-    assert_git_directory(clean)
-    git_host(policy, ["switch", "-c", branch, request["upstream_main"]], clean)
+    checkout_pinned_source(policy, clean, branch, request["upstream_main"])
     reconstruct_changes(Path(incident) / "source", clean)
     git_host(policy, ["add", "--all", "--", "."], clean)
     git_host(policy, ["diff", "--cached", "--check"], clean)
