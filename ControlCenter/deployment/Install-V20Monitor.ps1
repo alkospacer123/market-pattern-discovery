@@ -193,6 +193,9 @@ if($ProvisionAgent){
         grant $folder $packageSid 'RX'
     }
     grant $engineering $panelSid 'F'
+    foreach($folder in @((Join-Path $engineering 'incidents'),(Join-Path $engineering 'home'))){
+        grant $folder $packageSid 'F'
+    }
     $kimiHome=Join-Path $engineering 'home\kimi'
     if(-not (Test-Path -LiteralPath $kimiHome)){New-Item -ItemType Directory -Path $kimiHome -Force|Out-Null}
     $kimiConfig=Join-Path $kimiHome 'config.toml'

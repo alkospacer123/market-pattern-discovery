@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 AUTONOMOUS_ROOT = Path(__file__).resolve().parent
@@ -148,13 +149,17 @@ def validate_request(path):
 
 def scrub_environment(policy, incident):
     home = Path(policy["agent_home"])
-    home.mkdir(parents=True, exist_ok=True)
-    temporary = incident / "temp"
-    temporary.mkdir(parents=True, exist_ok=True)
+    ensure_directory(home, home.parent)
+    temporary = ensure_directory(incident / "temp", incident)
     git_config = home / "gitconfig"
-    git_config.write_text('[credential]\n    helper =\n', encoding="ascii")
-    github_home = incident / "github-empty"
-    github_home.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=home, delete=False) as stream:
+        stream.write('[credential]\n    helper =\n')
+        temporary_config = Path(stream.name)
+    try:
+        os.replace(temporary_config, git_config)
+    finally:
+        temporary_config.unlink(missing_ok=True)
+    github_home = ensure_directory(incident / "github-empty", incident)
     if any(github_home.iterdir()):
         raise ValueError("ENGINEERING_GITHUB_CREDENTIALS_PRESENT")
     systemroot = os.environ.get("SYSTEMROOT", os.environ.get("SystemRoot", r"C:\Windows"))
@@ -174,7 +179,7 @@ def scrub_environment(policy, incident):
         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1",
         "TERM": "dumb", "KIMI_DISABLE_CRON": "1"}
     for key in ("roaming", "local", "kimi"):
-        (home / key).mkdir(parents=True, exist_ok=True)
+        ensure_directory(home / key, home)
     return environment
 
 
@@ -185,7 +190,7 @@ def assert_no_reparse(path, boundary):
     current = path
     while True:
         info = os.lstat(current)
-        if not stat.S_ISDIR(info.st_mode) or info.st_file_attributes & 0x400:
+        if not stat.S_ISDIR(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
             raise ValueError("ENGINEERING_INCIDENT_REPARSE")
         if current == boundary:
             return
@@ -199,64 +204,24 @@ class ProvisionError(ValueError):
         self.return_code = return_code
 
 
-def incident_profile(policy, request_id):
-    profile = policy["appcontainer"] + "." + request_id
-    if len(profile) > 64:
-        raise ValueError("ENGINEERING_PROFILE_NAME_INVALID")
-    return profile
-
-
-def incident_acl_targets(policy, incident):
-    return (("INCIDENT", Path(incident), "F"),
-            ("AGENT_HOME", Path(policy["agent_home"]), "F"),
-            ("TOOLS", Path(policy["kimi_executable"]).parents[1], "RX"),
-            ("AUTONOMOUS", Path(__file__).parent, "RX"))
-
-
-def provision_incident(policy, incident, request_id):
-    incident = ensure_directory(incident, policy["work_root"])
-    ensure_directory(policy["agent_home"], Path(policy["agent_home"]).parent)
-    sid = package_sid(incident_profile(policy, request_id))
-    for target, path, rights in incident_acl_targets(policy, incident):
+def provision_agent(policy):
+    """One-time, operator-authorized grants; never called by the worker or monitor."""
+    work = Path(policy["work_root"])
+    home = Path(policy["agent_home"])
+    ensure_directory(work, work.parent)
+    ensure_directory(home, home.parent)
+    targets = (("WORK_ROOT", work, "F"), ("AGENT_HOME", home, "F"),
+               ("TOOLS", Path(policy["kimi_executable"]).parents[1], "RX"),
+               ("AUTONOMOUS", Path(__file__).parent, "RX"))
+    for _, path, _ in targets:
         assert_no_reparse(path, Path(path.anchor))
+    sid = package_sid(policy["appcontainer"])
+    for target, path, rights in targets:
         result = subprocess.run(["icacls.exe", str(path), "/grant:r", f"*{sid}:(OI)(CI){rights}"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 timeout=30, check=False)
         if result.returncode != 0:
             raise ProvisionError(target, result.returncode)
-
-
-def validate_incident_acl(path, sid, rights):
-    def literal(value):
-        return "'" + str(value).replace("'", "''") + "'"
-    command = (
-        "$ErrorActionPreference='Stop';"
-        "$acl=Get-Acl -LiteralPath " + literal(path) + ";"
-        "$required=[Security.AccessControl.FileSystemRights]" + literal(rights) + ";"
-        "$inherit=[Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit';"
-        "$allowed=$false;"
-        "foreach($entry in @($acl.Access)){"
-        "if([string]$entry.IdentityReference -ne " + literal(sid) + "){continue};"
-        "$actual=[Security.AccessControl.FileSystemRights]$entry.FileSystemRights;"
-        "if($entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny "
-        "-and ($actual -band $required)){ 'DENIED';exit 0 };"
-        "if($entry.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow "
-        "-and ($actual -band $required) -eq $required "
-        "-and ($entry.InheritanceFlags -band $inherit) -eq $inherit){$allowed=$true}"
-        "};"
-        "if($allowed){'OK'}else{'MISSING'}")
-    try:
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                text=True, timeout=30, check=False)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise ValueError("ENGINEERING_ACL_VALIDATION_FAILED") from error
-    if result.returncode != 0:
-        raise ValueError("ENGINEERING_ACL_VALIDATION_FAILED")
-    if result.stdout.strip() == "DENIED":
-        raise ValueError("ENGINEERING_ACL_DENIED")
-    if result.stdout.strip() != "OK":
-        raise ValueError("ENGINEERING_PROVISION_REQUIRED")
 
 
 def ensure_directory(path, boundary):
@@ -275,11 +240,21 @@ def ensure_directory(path, boundary):
 
 
 def prepare_incident(policy, incident, request_id):
+    """Use the pre-provisioned fixed profile; no per-incident ACL or profile setup."""
     assert_no_reparse(incident, policy["work_root"])
-    sid = package_sid(incident_profile(policy, request_id), create=False)
-    for _, path, rights in incident_acl_targets(policy, incident):
-        validate_incident_acl(path, sid, "FullControl" if rights == "F" else "ReadAndExecute")
-    return dict(policy, appcontainer=incident_profile(policy, request_id))
+    home = Path(policy["agent_home"])
+    assert_no_reparse(home, Path(home.anchor))
+    return dict(policy)
+
+
+def retry_due(request, now=None):
+    retry_at = request.get("next_retry_at")
+    if retry_at is None:
+        return True
+    try:
+        return datetime.fromisoformat(retry_at) <= (now or datetime.now(timezone.utc))
+    except (TypeError, ValueError):
+        return False
 
 
 def sandbox_command(policy, incident, executable, arguments, timeout, name, *, max_working_bytes=None,
@@ -525,7 +500,8 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 value = validate_request(path)
             except ValueError:
                 continue
-            candidates.append((value["created_at"], path))
+            if retry_due(value):
+                candidates.append((value["created_at"], path))
         selected = None
         with cancel_gate(requests_root) as cancel_acquired:
             if not cancel_acquired:
@@ -538,6 +514,8 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
                 try:
                     request = validate_request(path)
                 except ValueError:
+                    continue
+                if not retry_due(request):
                     continue
                 request["status"] = "RUNNING"
                 request["phase"] = "PREPARING"
@@ -552,12 +530,14 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
         if selected is None:
             return {"result": "AGENT_QUEUE_EMPTY", "recovered": recovered}
         path, request = selected
-        incident = Path(policy["work_root"]) / request["request_id"]
         try:
-            ensure_directory(incident, policy["work_root"])
+            work = Path(policy["work_root"])
+            ensure_directory(work, work.parent)
+            # Never reuse a previous agent-writable source checkout with host credentials.
+            incident = Path(tempfile.mkdtemp(prefix=request["request_id"] + "-", dir=work))
             incident_policy = prepare_incident(policy, incident, request["request_id"])
             incident_policy["environment"] = scrub_environment(policy, incident)
-            request = advance_phase(requests_root, path, "PREPARING", "GITHUB_VERIFY")
+            request = advance_phase(requests_root, path, "PREPARING", "GITHUB_VERIFY", {"work_dir": incident.name})
             if request["status"] != "RUNNING":
                 return result_of(request)
             source = prepare_source(policy, incident, request)

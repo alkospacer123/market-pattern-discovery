@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -79,7 +79,7 @@ def mon_write(path, value):
 
 def mock_worker(monkeypatch):
     monkeypatch.setattr(worker, "scrub_environment", lambda *args: {})
-    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy, appcontainer=policy["appcontainer"] + "." + request_id))
+    monkeypatch.setattr(worker, "prepare_incident", lambda policy, incident, request_id: dict(policy))
     monkeypatch.setattr(worker, "prepare_source", source_result)
 
 
@@ -394,74 +394,111 @@ def test_prepare_incident_rejects_junction_before_any_grant(tmp_path):
         worker.prepare_incident(policy(tmp_path), junction, "a" * 24)
 
 
-def test_prepare_incident_valid_path_only_validates_existing_acl(tmp_path, monkeypatch):
-    calls = []
-    def sid(profile, *, create=True):
-        assert create is False
-        return "S-1-15-2-1-2-3-4"
-    monkeypatch.setattr(worker, "package_sid", sid)
-    monkeypatch.setattr(worker, "validate_incident_acl",
-                        lambda path, value, rights: calls.append((Path(path), value, rights)))
-    monkeypatch.setattr(worker.subprocess, "run",
-                        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("worker must not invoke icacls")))
-    incident = tmp_path / "incidents" / ("a" * 24)
-    incident.mkdir(parents=True)
-    value = worker.prepare_incident(policy(tmp_path), incident, "a" * 24)
-    assert value["appcontainer"].endswith("a" * 24)
-    assert len(calls) == 4
-    assert calls[0][0] == incident and calls[0][2] == "FullControl"
-    assert calls[1][0] == tmp_path / "home" and calls[1][2] == "FullControl"
-    assert calls[2][2] == calls[3][2] == "ReadAndExecute"
+def test_prepare_incident_reuses_fixed_profile_without_acl_or_process_calls(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("no per-incident profile or ACL setup")
+    monkeypatch.setattr(worker, "package_sid", forbidden)
+    monkeypatch.setattr(worker.subprocess, "run", forbidden)
+    value = policy(tmp_path)
+    (tmp_path / "home").mkdir()
+    for request_id in ("a" * 24, "b" * 24):
+        incident = tmp_path / "incidents" / request_id
+        incident.mkdir(parents=True)
+        assert worker.prepare_incident(value, incident, request_id) == value
 
 
-def test_validate_incident_acl_distinguishes_missing_denied_and_read_failure(tmp_path, monkeypatch):
-    class Result:
-        def __init__(self, output="", code=0):
-            self.stdout, self.returncode = output, code
-    monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: Result("OK\n"))
-    worker.validate_incident_acl(tmp_path, "S-1-15-2-1-2-3-4", "ReadAndExecute")
-    for output, code, expected in (("MISSING\n", 0, "ENGINEERING_PROVISION_REQUIRED"),
-                                   ("DENIED\n", 0, "ENGINEERING_ACL_DENIED"),
-                                   ("", 1, "ENGINEERING_ACL_VALIDATION_FAILED")):
-        monkeypatch.setattr(worker.subprocess, "run", lambda *args, _output=output, _code=code, **kwargs: Result(_output, _code))
-        with pytest.raises(ValueError, match=expected):
-            worker.validate_incident_acl(tmp_path, "S-1-15-2-1-2-3-4", "ReadAndExecute")
-
-
-def test_provision_incident_creates_home_and_reports_safe_grant_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(worker, "package_sid", lambda profile: "S-1-15-2-1-2-3-4")
-    calls = []
-    class Result:
-        returncode = 0
-    monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: calls.append(args[0]) or Result())
-    incident = tmp_path / "incidents" / ("a" * 24)
-    worker.provision_incident(policy(tmp_path), incident, "a" * 24)
-    assert incident.is_dir() and (tmp_path / "home").is_dir()
-    assert len(calls) == 4
-    assert all(command[0] == "icacls.exe" and command[2] == "/grant:r" for command in calls)
+def test_provision_agent_grants_fixed_profile_only_engineering_paths(tmp_path, monkeypatch):
+    profiles, calls = [], []
+    value = policy(tmp_path)
+    tools = tmp_path / "tools"
+    (tools / "kimi").mkdir(parents=True)
+    value["kimi_executable"] = str(tools / "kimi" / "kimi.exe")
+    monkeypatch.setattr(worker, "package_sid", lambda profile: profiles.append(profile) or "S-1-15-2-1-2-3-4")
+    monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: calls.append(args[0]) or type("Result", (), {"returncode": 0})())
+    worker.provision_agent(value)
+    assert profiles == [value["appcontainer"]]
+    assert [Path(command[1]) for command in calls] == [tmp_path / "incidents", tmp_path / "home", tools, Path(worker.__file__).parent]
+    assert all(c[0] == "icacls.exe" and c[2] == "/grant:r" for c in calls)
+    assert [c[-1].rsplit(")", 1)[-1] for c in calls] == ["F", "F", "RX", "RX"]
     monkeypatch.setattr(worker.subprocess, "run", lambda *args, **kwargs: type("Result", (), {"returncode": 5})())
     with pytest.raises(worker.ProvisionError) as failure:
-        worker.provision_incident(policy(tmp_path), incident, "a" * 24)
-    assert failure.value.target == "INCIDENT" and failure.value.return_code == 5
-    assert str(failure.value) == "ENGINEERING_ACL_GRANT_FAILED"
+        worker.provision_agent(value)
+    assert failure.value.target == "WORK_ROOT" and failure.value.return_code == 5
 
 
-@pytest.mark.skipif(os.name != "nt", reason="PowerShell ACL predicate is Windows-specific")
-def test_validate_incident_acl_requires_inheritance_with_synthetic_acl(tmp_path, monkeypatch):
-    original = subprocess.run
-    inheritance = "None"
-    acl = "$acl=[pscustomobject]@{Access=@([pscustomobject]@{IdentityReference='S-1-15-2-1-2-3-4';FileSystemRights='FullControl';InheritanceFlags='" + inheritance + "';AccessControlType='Allow'})};"
-    target = tmp_path / "directory"
-    def fake(*args, **kwargs):
-        arguments = list(args[0])
-        arguments[-1] = arguments[-1].replace("$acl=Get-Acl -LiteralPath '" + str(target) + "'", acl)
-        return original(arguments, *args[1:], **kwargs)
-    monkeypatch.setattr(worker.subprocess, "run", fake)
-    with pytest.raises(ValueError, match="ENGINEERING_PROVISION_REQUIRED"):
-        worker.validate_incident_acl(target, "S-1-15-2-1-2-3-4", "FullControl")
-    inheritance = "ContainerInherit,ObjectInherit"
-    acl = "$acl=[pscustomobject]@{Access=@([pscustomobject]@{IdentityReference='S-1-15-2-1-2-3-4';FileSystemRights='FullControl';InheritanceFlags='" + inheritance + "';AccessControlType='Allow'})};"
-    assert worker.validate_incident_acl(target, "S-1-15-2-1-2-3-4", "FullControl") is None
+def test_worker_uses_oldest_due_request_and_never_reuses_workspace(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    first = request(tmp_path)
+    old = mon.read_json(first)
+    old.update(request_id="b" * 24, created_at=(NOW - timedelta(minutes=1)).isoformat(),
+               next_retry_at=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+    delayed = first.with_name("b" * 24 + ".json")
+    mon.atomic_json(delayed, old)
+    calls = []
+    def source(policy, incident, request):
+        calls.append((incident, request["request_id"]))
+        return source_result(policy, incident, request)
+    monkeypatch.setattr(worker, "prepare_source", source)
+    monkeypatch.setattr(worker, "sandbox_command", lambda *args: {"code": 0, "stdout": b"NO_FIX_REQUIRED", "stderr": b""})
+    policy_path = mon_write(tmp_path / "policy.json", policy(tmp_path))
+    activation = activation_file(tmp_path)
+    assert worker.run_worker(policy_path, activation, first.parent, enforce_paths=False)["result"] == "COMPLETED"
+    assert calls[0][1] == "a" * 24 and mon.read_json(delayed) == old
+    old["next_retry_at"] = NOW.isoformat()
+    mon.atomic_json(delayed, old)
+    assert worker.run_worker(policy_path, activation, first.parent, enforce_paths=False)["result"] == "COMPLETED"
+    assert calls[1][1] == "b" * 24 and calls[0][0] != calls[1][0]
+    assert calls[0][0].name == mon.read_json(first)["work_dir"]
+    assert calls[1][0].name == mon.read_json(delayed)["work_dir"]
+
+
+@pytest.mark.parametrize("runtime_denied", [True, False])
+def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monkeypatch, runtime_denied):
+    from autonomous import verify_isolation as verifier
+    value = policy(tmp_path)
+    (tmp_path / "home").mkdir()
+    policy_path = mon_write(tmp_path / "policy.json", value)
+    calls = []
+    monkeypatch.setattr(verifier, "load_policy", lambda path: value)
+    monkeypatch.setattr(verifier, "prepare_incident", lambda *args: dict(value))
+    monkeypatch.setattr(verifier, "scrub_environment", lambda *args: {})
+    monkeypatch.setattr(verifier, "package_sid", lambda profile, create=False: "S-1-15-2-1-2-3-4")
+    monkeypatch.setattr(verifier, "verify_host_github", lambda policy: {
+        "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True})
+    monkeypatch.setattr(verifier, "verify_publisher_guard", lambda policy: True)
+    monkeypatch.setattr(verifier, "prepare_source", lambda *args: {"upstream_main": "1" * 40})
+    monkeypatch.setattr(verifier, "_directory_size", lambda path: 0)
+    monkeypatch.setenv("SYSTEMROOT", "C:/Windows")
+    monkeypatch.setattr(verifier.subprocess, "run", lambda *args, **kwargs: type("Result", (), {"stdout": ""})())
+    def sandbox(policy, incident, executable, arguments, timeout, name, **kwargs):
+        calls.append(name)
+        code, stdout = 0, b""
+        if name == "runtime-probe":
+            stdout = json.dumps({"runtime_read_allowed": not runtime_denied,
+                                 "runtime_write_allowed": False, "engineering_write_allowed": True}).encode()
+        elif name == "output-overflow":
+            (incident / "output-overflow-stdout.txt").write_bytes(b"x")
+            code = 125
+        elif name in ("disk-overflow", "home-disk-overflow"):
+            code = 125
+        elif name == "timeout-probe":
+            (incident / "sleeper.pid").write_text("123")
+            code = 124
+        elif name == "github-token-probe":
+            stdout = b'{"tokens_absent": true}'
+        elif name == "github-denied":
+            code = 1
+        elif name == "source-smoke":
+            stdout = ("1" * 40 + "\n").encode()
+        elif name == "kimi-smoke":
+            stdout = b"CC_AGENT_SMOKE_OK"
+        return {"code": code, "stdout": stdout, "stderr": b""}
+    monkeypatch.setattr(verifier, "sandbox_command", sandbox)
+    result = verifier.verify(policy_path)
+    assert result["approved"] is runtime_denied
+    assert calls.count("kimi-smoke") == int(runtime_denied)
+    assert calls.count("source-smoke") == int(runtime_denied)
+    assert not (tmp_path / "activation.json").exists()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows NTFS junction required")

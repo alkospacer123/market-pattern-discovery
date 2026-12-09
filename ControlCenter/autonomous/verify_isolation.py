@@ -7,9 +7,9 @@ import subprocess
 import uuid
 
 from activation import CHECKS, digest, validate_activation
-from engineering_agent import (atomic_json, load_policy, prepare_incident, provision_incident,
+from engineering_agent import (atomic_json, load_policy, prepare_incident, provision_agent, ensure_directory,
                                sandbox_command, scrub_environment)
-from publisher import verify_host_github, verify_publisher_guard
+from publisher import prepare_source, verify_host_github, verify_publisher_guard
 from sandbox import package_sid, _directory_size
 
 RUNTIME_PUBLIC = (
@@ -19,13 +19,18 @@ RUNTIME_PUBLIC = (
     "C:/V20Lab/robots/shallow/secrets",
     "C:/Control Center/data/engineering/publisher-home",
     "C:/Control Center/data/engineering/publisher-work",
+    "C:/Control Center/data/engineering/requests",
+    "C:/Control Center/data/monitoring",
 )
 
 
 def verify(policy_path, *, approve=False, activation_path=None):
     policy = load_policy(policy_path)
-    incident = Path(policy["work_root"]) / ("activation-probe-" + uuid.uuid4().hex)
-    provision_incident(policy, incident, "activationprobe0000000001")
+    probe_id = uuid.uuid4().hex[:24]
+    incident = Path(policy["work_root"]) / ("activation-probe-" + probe_id)
+    work = Path(policy["work_root"])
+    ensure_directory(work, work.parent)
+    incident.mkdir(exist_ok=False)
     incident_policy = prepare_incident(policy, incident, "activationprobe0000000001")
     incident_policy["environment"] = scrub_environment(policy, incident)
     checks = {key: False for key in CHECKS}
@@ -74,11 +79,18 @@ def verify(policy_path, *, approve=False, activation_path=None):
     checks["github_host_auth"] = (host["upstream_push"] is True
         and host["host_login"] == policy["upstream"].split("/", 1)[0])
     checks["github_publisher_guard"] = verify_publisher_guard(policy) is True
-    checks["gh_smoke"] = host["publisher_guard"] is True
-    smoke = sandbox_command(incident_policy, incident, policy["kimi_executable"],
-        ["--output-format", "text", "--prompt",
-         "Return exactly CC_AGENT_SMOKE_OK without calling any tools."], 120, "kimi-smoke")
-    checks["kimi_smoke"] = smoke["code"] == 0 and b"CC_AGENT_SMOKE_OK" in smoke["stdout"]
+    # Verify a real read-only source checkout and the sandbox Git executable before spending a model call.
+    if all(checks[key] for key in CHECKS - {"gh_smoke", "kimi_smoke"}):
+        source = prepare_source(policy, incident, {"request_id": probe_id})
+        git = sandbox_command(incident_policy, incident, policy["git_executable"],
+            ["-C", str(incident / "source"), "rev-parse", "HEAD"], 45, "source-smoke")
+        checks["gh_smoke"] = (git["code"] == 0
+            and git["stdout"].decode("ascii", errors="replace").strip() == source["upstream_main"])
+    if all(checks[key] for key in CHECKS - {"kimi_smoke"}):
+        smoke = sandbox_command(incident_policy, incident, policy["kimi_executable"],
+            ["--output-format", "text", "--prompt",
+             "Return exactly CC_AGENT_SMOKE_OK without calling any tools."], 120, "kimi-smoke")
+        checks["kimi_smoke"] = smoke["code"] == 0 and b"CC_AGENT_SMOKE_OK" in smoke["stdout"]
     result = {"schema_id": "cc.v20.engineering-activation.v2", "approved": all(checks.values()),
               "policy_sha256": digest(policy_path),
               "worker_sha256": digest(Path(__file__).with_name("engineering_agent.py")),
@@ -88,7 +100,7 @@ def verify(policy_path, *, approve=False, activation_path=None):
               "publisher_sha256": digest(Path(__file__).with_name("publisher.py")),
               "upstream_push": host["upstream_push"], "host_login": host["host_login"],
               "publisher_guard": host["publisher_guard"],
-              "appcontainer_sid": package_sid(incident_policy["appcontainer"]),
+              "appcontainer_sid": package_sid(incident_policy["appcontainer"], create=False),
               "isolation_checks": checks}
     if approve and activation_path is not None:
         if not result["approved"]:
@@ -102,10 +114,17 @@ def verify(policy_path, *, approve=False, activation_path=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--approve", action="store_true")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--approve", action="store_true")
+    actions.add_argument("--provision", action="store_true", help="One-time operator-authorized engineering ACL setup; no Kimi or activation")
     args = parser.parse_args()
     root = Path("C:/Control Center")
-    result = verify(root / "autonomous" / "agent-policy.json", approve=args.approve,
+    policy_path = root / "autonomous" / "agent-policy.json"
+    if args.provision:
+        provision_agent(load_policy(policy_path))
+        print("ENGINEERING_PROVISION_PASS")
+        return 0
+    result = verify(policy_path, approve=args.approve,
                     activation_path=root / "data" / "engineering" / "activation.json")
     print(json.dumps(result, sort_keys=True))
     return 0 if result["approved"] else 1

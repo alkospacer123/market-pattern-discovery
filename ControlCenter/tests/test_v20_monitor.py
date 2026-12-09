@@ -1191,7 +1191,6 @@ def launch_policy():
 
 @pytest.fixture(autouse=True)
 def isolate_monitor_runtime(monkeypatch, tmp_path):
-    monkeypatch.setattr(cli, "provision_engineering_incident", lambda *args: None)
     monkeypatch.setattr(cli, "export_gate", lambda: mon.file_gate(tmp_path / "test-export.lock"))
 
 
@@ -1206,29 +1205,24 @@ def accept_request(request_path, at=NOW):
     mon.atomic_json(request_path, request)
 
 
-def test_launch_provision_failure_is_terminal_and_task_is_not_started(tmp_path):
-    paths, request_path = launch_request(tmp_path)
+def test_launch_uses_oldest_due_request_without_acl_setup(tmp_path, monkeypatch):
+    paths, newer = launch_request(tmp_path)
+    older = newer.with_name("b" * 24 + ".json")
+    value = mon.read_json(newer)
+    value.update(request_id="b" * 24, created_at=(NOW - timedelta(minutes=1)).isoformat())
+    mon.atomic_json(older, value)
+    assert cli.queued_requests(paths["requests"]) == [older, newer]
+    monkeypatch.setattr(worker, "provision_agent",
+                        lambda *args: (_ for _ in ()).throw(AssertionError("no launch-time ACL setup")))
     calls = []
-    def provision(policy_path, request):
-        assert policy_path == paths["engineering_policy"]
-        calls.append(request["request_id"])
-        raise worker.ProvisionError("TOOLS", 5)
     def starter(name):
-        raise AssertionError("Task must not start without host provisioning")
+        calls.append(name)
+        accept_request(older, NOW)
+        return 0
     result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter,
-                                    task_reader=lambda name: ready_task(), provisioner=provision)
-    assert result == "PREFLIGHT_FAILED" and calls == ["a" * 24]
-    request = mon.read_json(request_path)
-    assert request["status"] == "FAILED" and request["failure"] == "ENGINEERING_ACL_GRANT_FAILED"
-    assert request["failure_phase"] == "PREFLIGHT" and request["failure_target"] == "TOOLS"
-    assert request["failure_return_code"] == 5 and request["next_retry_at"] is None
-    terminal = launch_records(paths)[-1]
-    assert terminal["result"] == "PREFLIGHT_FAILED" and terminal["provision_target"] == "TOOLS"
-    assert terminal["provision_return_code"] == 5 and terminal["task_started"] is False
-    assert "stdout" not in terminal and "stderr" not in terminal
-    again = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter,
-                                   task_reader=lambda name: ready_task(), provisioner=provision)
-    assert again == "NOT_REQUESTED" and calls == ["a" * 24]
+        task_reader=lambda name: dict(ready_task(), last_run_utc=NOW.isoformat() if calls else None))
+    assert result == "STARTED" and calls == [cli.DIAGNOSTICS_TASK]
+    assert launch_records(paths)[-1]["request_id"] == "b" * 24
 
 
 def test_queued_requests_honor_retry_delay(tmp_path):
@@ -1255,8 +1249,7 @@ def test_launch_pending_cancel_uses_worker_without_provisioning_or_kimi(tmp_path
         worker.apply_cancel_pending(request_path.parent, finish_running=True)
         return 0
     result = cli.launch_diagnostics(launch_policy(), paths, activation={}, starter=starter,
-        task_reader=lambda name: dict(ready_task(), last_run_utc=(NOW + timedelta(seconds=1)).isoformat() if calls else None),
-        provisioner=lambda *args: (_ for _ in ()).throw(AssertionError("cancel must not reprovision")))
+        task_reader=lambda name: dict(ready_task(), last_run_utc=(NOW + timedelta(seconds=1)).isoformat() if calls else None))
     assert result == "CANCELLED" and calls == [cli.DIAGNOSTICS_TASK]
     assert mon.read_json(request_path)["status"] == "CANCELLED"
     assert not marker.exists()

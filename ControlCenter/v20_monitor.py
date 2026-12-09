@@ -38,8 +38,7 @@ def monitor_paths():
             "outbox": root / "monitoring" / "outbox", "requests": root / "engineering" / "requests",
             "audit": root / "control-audit" / "v20-control.jsonl",
             "policy": root / "private" / "v20-monitor-policy.json",
-            "activation": root / "engineering" / "activation.json",
-            "engineering_policy": AUTONOMOUS_ROOT / "agent-policy.json"}
+            "activation": root / "engineering" / "activation.json"}
 
 
 def default_policy():
@@ -102,18 +101,8 @@ def queued_requests(root):
                         continue
                 except (TypeError, ValueError):
                     continue
-            result.append(path)
-    return result
-
-
-def provision_engineering_incident(policy_path, request):
-    root = str(AUTONOMOUS_ROOT)
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    from engineering_agent import load_policy as load_engineering_policy, provision_incident
-    policy = load_engineering_policy(policy_path)
-    incident = Path(policy["work_root"]) / request["request_id"]
-    provision_incident(policy, incident, request["request_id"])
+            result.append((value.get("created_at", ""), path))
+    return [path for _, path in sorted(result)]
 
 
 def start_diagnostics(task_name):
@@ -196,8 +185,7 @@ def _confirm_launch(task_name, request_path, before, timeout=10, task_reader=dia
 
 
 def _record_launch(root, request, attempt_id, phase, result, *, return_code=None,
-                   error_class=None, task_started=False, worker_accepted=False,
-                   provision_target=None, provision_return_code=None):
+                   error_class=None, task_started=False, worker_accepted=False):
     now = datetime.now(timezone.utc)
     document = {"schema_id": "cc.v20.agent-launch.v1",
                 "event_id": "agent-launch:" + attempt_id + ":" + phase,
@@ -206,51 +194,13 @@ def _record_launch(root, request, attempt_id, phase, result, *, return_code=None
                 "robot": request["robot"], "kind": request["kind"], "code": request["code"],
                 "result": result, "return_code": return_code, "error_class": error_class,
                 "task_started": task_started, "worker_accepted": worker_accepted}
-    if provision_target is not None:
-        document["provision_target"] = provision_target
-    if provision_return_code is not None:
-        document["provision_return_code"] = provision_return_code
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     append_jsonl(root / ("monitor-" + now.strftime("%Y%m%d") + ".jsonl"), document)
     prune_history(root)
 
 
-def preflight_failure(error):
-    text = str(error)
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,99}", text):
-        text = type(error).__name__
-    target = getattr(error, "target", None)
-    return_code = getattr(error, "return_code", None)
-    return (text,
-            target if target in ("INCIDENT", "AGENT_HOME", "TOOLS", "AUTONOMOUS") else None,
-            return_code if type(return_code) is int else None)
-
-
-def fail_preflight_request(request_path, error):
-    failure, target, return_code = preflight_failure(error)
-    with cancel_gate(request_path.parent) as acquired:
-        if not acquired:
-            raise ValueError("LAUNCH_CANCEL_LOCK_BUSY")
-        request = read_json(request_path, 131072)
-        marker = request_path.parent / "cancel-pending" / request_path.name
-        if request.get("status") == "CANCELLED" or marker.exists():
-            return request, failure, target, return_code, "CANCELLED"
-        now = datetime.now(timezone.utc).isoformat()
-        request.update(status="FAILED", phase=None, failure=failure,
-                       failure_phase="PREFLIGHT", failure_at=now, finished_at=now,
-                       next_retry_at=None)
-        if target is not None:
-            request["failure_target"] = target
-        if return_code is not None:
-            request["failure_return_code"] = return_code
-        if "pr_verified" in request:
-            request["pr_verified"] = False
-        atomic_json(request_path, request)
-        return request, failure, target, return_code, "PREFLIGHT_FAILED"
-
-
-def launch_diagnostics(policy, paths, *, activation, starter, task_reader, provisioner=None):
+def launch_diagnostics(policy, paths, *, activation, starter, task_reader):
     queued = queued_requests(paths["requests"])
     if not queued:
         return "NOT_REQUESTED"
@@ -308,15 +258,6 @@ def launch_diagnostics(policy, paths, *, activation, starter, task_reader, provi
             return "RECOVERY_REQUIRED"
         previous_started_at = request.get("started_at")
         _record_launch(log_root, request, attempt_id, "COMMAND", "ATTEMPTING")
-        try:
-            if not cancel_pending:
-                (provisioner or provision_engineering_incident)(paths["engineering_policy"], request)
-        except Exception as error:
-            request, failure, target, provision_code, result = fail_preflight_request(request_path, error)
-            _record_launch(log_root, request, attempt_id, "RESULT", result,
-                           error_class=failure, provision_target=target,
-                           provision_return_code=provision_code)
-            return result
         try:
             return_code = starter(task_name)
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -390,7 +331,7 @@ def replay_pending_notifications(state, outbox_root, state_path):
 
 def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_diagnostics,
              paths=None, policy=None, activation=None, smtp_factory=None, force_daily=False,
-             task_reader=diagnostics_task_snapshot, provisioner=None):
+             task_reader=diagnostics_task_snapshot):
     paths = paths or monitor_paths()
     for key in ("monitor", "history", "outbox", "requests"):
         Path(paths[key]).mkdir(parents=True, exist_ok=True)
@@ -466,8 +407,7 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
             if event["type"] in ("RECOVERY", "SUPERSEDED"):
                 cancel_agent_request(paths["requests"], event["incident_id"])
         agent_start = launch_diagnostics(policy, paths, activation=activation,
-                                         starter=starter, task_reader=task_reader,
-                                         provisioner=provisioner)
+                                         starter=starter, task_reader=task_reader)
         delivery = merge_delivery(delivery, process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory))
         delivery["suppressed"] = suppressed
         if not policy.get("email_enabled"):
