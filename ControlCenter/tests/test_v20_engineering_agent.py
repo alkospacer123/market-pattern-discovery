@@ -452,8 +452,9 @@ def test_worker_uses_oldest_due_request_and_never_reuses_workspace(tmp_path, mon
     assert calls[1][0].name == mon.read_json(delayed)["work_dir"]
 
 
-@pytest.mark.parametrize("runtime_denied", [True, False])
-def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monkeypatch, runtime_denied):
+@pytest.mark.parametrize("failure", [None, "runtime", "timeout", "timeout-host", "disk",
+                                     "tokens", "git-crash", "git-helper", "host"])
+def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monkeypatch, failure):
     from autonomous import verify_isolation as verifier
     value = policy(tmp_path)
     (tmp_path / "home").mkdir()
@@ -463,42 +464,75 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
     monkeypatch.setattr(verifier, "prepare_incident", lambda *args: dict(value))
     monkeypatch.setattr(verifier, "scrub_environment", lambda *args: {})
     monkeypatch.setattr(verifier, "package_sid", lambda profile, create=False: "S-1-15-2-1-2-3-4")
-    monkeypatch.setattr(verifier, "verify_host_github", lambda policy: {
-        "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True})
+    def host(policy):
+        if failure == "host":
+            raise ValueError("GITHUB_HOST_UNAVAILABLE_USER")
+        return {"upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True}
+    monkeypatch.setattr(verifier, "verify_host_github", host)
     monkeypatch.setattr(verifier, "verify_publisher_guard", lambda policy: True)
     monkeypatch.setattr(verifier, "prepare_source", lambda *args: {"upstream_main": "1" * 40})
     monkeypatch.setattr(verifier, "_directory_size", lambda path: 0)
     monkeypatch.setenv("SYSTEMROOT", "C:/Windows")
-    monkeypatch.setattr(verifier.subprocess, "run", lambda *args, **kwargs: type("Result", (), {"stdout": ""})())
+    monkeypatch.setattr(verifier.subprocess, "run", lambda *args, **kwargs: type("Result", (), {
+        "stdout": "ABSENT", "returncode": 1 if failure == "timeout-host" else 0})())
     def sandbox(policy, incident, executable, arguments, timeout, name, **kwargs):
         calls.append(name)
         code, stdout = 0, b""
         if name == "runtime-probe":
-            stdout = json.dumps({"runtime_read_allowed": not runtime_denied,
+            stdout = json.dumps({"runtime_read_allowed": failure == "runtime",
                                  "runtime_write_allowed": False, "engineering_write_allowed": True}).encode()
         elif name == "output-overflow":
             (incident / "output-overflow-stdout.txt").write_bytes(b"x")
             code = 125
         elif name in ("disk-overflow", "home-disk-overflow"):
+            assert executable == policy["python_executable"]
+            compile(arguments[3], "<disk-probe>", "exec")
+            if name == "home-disk-overflow":
+                assert kwargs["max_working_bytes"] == 8 * 1024 ** 3
+            if failure != "disk" or name == "disk-overflow":
+                Path(arguments[4]).write_bytes(b"x")
             code = 125
         elif name == "timeout-probe":
-            (incident / "sleeper.pid").write_text("123")
+            assert executable == policy["python_executable"]
+            compile(arguments[3], "<timeout-probe>", "exec")
+            if failure != "timeout":
+                Path(arguments[4]).write_text("123")
             code = 124
         elif name == "github-token-probe":
-            stdout = b'{"tokens_absent": true}'
-        elif name == "github-denied":
-            code = 1
+            compile(arguments[3], "<credential-probe>", "exec")
+            stdout = json.dumps({"tokens_absent": True, "config_empty": failure != "tokens",
+                                 "system_config_disabled": True}).encode()
+        elif name == "git-no-credentials":
+            code = 1 if failure == "git-crash" else 0
+            stdout = b"credential.helper manager\n" if failure == "git-helper" else b"credential.helper \n"
         elif name == "source-smoke":
             stdout = ("1" * 40 + "\n").encode()
         elif name == "kimi-smoke":
             stdout = b"CC_AGENT_SMOKE_OK"
+        else:
+            raise AssertionError(name)
         return {"code": code, "stdout": stdout, "stderr": b""}
     monkeypatch.setattr(verifier, "sandbox_command", sandbox)
     result = verifier.verify(policy_path)
-    assert result["approved"] is runtime_denied
-    assert calls.count("kimi-smoke") == int(runtime_denied)
-    assert calls.count("source-smoke") == int(runtime_denied)
+    assert result["approved"] is (failure is None)
+    assert calls.count("kimi-smoke") == int(failure is None)
+    assert calls.count("source-smoke") == int(failure is None)
+    assert "github-denied" not in calls
+    assert not list((tmp_path / "home").glob("activation-probe-*-direct.bin"))
     assert not (tmp_path / "activation.json").exists()
+    if failure == "host":
+        assert result["error_code"] == "GITHUB_HOST_UNAVAILABLE_USER"
+        assert result["isolation_checks"]["engineering_write_allowed"] is True
+
+
+def test_verifier_cli_emits_safe_failure_without_raw_exception(monkeypatch, capsys):
+    from autonomous import verify_isolation as verifier
+    def fail(*args, **kwargs):
+        raise OSError("raw private path or credential detail")
+    monkeypatch.setattr(verifier, "verify", fail)
+    monkeypatch.setattr(sys, "argv", ["verify_isolation.py"])
+    assert verifier.main() == 1
+    assert json.loads(capsys.readouterr().out) == {"approved": False, "error_code": "OSError"}
 
 
 @pytest.mark.skipif(os.name != "nt", reason="NOT_VERIFIED: Windows NTFS junction required")

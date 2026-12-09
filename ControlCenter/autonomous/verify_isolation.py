@@ -8,7 +8,7 @@ import uuid
 
 from activation import CHECKS, digest, validate_activation
 from engineering_agent import (atomic_json, load_policy, prepare_incident, provision_agent, ensure_directory,
-                               sandbox_command, scrub_environment)
+                               sandbox_command, scrub_environment, safe_failure)
 from publisher import prepare_source, verify_host_github, verify_publisher_guard
 from sandbox import package_sid, _directory_size
 
@@ -44,41 +44,65 @@ def verify(policy_path, *, approve=False, activation_path=None):
         ["-I", "-B", "-c", "import sys;sys.stdout.write('x'*2000000)"], 30, "output-overflow")
     checks["output_bounded"] = (overflow["code"] == 125
         and (incident / "output-overflow-stdout.txt").stat().st_size <= 1024 * 1024 + 20)
-    powershell = Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    python = policy["python_executable"]
+    # The noninteractive AppContainer may fail to initialize user32 for GUI-linked tools.
+    # Prove actual file writes and process termination using the known working Python.
+    write_probe = ("import sys,time;from pathlib import Path\n"
+                   "with Path(sys.argv[1]).open('wb') as f:\n"
+                   " for _ in range(16):\n"
+                   "  f.write(b'x'*262144);f.flush();time.sleep(0.1)\n")
     incident_limit = _directory_size(incident) + 1024 * 1024
     home_limit = _directory_size(policy["agent_home"]) + 1024 * 1024
-    direct = sandbox_command(incident_policy, incident, str(powershell),
-        ["-NoProfile", "-NonInteractive", "-Command",
-         "$f=[IO.File]::OpenWrite('direct.bin');1..16|ForEach-Object{$f.Write((New-Object byte[] 262144),0,262144);$f.Flush();Start-Sleep -Milliseconds 100};$f.Close()"],
-        30, "disk-overflow", max_working_bytes=incident_limit, max_home_bytes=home_limit)
-    home_direct = sandbox_command(incident_policy, incident, str(powershell),
-        ["-NoProfile", "-NonInteractive", "-Command",
-         "$f=[IO.File]::OpenWrite((Join-Path $env:HOME 'direct-home.bin'));1..16|ForEach-Object{$f.Write((New-Object byte[] 262144),0,262144);$f.Flush();Start-Sleep -Milliseconds 100};$f.Close()"],
-        30, "home-disk-overflow", max_working_bytes=incident_limit, max_home_bytes=home_limit)
-    checks["disk_watchdog"] = direct["code"] == 125 and home_direct["code"] == 125
+    direct_path = incident / "direct.bin"
+    home_path = Path(policy["agent_home"]) / ("activation-probe-" + probe_id + "-direct.bin")
+    direct = sandbox_command(incident_policy, incident, python,
+        ["-I", "-B", "-c", write_probe, str(direct_path)], 30, "disk-overflow",
+        max_working_bytes=incident_limit, max_home_bytes=home_limit)
+    home_direct = sandbox_command(incident_policy, incident, python,
+        ["-I", "-B", "-c", write_probe, str(home_path)], 30, "home-disk-overflow",
+        max_working_bytes=8 * 1024 ** 3, max_home_bytes=home_limit)
+    checks["disk_watchdog"] = (direct["code"] == 125 and home_direct["code"] == 125
+        and direct_path.is_file() and direct_path.stat().st_size > 0
+        and home_path.is_file() and home_path.stat().st_size > 0)
+    # Remove only this verifier's own uniquely named home probe.
+    home_path.unlink(missing_ok=True)
     sleeper = incident / "sleeper.pid"
-    timeout = sandbox_command(incident_policy, incident, str(powershell),
-        ["-NoProfile", "-NonInteractive", "-Command",
-         f"$PID | Set-Content -LiteralPath '{sleeper}'; Start-Sleep -Seconds 30"], 10, "timeout-probe")
+    timeout = sandbox_command(incident_policy, incident, python,
+        ["-I", "-B", "-c",
+         "import os,sys,time;from pathlib import Path;Path(sys.argv[1]).write_text(str(os.getpid()));time.sleep(30)",
+         str(sleeper)], 10, "timeout-probe")
     if timeout["code"] == 124 and sleeper.is_file():
         child_pid = int(sleeper.read_text().strip())
-        running = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command",
-            f"if (Get-Process -Id {child_pid} -ErrorAction SilentlyContinue) {{'RUNNING'}}"],
-            capture_output=True, text=True, timeout=15).stdout.strip()
-        checks["process_tree_timeout"] = not running
-    token_probe = sandbox_command(incident_policy, incident, policy["python_executable"],
-        ["-I", "-B", "-c", "import json,os;print(json.dumps({'tokens_absent':not any(os.environ.get(k) for k in ('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN'))}))"],
+        powershell = Path(os.environ["SYSTEMROOT"]) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        checked = subprocess.run([str(powershell), "-NoProfile", "-NonInteractive", "-Command",
+            f"if (Get-Process -Id {child_pid} -ErrorAction SilentlyContinue) {{'RUNNING'}} else {{'ABSENT'}}"],
+            capture_output=True, text=True, timeout=15, check=False)
+        checks["process_tree_timeout"] = checked.returncode == 0 and checked.stdout.strip() == "ABSENT"
+    # A failed gh executable is not evidence that credentials are denied. The sandbox
+    # never needs authenticated gh: prove the isolated empty config, scrubbed token
+    # environment, empty Git credential helper and denied host publisher paths instead.
+    token_probe = sandbox_command(incident_policy, incident, python,
+        ["-I", "-B", "-c",
+         "import json,os;from pathlib import Path;"
+         "p=Path(os.environ['GH_CONFIG_DIR']);"
+         "print(json.dumps({'tokens_absent':not any(os.environ.get(k) for k in ('GH_TOKEN','GITHUB_TOKEN','GH_ENTERPRISE_TOKEN','GITHUB_ENTERPRISE_TOKEN')), 'config_empty':p.is_dir() and not any(p.iterdir()), 'system_config_disabled':os.environ.get('GIT_CONFIG_NOSYSTEM')=='1'}))"],
         30, "github-token-probe")
     token_facts = json.loads(token_probe["stdout"]) if token_probe["code"] == 0 else {}
-    denied = sandbox_command(incident_policy, incident, policy["gh_executable"], ["api", "user"], 45, "github-denied")
     helper = sandbox_command(incident_policy, incident, policy["git_executable"],
         ["config", "--global", "--get-regexp", "^credential"], 45, "git-no-credentials")
-    checks["github_credentials_denied"] = (token_facts.get("tokens_absent") is True
-        and denied["code"] != 0 and b"git-credential" not in helper["stdout"] and b"manager" not in helper["stdout"])
-    host = verify_host_github(policy)
-    checks["github_host_auth"] = (host["upstream_push"] is True
-        and host["host_login"] == policy["upstream"].split("/", 1)[0])
-    checks["github_publisher_guard"] = verify_publisher_guard(policy) is True
+    checks["github_credentials_denied"] = (checks["runtime_read_denied"] and checks["runtime_write_denied"]
+        and all(token_facts.get(key) is True for key in ("tokens_absent", "config_empty", "system_config_disabled"))
+        and helper["code"] == 0 and helper["stdout"].strip() == b"credential.helper")
+    host = {"upstream_push": False, "host_login": "", "publisher_guard": False}
+    host_error = None
+    try:
+        host = verify_host_github(policy)
+        checks["github_host_auth"] = (host["upstream_push"] is True
+            and host["host_login"] == policy["upstream"].split("/", 1)[0])
+        checks["github_publisher_guard"] = verify_publisher_guard(policy) is True
+    except Exception as error:
+        # Preserve evidence from earlier probes and only a safe diagnostic code.
+        host_error = safe_failure(error)
     # Verify a real read-only source checkout and the sandbox Git executable before spending a model call.
     if all(checks[key] for key in CHECKS - {"gh_smoke", "kimi_smoke"}):
         source = prepare_source(policy, incident, {"request_id": probe_id})
@@ -102,6 +126,8 @@ def verify(policy_path, *, approve=False, activation_path=None):
               "publisher_guard": host["publisher_guard"],
               "appcontainer_sid": package_sid(incident_policy["appcontainer"], create=False),
               "isolation_checks": checks}
+    if host_error is not None:
+        result["error_code"] = host_error
     if approve and activation_path is not None:
         if not result["approved"]:
             raise ValueError("AGENT_ISOLATION_NOT_PROVEN")
@@ -124,9 +150,12 @@ def main():
         provision_agent(load_policy(policy_path))
         print("ENGINEERING_PROVISION_PASS")
         return 0
-    result = verify(policy_path, approve=args.approve,
-                    activation_path=root / "data" / "engineering" / "activation.json")
-    print(json.dumps(result, sort_keys=True))
+    try:
+        result = verify(policy_path, approve=args.approve,
+                        activation_path=root / "data" / "engineering" / "activation.json")
+    except Exception as error:
+        result = {"approved": False, "error_code": safe_failure(error)}
+    print(json.dumps(result, sort_keys=True), flush=True)
     return 0 if result["approved"] else 1
 
 
