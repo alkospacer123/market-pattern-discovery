@@ -1,6 +1,10 @@
 # V20 Control Center — data/telemetry, security, test gates
 
-## 06.12.2026 — autonomous monitoring and engineering isolation
+## 09.12.2026 — #662: simplified agent security and verification
+
+One fixed AppContainer and one-time inherited FullControl on incidents/home, ReadAndExecute on tools/autonomous; no ACL changes by monitor or worker. Shared engineering workspaces are not isolated from each other or immutable archives; a fresh attempt directory prevents host reuse of an old agent-controlled checkout. Production runtime, queue, receipt and host publisher credentials remain outside that trust domain. No reduction of engineering capability. See [actual update and verification](V20_AUTONOMOUS_MONITORING.md). Exact SOURCE `717e4dbd1a4a3503ad86b0ec7984c0d50a6052ef`: native Windows current suite (48285572298), Main Admission (48285572198) and frozen CC-03 (48285572218) SUCCESS. #661 closed without Merge. Native CI is not evidence that the revised agent works on Intel; physical acceptance, Kimi smoke and activation NOT_RUN for #662. Earlier results below are historical (including former per-incident isolation); do not copy their ACL or activation procedures to #662.
+
+## 06.12.2026 — historical autonomous monitoring and engineering isolation
 
 [Архитектура и rollout](V20_AUTONOMOUS_MONITORING.md). Новый monitor использует существующий pinned exporter/receiver без изменения TTL/history. Дополнительные обязательные классы: incident dedup/restart, expected/unexpected HALT, transient recovery без агента, persistent FAULT/PENDING/source/TASK, SMTP до/после `DATA`, daily catch-up, AppContainer dual-principal ACL, Job-tree timeout, worker phase recovery, host GitHub identity, PR base/head repository/incident identity и hash-checked install/rollback.
 

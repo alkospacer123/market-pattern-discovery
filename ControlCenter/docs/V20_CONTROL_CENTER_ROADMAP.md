@@ -1,5 +1,7 @@
 # Control Center — V20 roadmap CC-00–CC-08
 
+**09.12.2026 — ближайшая незакрытая задача: восстановить автономного инженерного агента.** Единственный кандидат [#662](https://github.com/alkospacer123/market-pattern-discovery/pull/662), #661 CLOSED WITHOUT MERGE. SOURCE native Windows/Main Admission/frozen CC-03 CI PASS на принятом коде; Intel NOT_RUN. Не добавлять новых архитектурных этапов: один постоянный профиль, достаточные права в инженерной области, однократная настройка → штатная физическая проверка Kimi Code на Intel → отдельная активация владельцем после PASS. [STATUS](../STATUS.md) — актуальные факты, [операционный маршрут](V20_AUTONOMOUS_MONITORING.md). Действующая торговая система и её полномочия не изменяются.
+
 **GitHub status 22.11.2026:** MAIN `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`, PR #568 MERGED. Актуальный source guide: [START HERE](V20_START_HERE_SOURCE_MAP.md), [CC-07](V20_CC07_COMMAND_CONTRACT.md), [CC-08](V20_CC08_OPERATIONS.md), [Kimi exam](V20_KIMI_EXAM.md). Следующий этап — Maintenance → проверяемая документация/Kimi → физическая приёмка по необходимости → Recovery в конце. Ниже срез 20.11 и более ранняя хронология остаются датированными свидетельствами, а не свежим LIVE.
 
 **Актуальная операторская сводка: 20.11.2026.** Подтверждения от владельца Intel и GitHub зафиксированы на дату наблюдения; не трактовать как постоянное состояние FINAM или роботов. GitHub `main` при подготовке: `0881d1e08b51a564fb54bb7d334d1578fc130400`; PR #568 head `b9da21b3b5e530460ed54100add999fa5afcf131`, только `ControlCenter/`.

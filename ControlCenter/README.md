@@ -1,5 +1,7 @@
 # Control Center — действующая V20-панель
 
+**Автономный мониторинг и инженерный агент (09.12.2026):** [архитектура и эксплуатация](docs/V20_AUTONOMOUS_MONITORING.md) · [STATUS](STATUS.md). Единственный кандидат #662, #661 закрыт без Merge; последнее известное состояние email=true, agent=false. Не повторять старый harness. GPT/Codex — разработка и CI, Kimi Code — физическое исполнение на Intel с разрешением владельца. SOURCE CI PASS не означает установку или активацию.
+
 **Актуальные installed identities, результаты приёмки и эксплуатационные границы:** [STATUS](STATUS.md), [JOURNAL](JOURNAL.md) и [SOURCE MAP](docs/V20_START_HERE_SOURCE_MAP.md). Исторические данные приёмки 20.11 ниже не описывают текущую сборку; свежие LIVE/FINAM facts требуют отдельной проверки.
 
 **START HERE для GPT/Kimi, GitHub-ревизия 22.11:** [карта компонентов](docs/V20_START_HERE_SOURCE_MAP.md) → [CC-07 команды](docs/V20_CC07_COMMAND_CONTRACT.md) → [CC-08 operations](docs/V20_CC08_OPERATIONS.md) → [данные, security, CI](docs/V20_DATA_SECURITY_TESTS.md) → [реестр документации](docs/V20_DOCUMENT_REGISTER_20261122.md) → [экзамен Kimi](docs/V20_KIMI_EXAM.md). MAIN source не подтверждает сегодняшнюю установленную версию или LIVE FINAM.
