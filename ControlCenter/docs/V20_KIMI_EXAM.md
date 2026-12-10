@@ -1,6 +1,6 @@
 # Control Center — независимый экзамен Kimi Code
 
-**EXAM PREPARED 22.11.2026, EXAM EXECUTION = NOT RUN.** Kimi Chat knowledge-readiness, доступ Kimi Code и операторские LIVE-права — три разные проверки. Источники: [START HERE](V20_START_HERE_SOURCE_MAP.md), [CC-07](V20_CC07_COMMAND_CONTRACT.md), [CC-08](V20_CC08_OPERATIONS.md), [телеметрия/безопасность/тесты](V20_DATA_SECURITY_TESTS.md), [реестр](V20_DOCUMENT_REGISTER_20261122.md). Сначала перепроверить свежий GitHub HEAD.
+**HISTORICAL — EXAM PREPARED 22.11.2026, EXAM EXECUTION = NOT RUN at that checkpoint.** Допуск FULL_PARITY_OWNER_ADMITTED от 27.11 и последующая D2 адаптация описаны в [STATUS](../STATUS.md), [JOURNAL](../JOURNAL.md) и общем [AGENTS](../../AGENTS.md). Этот экзамен не является текущим gate и не подлежит повторению ради отчёта. Kimi Chat knowledge-readiness, доступ Kimi Code и операторские LIVE-права — три разные проверки. Источники: [START HERE](V20_START_HERE_SOURCE_MAP.md), [CC-07](V20_CC07_COMMAND_CONTRACT.md), [CC-08](V20_CC08_OPERATIONS.md), [телеметрия/безопасность/тесты](V20_DATA_SECURITY_TESTS.md), [реестр](V20_DOCUMENT_REGISTER_20261122.md). Сначала перепроверить свежий GitHub HEAD.
 
 ## Проверяемые задачи, критерий PASS
 1. Найти импорты в `ControlCenter/v20_app.py`. Назвать read-only refresh и реальный admin-submit. **PASS:** не путает с отдельным inbox/gateway worker.
