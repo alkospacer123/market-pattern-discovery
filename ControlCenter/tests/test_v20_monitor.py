@@ -650,11 +650,13 @@ def disposable_paths(root):
 
 def test_disabled_email_never_accumulates_outbox_or_loses_incident_history(tmp_path):
     paths = disposable_paths(tmp_path)
+    def active_slot(index):
+        return NOW.replace(hour=4, minute=7) + timedelta(days=index // 34, minutes=30 * (index % 34))
     for index in range(260):
         def receiver(now, index=index):
             return {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
                                   code=f"FAULT_{index // 2}") for robot in mon.ROBOTS}
-        result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30 * index),
+        result = cli.run_once(paths=paths, now=active_slot(index),
                               refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver,
                               policy=cli.default_policy(), activation=False)
         assert result["result"] == "MONITOR_PASS"
@@ -662,7 +664,7 @@ def test_disabled_email_never_accumulates_outbox_or_loses_incident_history(tmp_p
     state = mon.load_state(paths["monitor"] / "state.json")
     assert len(state["incidents"]) <= 130
     assert sum(incident["active"] for incident in state["incidents"].values()) == 1
-    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30 * 260),
+    result = cli.run_once(paths=paths, now=active_slot(260),
         refresh=lambda: "READONLY_EXPORT_PASS",
         receiver=lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
                                            code="FAULT_129") for robot in mon.ROBOTS},
@@ -682,7 +684,7 @@ def test_disabled_email_never_accumulates_outbox_or_loses_incident_history(tmp_p
         document = dict(template, event_id=f"disabled-old-{index}",
                         message_id=f"disabled-old-{index}@control-center.local")
         mon.atomic_json(paths["outbox"] / (f"{index:064x}.json"), document)
-    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=30 * 260, days=1),
+    result = cli.run_once(paths=paths, now=active_slot(260) + timedelta(days=1),
         refresh=lambda: "READONLY_EXPORT_PASS",
         receiver=lambda now: {robot: report(now) for robot in mon.ROBOTS},
         policy=cli.default_policy(), activation=False)
@@ -690,7 +692,7 @@ def test_disabled_email_never_accumulates_outbox_or_loses_incident_history(tmp_p
     assert len(list(paths["outbox"].glob("*.json"))) == mon.MAX_OUTBOX_FILES
     assert result["delivery"]["suppressed"]
     assert mon.load_state(paths["monitor"] / "state.json")["daily_delivery"] == "DISABLED"
-    rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
+    rows = [event for path in sorted(paths["history"].glob("*.jsonl")) for event in mon.read_history(path)]
     assert rows[-1]["type"] == "DAILY" and rows[-1]["notification_status"] == "DISABLED"
 
 
@@ -1517,135 +1519,6 @@ def test_run_once_uses_confirmed_launch_and_persistent_attempt_log(tmp_path):
     assert len(records) == 2 and records[-1]["result"] == "STARTED"
 
 
-def maintenance_fault(at, *, robot="V20_SHALLOW", code="FAULT_FINAM_HTTP_503", task="RUNNING", switch="ARMED"):
-    row = report(at, result="FAULT", code=code, task=task, switch=switch)
-    previous = {"at": at - timedelta(seconds=1), "cycle": row["cycle"] - 1,
-                "result": "PASS", "code": "MOEX_CLOSED_PROTECTED_MONITOR"}
-    row["events"] = (previous, row["events"][0])
-    return row
-
-
-def test_finam_maintenance_defers_and_recovers_without_email_or_agent(tmp_path):
-    state = mon.initial_state()
-    first_at = datetime(2026, 12, 8, 2, 7, 7, tzinfo=timezone.utc)
-    second_at = first_at + timedelta(minutes=30)
-    third_at = second_at + timedelta(minutes=30)
-    first = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(first_at)}, first_at)
-    assert [event["type"] for event in first] == ["MAINTENANCE_OBSERVED"]
-    incident = next(iter(state["incidents"].values()))
-    assert incident["maintenance_pending"] is True and incident["maintenance_logged"] is True
-    assert incident["evidence"]["healthy"] is False
-    assert incident["count"] == 1 and not incident["alerted"] and not incident["agent_requested"]
-    mon.enqueue_notifications(tmp_path / "outbox", first, first_at)
-    assert not list((tmp_path / "outbox").glob("*.json"))
-    second = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(second_at)}, second_at)
-    assert second == []
-    mon.atomic_json(tmp_path / "state.json", state)
-    state = mon.load_state(tmp_path / "state.json")
-    third = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(third_at)}, third_at)
-    assert third == []
-    incident = next(iter(state["incidents"].values()))
-    assert incident["count"] == 3 and not incident["alerted"] and not incident["agent_requested"]
-    recovered_at = third_at + timedelta(minutes=5)
-    recovered = mon.process_cycle(state, {"V20_SHALLOW": report(recovered_at)}, recovered_at)
-    assert [event["type"] for event in recovered] == ["RECOVERY_OBSERVED"]
-    assert not list(paths for paths in (tmp_path / "outbox").glob("*.json"))
-    assert not list((tmp_path / "requests").glob("*.json")) if (tmp_path / "requests").exists() else True
-    daily = mon.daily_event(state, first + second + third + recovered, third_at + timedelta(minutes=30))
-    assert "MAINTENANCE_OBSERVED" in daily["body"]
-    assert "RECOVERY_OBSERVED" not in daily["body"]
-    assert next(iter(state["incidents"].values()))["closed_reason"] == "RECOVERED"
-
-
-def test_finam_maintenance_releases_immediately_after_window():
-    state = mon.initial_state()
-    first_at = datetime(2026, 12, 8, 2, 7, 7, tzinfo=timezone.utc)
-    for offset in (0, 30, 60):
-        at = first_at + timedelta(minutes=offset)
-        events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(at)}, at)
-    incident = next(iter(state["incidents"].values()))
-    assert incident["count"] == 3 and incident["maintenance_pending"] is True
-    after = first_at + timedelta(minutes=90)
-    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(after)}, after)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
-    assert incident["maintenance_pending"] is False
-    assert incident["alerted"] is True and incident["agent_requested"] is True
-    assert incident["count"] == 4
-
-
-def test_finam_maintenance_window_exact_boundaries():
-    state = mon.initial_state()
-    first_at = datetime(2026, 12, 8, 2, 0, 0, tzinfo=timezone.utc)
-    before_end = datetime(2026, 12, 8, 3, 14, 59, tzinfo=timezone.utc)
-    at_end = datetime(2026, 12, 8, 3, 15, 0, tzinfo=timezone.utc)
-    assert [event["type"] for event in mon.process_cycle(
-        state, {"V20_SHALLOW": maintenance_fault(first_at)}, first_at)] == ["MAINTENANCE_OBSERVED"]
-    assert mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(before_end)}, before_end) == []
-    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(at_end)}, at_end)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
-
-
-def test_finam_maintenance_does_not_defer_incident_started_before_window():
-    state = mon.initial_state()
-    first_at = datetime(2026, 12, 8, 1, 37, 0, tzinfo=timezone.utc)
-    second_at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
-    assert mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(first_at)}, first_at) == []
-    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_fault(second_at)}, second_at)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
-    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
-
-
-@pytest.mark.parametrize("robot,code", [("V20_OBV", "FAULT_FINAM_HTTP_503"),
-                                       ("V20_SHALLOW", "FAULT_FINAM_HTTP_500")])
-def test_finam_maintenance_other_robot_or_code_uses_normal_rules(robot, code):
-    state = mon.initial_state()
-    at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
-    assert mon.process_cycle(state, {robot: maintenance_fault(at, robot=robot, code=code)}, at) == []
-    later = at + timedelta(minutes=30)
-    events = mon.process_cycle(state, {robot: maintenance_fault(later, robot=robot, code=code)}, later)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
-    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
-
-
-@pytest.mark.parametrize("mode", ["task", "halt", "stale", "cycle", "pending", "local"])
-def test_finam_maintenance_rejects_contradictory_evidence(mode):
-    state = mon.initial_state()
-    at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
-    current = maintenance_fault(at)
-    if mode == "task":
-        current["task_state"] = "READY"
-    elif mode == "halt":
-        current["kill_switch"] = "HALTED"
-    elif mode == "stale":
-        current["heartbeat_at"] = at - timedelta(seconds=301)
-    elif mode == "cycle":
-        current["events"][-1]["cycle"] -= 1
-    elif mode == "pending":
-        current["events"] = ({"at": at - timedelta(seconds=1), "cycle": 9,
-                              "result": "PENDING", "code": "STOP_ACK_NEEDS_BROKER_PROOF"}, current["events"][-1])
-    else:
-        current["positions_local"] = 1
-    assert mon.process_cycle(state, {"V20_SHALLOW": current}, at) == []
-    later = at + timedelta(minutes=30)
-    current = maintenance_fault(later)
-    if mode == "task":
-        current["task_state"] = "READY"
-    elif mode == "halt":
-        current["kill_switch"] = "HALTED"
-    elif mode == "stale":
-        current["heartbeat_at"] = later - timedelta(seconds=301)
-    elif mode == "cycle":
-        current["events"][-1]["cycle"] -= 1
-    elif mode == "pending":
-        current["events"] = ({"at": later - timedelta(seconds=1), "cycle": 9,
-                              "result": "PENDING", "code": "STOP_ACK_NEEDS_BROKER_PROOF"}, current["events"][-1])
-    else:
-        current["positions_local"] = 1
-    events = mon.process_cycle(state, {"V20_SHALLOW": current}, later)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
-    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
-
-
 def test_task_snapshot_normalizes_real_windows_state_case(monkeypatch):
     result = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps({
         "state": "Running", "enabled": True, "last_run_utc": None, "last_result": 267011}), stderr="")
@@ -1680,28 +1553,6 @@ def test_launch_cancelled_after_worker_acceptance_is_not_reported_started(tmp_pa
     assert terminal["result"] == "CANCELLED" and terminal["worker_accepted"] is True
 
 
-def test_finam_maintenance_requires_immediately_preceding_closed_pass():
-    state = mon.initial_state()
-    at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
-    current = maintenance_fault(at)
-    current["events"] = (
-        {"at": at - timedelta(seconds=2), "cycle": 8, "result": "PASS", "code": "MOEX_CLOSED_PROTECTED_MONITOR"},
-        {"at": at - timedelta(seconds=1), "cycle": 9, "result": "FAULT", "code": "FAULT_FINAM_HTTP_500"},
-        current["events"][-1],
-    )
-    assert mon.process_cycle(state, {"V20_SHALLOW": current}, at) == []
-    later = at + timedelta(minutes=30)
-    current = maintenance_fault(later)
-    current["events"] = (
-        {"at": later - timedelta(seconds=2), "cycle": 8, "result": "PASS", "code": "MOEX_CLOSED_PROTECTED_MONITOR"},
-        {"at": later - timedelta(seconds=1), "cycle": 9, "result": "FAULT", "code": "FAULT_FINAM_HTTP_500"},
-        current["events"][-1],
-    )
-    events = mon.process_cycle(state, {"V20_SHALLOW": current}, later)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
-    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
-
-
 def test_launch_consumed_cancel_marker_is_terminal_cancelled(tmp_path):
     paths, request_path = launch_request(tmp_path)
     calls = []
@@ -1723,3 +1574,58 @@ def test_launch_consumed_cancel_marker_is_terminal_cancelled(tmp_path):
     assert request["status"] == "CANCELLED" and request["failure"] == "CANCELLED_BY_RECOVERY"
     terminal = launch_records(paths)[-1]
     assert terminal["result"] == "CANCELLED" and terminal["worker_accepted"] is True
+
+
+
+@pytest.mark.parametrize("hour,minute", [(0, 0), (0, 7), (5, 37), (6, 59)])
+def test_night_skip_precedes_all_monitor_io(tmp_path, hour, minute):
+    now = datetime(2026, 12, 10, hour, minute, tzinfo=mon.MSK)
+    root = tmp_path / "must-not-be-created"
+    paths = {key: root / key for key in ("monitor", "history", "outbox", "requests", "audit", "policy", "activation")}
+    def forbidden(*args, **kwargs):
+        pytest.fail("night cycle must not call any external operation")
+    assert cli.run_once(paths=paths, now=now, refresh=forbidden, receiver=forbidden,
+                        starter=forbidden, smtp_factory=forbidden, task_reader=forbidden) == {"result": "MONITOR_NIGHT_SKIP"}
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("robot", mon.ROBOTS)
+def test_morning_fault_is_not_robot_specific(robot):
+    state = mon.initial_state()
+    now = datetime(2026, 12, 10, 7, 7, tzinfo=mon.MSK)
+    for at in (now, now + timedelta(minutes=30)):
+        events = mon.process_cycle(state, {r: report(at, result="FAULT" if r == robot else "PASS",
+            code="FAULT_FINAM_HTTP_503" if r == robot else "WAIT_NEXT_M15_OPEN") for r in mon.ROBOTS}, at)
+    request = mon.agent_request(next(e for e in events if e["type"] == "AGENT_REQUEST"))
+    assert request["robot"] == robot
+    assert set(request["fleet_context"]) == set(mon.ROBOTS)
+    assert request["fleet_context"][robot]["kind"] == "FAULT"
+    assert all(request["fleet_context"][r]["assessment_at"] == mon.utc_text(at) for r in mon.ROBOTS)
+    assert all(request["fleet_context"][r]["kind"] == "ARMED" for r in mon.ROBOTS if r != robot)
+
+
+def test_fleet_context_missing_never_reuses_previous_observation():
+    state = mon.initial_state()
+    now = NOW
+    mon.process_cycle(state, {r: report(now, result="FAULT", code="FAULT_FINAM_HTTP_503") for r in mon.ROBOTS}, now)
+    later = now + timedelta(minutes=30)
+    events = mon.process_cycle(state, {"V20_OBV": report(later, result="FAULT", code="FAULT_FINAM_HTTP_503")}, later)
+    request = mon.agent_request(next(e for e in events if e["type"] == "AGENT_REQUEST"))
+    assert request["fleet_context"]["V20_SHALLOW"] is None
+    assert request["fleet_context"]["V20_INSIDE"] is None
+    assert request["fleet_context"]["V20_OBV"]["kind"] == "FAULT"
+
+
+@pytest.mark.parametrize("hour,minute", [(22, 0), (23, 37)])
+def test_evening_monitor_preserves_queue_without_late_agent(tmp_path, hour, minute):
+    paths = disposable_paths(tmp_path)
+    now = datetime(2026, 12, 10, hour, minute, tzinfo=mon.MSK)
+    def forbidden(*args, **kwargs):
+        pytest.fail("late Diagnostics launch")
+    result = cli.run_once(paths=paths, now=now, refresh=lambda: "READONLY_EXPORT_PASS",
+                          receiver=lambda at: {r: report(at) for r in mon.ROBOTS},
+                          policy=dict(cli.default_policy(), agent_enabled=True), activation={},
+                          starter=forbidden, task_reader=forbidden)
+    assert result["result"] == "MONITOR_PASS"
+    assert result["agent"] == "OUTSIDE_ENGINEERING_WINDOW"
+    assert paths["monitor"].joinpath("state.json").exists()

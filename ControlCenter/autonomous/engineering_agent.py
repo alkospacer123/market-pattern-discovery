@@ -591,13 +591,19 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
 
 
 def main():
+    # Match the monitor's operating window; a two-hour Scheduler limit makes
+    # 22:00 MSK the latest boundary for new Diagnostics work.
+    if not 7 <= datetime.now(timezone(timedelta(hours=3))).hour < 22:
+        print(json.dumps({"result": "AGENT_OUTSIDE_ENGINEERING_WINDOW"}))
+        return 0
     root = Path("C:/Control Center")
     result = run_worker(root / "autonomous" / "agent-policy.json",
                         root / "data" / "engineering" / "activation.json",
                         root / "data" / "engineering" / "requests")
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["result"] in ("COMPLETED", "AGENT_QUEUE_EMPTY", "AGENT_BUSY") else 1
+    return 0 if result["result"] in ("COMPLETED", "CANCELLED", "AGENT_QUEUE_EMPTY", "AGENT_BUSY") else 1
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
