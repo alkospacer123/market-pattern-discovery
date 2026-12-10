@@ -2,6 +2,8 @@
 
 **MAIN audit 22.11.2026:** `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`. Все **28 ранее существовавших** Markdown-файлов `ControlCenter/` классифицированы вместе с пятью новыми документами передачи знаний. Статус CURRENT — авторитет по GitHub-коду, а не гарантированная физическая LIVE-приёмка.
 
+**Дополнение 10.12.2026 — действующий автономный контур после #665:** [STATUS](../STATUS.md) и [JOURNAL](../JOURNAL.md) — актуальные факты установки и эксплуатации; [V20_AUTONOMOUS_MONITORING](V20_AUTONOMOUS_MONITORING.md) — текущая схема, ограничения и штатное обновление. `autonomous/engineering_agent.md` и [канонический global AGENTS](../../recovery/kimi/KIMI_CODE_GLOBAL_AGENTS.md) — действующие инструкции, физически установленные с #665; не менять их ради документационной актуализации. Dated acceptance, CI и historical entries ниже сохраняются как evidence.
+
 Метки: **CURRENT** — актуальный V20 8502; **HISTORICAL** — H1/M15 8501/ранняя стадия; **SOURCE_EVIDENCE** — датированный отчёт/аудит; **SUPERSEDED** — не использовать как нынешний guide V20; **RESEARCH** — предложение, не implementation; **UNKNOWN** — недостаточно подтверждений. У смешанных документов статус указывается по разделам.
 
 | Документ (от `ControlCenter/`) | Статус |
@@ -38,7 +40,10 @@
 | `docs/V20_CC07_COMMAND_CONTRACT.md` | CURRENT: команды |
 | `docs/V20_DATA_SECURITY_TESTS.md` | CURRENT: данные/security/CI |
 | `docs/V20_HEALTH_EXPOSURE_FIX_20261126.md` | SOURCE_EVIDENCE / REVIEW_CANDIDATE: HEALTHY/exposure fix; не INSTALLED/LIVE |
-| `docs/V20_KIMI_EXAM.md` | CURRENT: экзамен prepared |
+| `docs/V20_KIMI_EXAM.md` | HISTORICAL: подготовленный экзамен 22.11, не повторять принятые этапы |
+| `STATUS.md` / `JOURNAL.md` | CURRENT: факты и хронология |
+| `docs/V20_AUTONOMOUS_MONITORING.md` | CURRENT: мониторинг / host_nonadmin агент; датированные ранние схемы HISTORICAL |
+| `autonomous/engineering_agent.md` | CURRENT: runtime runbook, установленная identity отдельно |
 | `docs/V20_DOCUMENT_REGISTER_20261122.md` | CURRENT: реестр |
 
 ## Не-Markdown и файлы сопровождения

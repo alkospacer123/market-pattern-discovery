@@ -1,6 +1,6 @@
 # Control Center — действующая V20-панель
 
-**Автономный мониторинг и инженерный агент (09.12.2026):** [архитектура и эксплуатация](docs/V20_AUTONOMOUS_MONITORING.md) · [STATUS](STATUS.md). Единственный кандидат #662, #661 закрыт без Merge; последнее известное состояние email=true, agent=false. Не повторять старый harness. GPT/Codex — разработка и CI, Kimi Code — физическое исполнение на Intel с разрешением владельца. SOURCE CI PASS не означает установку или активацию.
+**Автономный мониторинг и инженерный агент (10.12.2026):** #662 → #664 → #665 MERGED и INSTALLED; последняя подтверждённая активация #665 — 11/11 physical readiness PASS, `email_enabled=true`, `agent_enabled=true`. Обычный non-admin процесс `ccpanel`, без AppContainer; мониторинг 07:00–00:00 МСК, работа над общей первопричиной для Shallow/OBV/Inside. [Действующая схема и штатное обновление](docs/V20_AUTONOMOUS_MONITORING.md) · [STATUS](STATUS.md) · [JOURNAL](JOURNAL.md). Merge и установка будущих исправлений — отдельно по разрешению владельца. Реальная отработка нового инцидента после #665 ещё не подтверждена.
 
 **Актуальные installed identities, результаты приёмки и эксплуатационные границы:** [STATUS](STATUS.md), [JOURNAL](JOURNAL.md) и [SOURCE MAP](docs/V20_START_HERE_SOURCE_MAP.md). Исторические данные приёмки 20.11 ниже не описывают текущую сборку; свежие LIVE/FINAM facts требуют отдельной проверки.
 
