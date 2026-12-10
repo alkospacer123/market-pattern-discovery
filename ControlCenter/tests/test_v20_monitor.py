@@ -1646,6 +1646,73 @@ def test_finam_maintenance_rejects_contradictory_evidence(mode):
     assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
 
 
+def maintenance_window_fault(at, window, *, robot="V20_SHALLOW", code="FAULT_FINAM_HTTP_503",
+                             task="RUNNING", switch="ARMED"):
+    row = report(at, result="FAULT", code=code, task=task, switch=switch)
+    row["events"] = tuple({"at": at - timedelta(seconds=len(window) - index - 1),
+                           "cycle": row["cycle"] - len(window) + index + 1,
+                           "result": result, "code": event_code}
+                          for index, (result, event_code) in enumerate(window))
+    return row
+
+
+def test_finam_maintenance_defers_mixed_window_observed_after_transition():
+    state = mon.initial_state()
+    first_at = datetime(2026, 12, 10, 2, 7, 0, tzinfo=timezone.utc)
+    window = [("PASS", "MOEX_CLOSED_PROTECTED_MONITOR")] * 8 + [("FAULT", "FAULT_FINAM_HTTP_503")] * 2
+    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_window_fault(first_at, window)}, first_at)
+    assert [event["type"] for event in events] == ["MAINTENANCE_OBSERVED"]
+    incident = next(iter(state["incidents"].values()))
+    assert incident["maintenance_pending"] is True and incident["count"] == 1
+    second_at = first_at + timedelta(minutes=30)
+    assert mon.process_cycle(state, {"V20_SHALLOW": maintenance_window_fault(
+        second_at, [("FAULT", "FAULT_FINAM_HTTP_503")] * 10)}, second_at) == []
+    assert not incident["alerted"] and not incident["agent_requested"]
+    recovered_at = second_at + timedelta(minutes=5)
+    recovered = mon.process_cycle(state, {"V20_SHALLOW": report(recovered_at)}, recovered_at)
+    assert [event["type"] for event in recovered] == ["RECOVERY_OBSERVED"]
+
+
+def test_finam_maintenance_defers_uniform_503_window_seen_late():
+    state = mon.initial_state()
+    at = datetime(2026, 12, 10, 2, 37, 0, tzinfo=timezone.utc)
+    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_window_fault(
+        at, [("FAULT", "FAULT_FINAM_HTTP_503")] * 10)}, at)
+    assert [event["type"] for event in events] == ["MAINTENANCE_OBSERVED"]
+    incident = next(iter(state["incidents"].values()))
+    assert incident["maintenance_pending"] is True and not incident["agent_requested"]
+
+
+def test_finam_maintenance_rejects_interleaved_flapping_window():
+    state = mon.initial_state()
+    at = datetime(2026, 12, 10, 2, 7, 0, tzinfo=timezone.utc)
+    window = [("PASS", "MOEX_CLOSED_PROTECTED_MONITOR"), ("FAULT", "FAULT_FINAM_HTTP_503"),
+              ("PASS", "MOEX_CLOSED_PROTECTED_MONITOR"), ("FAULT", "FAULT_FINAM_HTTP_503")]
+    assert mon.process_cycle(state, {"V20_SHALLOW": maintenance_window_fault(at, window)}, at) == []
+    later = at + timedelta(minutes=30)
+    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_window_fault(later, window)}, later)
+    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
+
+
+@pytest.mark.parametrize("window", [
+    [("FAULT", "FAULT_FINAM_SNAPSHOT_HTTP_500"), ("FAULT", "FAULT_FINAM_HTTP_503"),
+     ("FAULT", "FAULT_FINAM_HTTP_503")],
+    [("FAULT", "HALT_FINAM_READ_AUTH_HTTP_401_PERSISTENT"), ("FAULT", "FAULT_FINAM_HTTP_503"),
+     ("FAULT", "FAULT_FINAM_HTTP_503")],
+    [("PASS", "WAIT_NEXT_M15_OPEN"), ("FAULT", "FAULT_FINAM_HTTP_503"),
+     ("FAULT", "FAULT_FINAM_HTTP_503")],
+])
+def test_finam_maintenance_rejects_foreign_codes_in_window(window):
+    state = mon.initial_state()
+    at = datetime(2026, 12, 10, 2, 7, 0, tzinfo=timezone.utc)
+    assert mon.process_cycle(state, {"V20_SHALLOW": maintenance_window_fault(at, window)}, at) == []
+    later = at + timedelta(minutes=30)
+    events = mon.process_cycle(state, {"V20_SHALLOW": maintenance_window_fault(later, window)}, later)
+    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert not next(iter(state["incidents"].values())).get("maintenance_pending", False)
+
+
 def test_task_snapshot_normalizes_real_windows_state_case(monkeypatch):
     result = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps({
         "state": "Running", "enabled": True, "last_run_utc": None, "last_result": 267011}), stderr="")
@@ -1680,7 +1747,7 @@ def test_launch_cancelled_after_worker_acceptance_is_not_reported_started(tmp_pa
     assert terminal["result"] == "CANCELLED" and terminal["worker_accepted"] is True
 
 
-def test_finam_maintenance_requires_immediately_preceding_closed_pass():
+def test_finam_maintenance_rejects_mixed_closed_and_foreign_fault_window():
     state = mon.initial_state()
     at = datetime(2026, 12, 8, 2, 7, 0, tzinfo=timezone.utc)
     current = maintenance_fault(at)

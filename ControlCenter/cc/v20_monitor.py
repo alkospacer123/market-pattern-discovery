@@ -328,11 +328,25 @@ def _finam_maintenance_conditions(current, now, *, initial=False):
     if initial:
         if len(events) < 2:
             return False
-        previous = events[-2]
-        cycle = current.get("cycle")
-        if (previous.get("result") != "PASS"
-                or previous.get("code") != "MOEX_CLOSED_PROTECTED_MONITOR"
-                or type(cycle) is not int or previous.get("cycle") != cycle - 1):
+        # The monitor observes about every 30 minutes while the robot cycles
+        # every ~2 minutes, so the PASS -> FAULT transition is usually scrolled
+        # out of the bounded 10-event window before the first observation.
+        # Accept a window made solely of closed-market PASS cycles and this
+        # exact 503 FAULT with the FAULTs contiguous at the tail; flapping,
+        # foreign codes or any non-closed PASS keep normal escalation.
+        saw_fault = False
+        for item in events:
+            result = item.get("result")
+            if result == "FAULT":
+                if item.get("code") != current.get("code"):
+                    return False
+                saw_fault = True
+            elif result == "PASS" and not saw_fault \
+                    and item.get("code") == "MOEX_CLOSED_PROTECTED_MONITOR":
+                continue
+            else:
+                return False
+        if not saw_fault:
             return False
     if any(current.get(key) is not None
            for key in ("positions_local", "stops_local", "unresolved_local")):
