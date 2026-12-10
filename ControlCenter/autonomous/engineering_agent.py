@@ -263,11 +263,13 @@ def build_prompt(policy, request):
     runbook = Path(__file__).with_name("engineering_agent.md").read_text(encoding="utf-8")
     if not 0 < len(runbook) <= 32768:
         raise ValueError("ENGINEERING_RUNBOOK_INVALID")
-    return (runbook + "\n\nAutonomous engineering incident. The host process working directory is `incident`; "
-            "the exact prepared source checkout is `incident/source`. "
+    return (runbook + "\n\nAutonomous engineering incident. The actual process cwd is the host-created incident directory. "
+            "The repository is `source/` relative to that cwd; root instructions are `source/AGENTS.md`. "
+            "After `cd source`, use repository-root-relative paths. "
             "This is an ordinary non-admin host process, not an access-control sandbox. "
             "The host already cloned " + policy["upstream"] + " and created branch " + request["branch"]
-            + " at exact upstream MAIN commit " + request["upstream_main"] + ". "
+            + " at exact recorded upstream MAIN commit " + request["upstream_main"] + ". "
+            "Use only that fixed base; do not re-resolve moving/current MAIN or perform GitHub operations. "
             "Apply the runbook and every applicable COC check. Sanitized incident JSON=" + incident)
 
 
