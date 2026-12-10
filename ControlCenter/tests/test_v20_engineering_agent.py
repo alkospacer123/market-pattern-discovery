@@ -1086,3 +1086,30 @@ def test_activation_rejects_old_isolation_receipt(tmp_path):
     mon.atomic_json(path, value)
     with pytest.raises(ValueError, match="AGENT_ACTIVATION_INVALID"):
         validate_activation(path, root)
+
+
+
+@pytest.mark.parametrize("hour,expected", [(0, False), (6, False), (7, True), (21, True), (22, False), (23, False)])
+def test_worker_entrypoint_time_window(monkeypatch, capsys, hour, expected):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 10, hour, tzinfo=timezone(timedelta(hours=3))).astimezone(tz)
+    calls = []
+    monkeypatch.setattr(worker, "datetime", Clock)
+    monkeypatch.setattr(worker, "run_worker", lambda *a: calls.append(a) or {"result": "AGENT_QUEUE_EMPTY"})
+    assert worker.main() == 0
+    assert bool(calls) is expected
+    assert json.loads(capsys.readouterr().out)["result"] == ("AGENT_QUEUE_EMPTY" if expected else "AGENT_OUTSIDE_ENGINEERING_WINDOW")
+
+
+@pytest.mark.parametrize("status,exit_code", [("CANCELLED", 0), ("COMPLETED", 0), ("FAILED", 1)])
+def test_worker_terminal_exit_distinguishes_recovery_from_failure(monkeypatch, capsys, status, exit_code):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+    monkeypatch.setattr(worker, "datetime", Clock)
+    monkeypatch.setattr(worker, "run_worker", lambda *a: {"result": status})
+    assert worker.main() == exit_code
+    assert json.loads(capsys.readouterr().out)["result"] == status

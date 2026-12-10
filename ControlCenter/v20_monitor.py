@@ -20,7 +20,7 @@ from cc.manual_gate import export_gate
 from cc.v20_dpapi import unprotect_file
 from cc.v20_file_gate import file_gate
 from cc.v20_manual_export import refresh_once
-from cc.v20_monitor import (AGENT_SCHEMA, CODE, MAX_OUTBOX_FILES, append_jsonl, atomic_json,
+from cc.v20_monitor import (AGENT_SCHEMA, CODE, MAX_OUTBOX_FILES, MSK, append_jsonl, atomic_json,
     cancel_agent_request, cancel_gate, commit_notification_plan, daily_due, daily_event, daily_event_id,
     enqueue_agent_requests, load_state, merge_delivery, parse_time, plan_notifications,
     process_cycle, process_outbox, prune_history, read_control_events, read_history, read_json, smtp_deliver,
@@ -332,6 +332,10 @@ def replay_pending_notifications(state, outbox_root, state_path):
 def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_diagnostics,
              paths=None, policy=None, activation=None, smtp_factory=None, force_daily=False,
              task_reader=diagnostics_task_snapshot):
+    injected_now = now is not None
+    clock = now or datetime.now(timezone.utc)
+    if clock.astimezone(MSK).hour < 7:
+        return {"result": "MONITOR_NIGHT_SKIP"}
     paths = paths or monitor_paths()
     for key in ("monitor", "history", "outbox", "requests"):
         Path(paths[key]).mkdir(parents=True, exist_ok=True)
@@ -406,8 +410,14 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
         for event in events:
             if event["type"] in ("RECOVERY", "SUPERSEDED"):
                 cancel_agent_request(paths["requests"], event["incident_id"])
-        agent_start = launch_diagnostics(policy, paths, activation=activation,
-                                         starter=starter, task_reader=task_reader)
+        # Diagnostics Task has a two-hour execution limit. Do not start it
+        # in the last two hours before midnight; defer to the next active day.
+        launch_clock = now if injected_now else datetime.now(timezone.utc)
+        if 7 <= launch_clock.astimezone(MSK).hour < 22:
+            agent_start = launch_diagnostics(policy, paths, activation=activation,
+                                             starter=starter, task_reader=task_reader)
+        else:
+            agent_start = "OUTSIDE_ENGINEERING_WINDOW"
         delivery = merge_delivery(delivery, process_outbox(paths["outbox"], policy, smtp_factory=smtp_factory))
         delivery["suppressed"] = suppressed
         if not policy.get("email_enabled"):
@@ -442,7 +452,7 @@ def main(argv=None):
         return 0
     result = run_once(paths=paths)
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["result"] in ("MONITOR_PASS", "MONITOR_SOURCE_ERROR", "MONITOR_BUSY") else 2
+    return 0 if result["result"] in ("MONITOR_PASS", "MONITOR_SOURCE_ERROR", "MONITOR_BUSY", "MONITOR_NIGHT_SKIP") else 2
 
 
 if __name__ == "__main__":
@@ -451,3 +461,4 @@ if __name__ == "__main__":
     except Exception as error:
         print("CC_MONITOR_ERROR=" + type(error).__name__, flush=True)
         raise SystemExit(2) from None
+
