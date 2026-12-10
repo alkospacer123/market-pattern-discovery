@@ -298,77 +298,6 @@ def _close(incident, now, reason):
     incident["closed_reason"] = reason
 
 
-def _finam_maintenance_conditions(current, now, *, initial=False):
-    if (current.get("robot") != "V20_SHALLOW" or current.get("kind") != "FAULT"
-            or current.get("code") != "FAULT_FINAM_HTTP_503" or current.get("healthy") is not False
-            or current.get("task_state") != "RUNNING" or current.get("kill_switch") != "ARMED"):
-        return False
-    local_now = now.astimezone(MSK)
-    if not 5 * 60 <= 60 * local_now.hour + local_now.minute < 6 * 60 + 15:
-        return False
-    try:
-        observed = parse_time(current["observed_at"])
-        heartbeat = parse_time(current["heartbeat_at"])
-    except (TypeError, ValueError):
-        return False
-    if (not timedelta(0) <= now - observed <= timedelta(seconds=TTL)
-            or not timedelta(0) <= now - heartbeat <= timedelta(seconds=TTL)):
-        return False
-    events = current.get("events")
-    if type(events) is not list or not events:
-        return False
-    latest = events[-1]
-    if (latest.get("cycle") != current.get("cycle") or latest.get("result") != "FAULT"
-            or latest.get("code") != current.get("code") or latest.get("at") != current.get("heartbeat_at")):
-        return False
-    if any(item.get("result") in ("PENDING", "HALTED")
-           or str(item.get("code", "")).startswith(("HALT_", "PROTECT3_", "R070_"))
-           for item in events):
-        return False
-    if initial:
-        if len(events) < 2:
-            return False
-        # The monitor observes about every 30 minutes while the robot cycles
-        # every ~2 minutes, so the PASS -> FAULT transition is usually scrolled
-        # out of the bounded 10-event window before the first observation.
-        # Accept a window made solely of closed-market PASS cycles and this
-        # exact 503 FAULT with the FAULTs contiguous at the tail; flapping,
-        # foreign codes or any non-closed PASS keep normal escalation.
-        saw_fault = False
-        for item in events:
-            result = item.get("result")
-            if result == "FAULT":
-                if item.get("code") != current.get("code"):
-                    return False
-                saw_fault = True
-            elif result == "PASS" and not saw_fault \
-                    and item.get("code") == "MOEX_CLOSED_PROTECTED_MONITOR":
-                continue
-            else:
-                return False
-        if not saw_fault:
-            return False
-    if any(current.get(key) is not None
-           for key in ("positions_local", "stops_local", "unresolved_local")):
-        return False
-    return True
-
-
-def _defer_finam_maintenance(incident, current, now):
-    if (incident.get("maintenance_pending") is not True
-            or incident.get("alerted") or incident.get("agent_requested")):
-        return False
-    try:
-        first = parse_time(incident["first_seen"]).astimezone(MSK)
-    except (TypeError, ValueError):
-        return False
-    if first.date() != now.astimezone(MSK).date():
-        return False
-    if not 5 * 60 <= 60 * first.hour + first.minute < 6 * 60 + 15:
-        return False
-    return _finam_maintenance_conditions(current, now)
-
-
 def process_assessment(state, current, now):
     robot = current["robot"]
     robots = state["robots"]
@@ -409,21 +338,11 @@ def process_assessment(state, current, now):
                     "code": current["code"], "first_seen": utc_text(now), "last_seen": utc_text(now),
                     "count": 0, "active": True, "alerted": False, "agent_requested": False,
                     "closed_at": None, "closed_reason": None, "evidence": current}
-        if _finam_maintenance_conditions(current, now, initial=True):
-            incident["maintenance_pending"] = True
         state["incidents"][incident_id] = incident
     incident["count"] += 1
     incident["last_seen"] = utc_text(now)
     incident["evidence"] = current
-    if _defer_finam_maintenance(incident, current, now):
-        if not incident.get("maintenance_logged"):
-            events.append({"event_id": "maintenance:" + incident["incident_id"],
-                           "type": "MAINTENANCE_OBSERVED", "robot": robot,
-                           "incident_id": incident["incident_id"], "kind": incident["kind"],
-                           "code": incident["code"], "at": utc_text(now), "evidence": current})
-            incident["maintenance_logged"] = True
-        robots[robot] = {"assessment": current, "active_incident_id": incident["incident_id"]}
-        return events
+    # Historical maintenance state is no longer an escalation exception.
     if incident.get("maintenance_pending"):
         incident["maintenance_pending"] = False
     if incident["count"] >= current["alert_after"] and not incident["alerted"]:
@@ -454,6 +373,14 @@ def process_cycle(state, reports, now, *, refresh_error=None, control_events=())
             previous = state["robots"].get(robot, {}).get("assessment")
             current = assess_report(robot, reports[robot], now, previous, control_events)
             events.extend(process_assessment(state, current, now))
+    # Capture only assessments from this cycle. Missing or failed reports are
+    # explicitly unknown; never substitute a stale previous assessment.
+    fleet = {robot: (state["robots"][robot]["assessment"]
+                     if not refresh_error and robot in reports else None)
+             for robot in ROBOTS}
+    for event in events:
+        if event["type"] == "AGENT_REQUEST":
+            event["fleet_context"] = fleet
     return events
 
 
@@ -615,6 +542,7 @@ def _daily_html(state, recent, displayed, active, suppressed, now, date,
         f'<p class="small">Сформирован: {_h(_msk(now))}; детерминированный код, без участия ИИ.</p>'
         '<table class="summary"><tr><th>События за 24 ч</th><th>Активные инциденты</th><th>Email DISABLED/OUTBOX_FULL</th></tr>'
         f'<tr><td>{len(recent)}</td><td>{len(active)}</td><td>{suppressed}</td></tr></table>'
+        '<p class="small">00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.</p>'
         f'<p class="small">daily notification={_h(notification_status)}</p></div>',
         '<div class="card"><h2>Мониторинг и агент</h2><table>',
     ]
@@ -696,6 +624,7 @@ def daily_event(state, history, now, *, notification_status=None, agent_status=N
     lines = [f"Control Center — ежедневный отчёт за {date} (18:00 МСК)", "",
              f"Сформирован: {_msk(now)}; событий за 24 ч: {len(recent)}; активных инцидентов: {len(active)}; email DISABLED/OUTBOX_FULL: {suppressed}",
              "Отчёт сформирован детерминированным кодом, без участия ИИ.",
+             "00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.",
              f"Мониторинг: {monitor_text}",
              f"Агент: agent_enabled={enabled_text}; activation receipt={receipt_text}", ""]
     for robot in ROBOTS:
@@ -967,7 +896,9 @@ def merge_delivery(left, right):
 def agent_request(event):
     return {"schema_id": AGENT_SCHEMA, "status": "QUEUED", "request_id": event["incident_id"],
             "created_at": event["at"], "robot": event["robot"], "kind": event["kind"],
-            "code": event["code"], "evidence": event["evidence"], "cancelled_at": None}
+            "code": event["code"], "evidence": event["evidence"],
+            "fleet_context": event.get("fleet_context", {robot: None for robot in ROBOTS}),
+            "cancelled_at": None}
 
 
 def enqueue_agent_requests(root, events):
@@ -1025,3 +956,4 @@ def prune_history(root, keep=35):
     files = sorted(Path(root).glob("monitor-*.jsonl"))
     for path in files[:-keep]:
         path.unlink()
+
