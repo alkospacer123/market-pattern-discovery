@@ -263,17 +263,14 @@ def build_prompt(policy, request):
     runbook = Path(__file__).with_name("engineering_agent.md").read_text(encoding="utf-8")
     if not 0 < len(runbook) <= 32768:
         raise ValueError("ENGINEERING_RUNBOOK_INVALID")
-    return (runbook + "\n\nAutonomous engineering incident. Work only inside the source directory of this incident. "
-            "This is an ordinary non-admin host process, not an access-control sandbox. Do not read or change production paths. "
+    return (runbook + "\n\nAutonomous engineering incident. The actual process cwd is the host-created incident directory. "
+            "The repository is `source/` relative to that cwd; root instructions are `source/AGENTS.md`. "
+            "After `cd source`, use repository-root-relative paths. "
+            "This is an ordinary non-admin host process, not an access-control sandbox. "
             "The host already cloned " + policy["upstream"] + " and created branch " + request["branch"]
-            + " at exact upstream MAIN commit " + request["upstream_main"] + ". "
-            "Read AGENTS.md, applicable COC and project profile. Investigate the sanitized evidence, implement only the necessary fix with tests and self-review. "
-            "For a V20 defect follow V20_TradingSystem_M15/AGENTS.md and preserve frozen strategy/risk and operational gates. "
-            "Do not access credentials, fetch, push, call authenticated GitHub APIs or create a PR yourself. "
-            "Never merge, force-push, install, change Scheduled Tasks, ARM/HALT or perform broker operations. "
-            "If no source defect is proven, end with NO_FIX_REQUIRED and the evidence. Otherwise finish with PR_REQUEST_READY after the offline tests and self-review. "
-            "The host publisher reconstructs the file diff in a clean clone, pushes only this incident branch without force and creates the Draft PR, then verifies exact-HEAD CI. "
-            "Sanitized incident JSON=" + incident)
+            + " at exact recorded upstream MAIN commit " + request["upstream_main"] + ". "
+            "Use only that fixed base; do not re-resolve moving/current MAIN or perform GitHub operations. "
+            "Apply the runbook and every applicable COC check. Sanitized incident JSON=" + incident)
 
 
 def verify_pr(policy, incident, url, request_id, *, command=None, expected_head_sha=None):
