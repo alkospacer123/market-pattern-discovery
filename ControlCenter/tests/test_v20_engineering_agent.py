@@ -92,7 +92,10 @@ def test_policy_and_prompt_require_same_repo_host_publication(tmp_path):
     assert "PR_REQUEST_READY" in prompt
     assert "host publisher" in prompt
     assert document["branch"] in prompt and document["upstream_main"] in prompt
-    assert "Do not access credentials" in prompt and "not an access-control sandbox" in prompt
+    assert "Never access production paths" in prompt and "not an access-control sandbox" in prompt
+    assert "incident/source/AGENTS.md" in prompt and "incident/source/recovery/CRITICAL_OPERATIONS_CONTRACT.md" in prompt
+    assert "fresh-context" in prompt and "every applicable COC check" in prompt
+    assert prompt.count("Never merge") == 1
     assert "fork" not in prompt.lower()
     assert "Never merge" in prompt and "--agent-file" not in prompt
 

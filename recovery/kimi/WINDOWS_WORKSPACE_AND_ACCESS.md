@@ -17,7 +17,81 @@ Kimi самостоятельно выполняет обычные разреш
 - V20 `C:\V20Lab` и Control Center `C:\Control Center`: существующие установленные системы остаются на месте. По согласованной задаче — самостоятельная работа, чтение разрешённых несекретных файлов и диагностика; backup, запись установленных файлов, deploy, управление процессами и ARM/HALT только после отдельного согласования и проверок COC, включая backup/rollback и фактическую сверку. Kimi исполняет согласованную установку сам, не правит работающий runtime без протокола обновления.
 - TRL: использовать постоянную базу `C:\TradingResearchLab` в согласованной программе и безопасном контуре. Порядок чтения, проверки Bundle и обязательного сохранения воспроизводимых пакетов всех будущих исследований, включая отрицательные результаты, задаются [TRL Start Here](../../TradingResearchLab/reports/TRL-NOV-2026-KIMI-START-HERE.md) и локальным `C:\TradingResearchLab\README.md`. Не считать исторические H1/M15 каталоги автоматически разрешёнными средами исполнения. Сохранять зависимости, исследования и provenance. Исполняемые тесты и установка зависимостей требуют отдельно согласованного изолированного исполнителя.
 - Историческая проверка C3.3.5 (выполнена в заявленном scope, не повторять): READONLY инвентаризация учебного каталога (включая untracked/ignored, stash, локальные refs и неопубликованные коммиты), проверка актуального GitHub и профильных маршрутов, проверка существования известных рабочих каталогов без чтения production-содержимого. Не читать секреты. Не удалять/перемещать файлы, не менять Windows/production, не запускать проектный код. При неизвестной сохранности — BLOCKED. До удаления доказать сохранность уникальной работы, истории и доступность безопасного fallback всех трёх проектов; отдельное разрешение владельца на удаление обязательно.
-- C3.4: 27.11 владелец закрыл все 11 KDR в принятом scope; [итоговая матрица](KIMI_DEFECTS_AND_REMEDIATION_REGISTER.md). READONLY workspaces и knowledge fallback проверены по отчётам. OS isolation/remote unknown/non-GPT lifecycle не доказаны, обязательные проверки перед зависимыми операциями сохранены. Новых экзаменов KDR нет; FULL_PARITY_OWNER_ADMITTED утверждён владельцем 27.11.2026. Не расширять доступ, пока не выполнены соответствующие gates. Always Ask и COC действуют независимо от каталога/ИИ. Ни один этап не даёт автоматического LIVE-допуска.
+- C3.4: 27.11 владелец закрыл все 11 KDR в принятом scope; [итоговая матрица](KIMI_DEFECTS_AND_REMEDIATION_REGISTER.md). READONLY workspaces и knowledge fallback проверены по отчётам. OS isolation/remote unknown/non-GPT lifecycle не доказаны, обязательные проверки перед зависимыми операциями сохранены. Новых экзаменов KDR нет; FULL_PARITY_OWNER_ADMITTED утверждён владельцем 27.11.2026. Не расширять доступ, пока не выполнены соответствующие gates. С 10.12.2026 владелец утвердил Never Ask (Auto); он не заменяет COC и отдельные разрешения на критические операции и не даёт автоматического LIVE-допуска.
+
+## 10.12.2026 — D2: трёхуровневые инструкции и Never Ask (Auto)
+
+Владелец утвердил Never Ask (Auto), единый [канонический global AGENTS](KIMI_CODE_GLOBAL_AGENTS.md) и локальные профильные AGENTS на Intel. Auto не предоставляет дополнительных полномочий и не отменяет COC, отдельные разрешения на критические операции, запрет blind retry или operation-specific gates.
+
+1. Глобальный слой: канонический `recovery/kimi/KIMI_CODE_GLOBAL_AGENTS.md`; ручная байт-идентичная копия — `C:\Users\alkos\.kimi-code\AGENTS.md`.
+2. Локальный профильный слой: три AGENTS ниже. Они задают назначение, среду и маршруты к актуальному GitHub MAIN, не дублируя параметры и паспорта.
+3. Репозиторный слой: корневой/профильные AGENTS, COC, STATUS/JOURNAL и предметные контракты на согласованном snapshot.
+
+Kimi Chat instructions и Memory Space недоступны Kimi Code автоматически. Ручной Code использует локальные профили и канонический GitHub. Autonomous Control Center использует только `incident/source`, не выполняет самостоятельные GitHub-операции и получает global AGENTS только отдельной разрешённой операцией в `C:\Control Center\data\engineering\home\kimi\AGENTS.md`; существующий отличающийся target не перезаписывать, после копирования сверить SHA256 с каноническим файлом. Установка autonomous source-изменений также отдельна.
+
+Наличие файлов не доказывает автоматическую загрузку. D3 и любая autonomous physical acceptance на этом срезе `NOT_RUN`.
+
+### Точный текст `C:\V20Lab\AGENTS.md`
+
+```markdown
+# V20Lab — локальный профиль Kimi Code
+
+V20 — ACTIVE торговая система. `C:\V20Lab` — установленная среда Intel, не Git-root, не исходная рабочая копия и не OS sandbox. Не редактируй runtime и не запускай проектный код здесь ради разработки. Изменения готовь в отдельной ветке/рабочей копии от проверенного MAIN; deploy, процессы, FINAM, ARM/HALT и торговые действия требуют отдельных разрешений и COC gates.
+
+Перед содержательной задачей разреши актуальный MAIN `alkospacer123/market-pattern-discovery` в полный commit и прочитай на согласованном snapshot:
+
+1. [Общий AGENTS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/AGENTS.md).
+2. [V20 STATUS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/V20_TradingSystem_M15/STATUS.md), затем только релевантные последние записи [JOURNAL](https://github.com/alkospacer123/market-pattern-discovery/blob/main/V20_TradingSystem_M15/JOURNAL.md).
+3. [Профильный V20 AGENTS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/V20_TradingSystem_M15/AGENTS.md) и [паспорт](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/PROJECT_PASSPORT_V20.md).
+4. [Start Here](https://github.com/alkospacer123/market-pattern-discovery/blob/main/V20_TradingSystem_M15/KIMI_START_HERE_R088.md) и предметные release/architecture документы только по задаче.
+5. Для критических операций — [COC](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/CRITICAL_OPERATIONS_CONTRACT.md), особенно применимые `COC-V20-*`.
+
+[Навигатор Kimi](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/kimi/V20.md) помогает найти источники, но не заменяет их. Не копируй параметры, installed/LIVE состояние или технические правила в этот файл.
+
+Этот профиль дополняет глобальный `KIMI_CODE_GLOBAL_AGENTS.md`. Never Ask не расширяет полномочия; FULL_PARITY_OWNER_ADMITTED и все профильные контракты сохраняются.
+```
+
+### Точный текст `C:\Control Center\AGENTS.md`
+
+```markdown
+# Control Center — локальный профиль Kimi Code
+
+Control Center — ACTIVE операторская панель V20, не торговый алгоритм. `C:\Control Center` — установленная среда Intel, не Git-root, не исходная рабочая копия и не OS sandbox. Не редактируй установленные файлы и не запускай проектный код здесь ради разработки. Изменения готовь в отдельной ветке/рабочей копии от проверенного MAIN; CC-07, Tasks, deploy, FINAM, ARM/HALT и операторские действия требуют отдельных разрешений и COC gates.
+
+Перед содержательной задачей разреши актуальный MAIN `alkospacer123/market-pattern-discovery` в полный commit и прочитай на согласованном snapshot:
+
+1. [Общий AGENTS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/AGENTS.md).
+2. [CC STATUS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/STATUS.md), затем только релевантные последние записи [JOURNAL](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/JOURNAL.md).
+3. [Паспорт Control Center](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/PROJECT_PASSPORT_CONTROL_CENTER.md) и [Start Here / SOURCE MAP](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md).
+4. По задаче — [CC-07](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_CC07_COMMAND_CONTRACT.md), [CC-08](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_CC08_OPERATIONS.md) и [data/security/tests](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_DATA_SECURITY_TESTS.md).
+5. Для критических операций — [COC](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/CRITICAL_OPERATIONS_CONTRACT.md), особенно применимые `COC-CC-*`.
+
+Для autonomous-задач используй [действующий runbook и границы](https://github.com/alkospacer123/market-pattern-discovery/blob/main/ControlCenter/docs/V20_AUTONOMOUS_MONITORING.md). Его source-каталог — `incident/source`; самостоятельные GitHub-операции агента запрещены. Установка autonomous-изменений и размещение его global AGENTS выполняются только по отдельному разрешению владельца.
+
+[Навигатор Kimi](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/kimi/CONTROL_CENTER.md) не заменяет первоисточники. Не копируй параметры, installed/LIVE состояние или технические правила в этот файл.
+
+Этот профиль дополняет глобальный `KIMI_CODE_GLOBAL_AGENTS.md`. Never Ask не расширяет полномочия; FULL_PARITY_OWNER_ADMITTED и все профильные контракты сохраняются.
+```
+
+### Точный текст `C:\TradingResearchLab\AGENTS.md`
+
+```markdown
+# TradingResearchLab — локальный профиль Kimi Code
+
+TRL — RESEARCH, не LIVE. `C:\TradingResearchLab` — постоянная исследовательская среда Intel, не Git-root и не OS sandbox. Сохраняй оригиналы, provenance и воспроизводимые пакеты всех новых исследований, включая отрицательные и неполные результаты. Не изменяй V20, FINAM или другие внешние области без отдельного разрешения.
+
+Сначала прочитай локальные `C:\TradingResearchLab\README.md` и `C:\TradingResearchLab\HANDOFF.md`. Затем разреши актуальный MAIN `alkospacer123/market-pattern-discovery` в полный commit и прочитай на согласованном snapshot:
+
+1. [Общий AGENTS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/AGENTS.md) и [профильный TRL AGENTS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/TradingResearchLab/AGENTS.md).
+2. [TRL STATUS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/TradingResearchLab/STATUS.md), затем только релевантные записи [journal](https://github.com/alkospacer123/market-pattern-discovery/tree/main/TradingResearchLab/journal).
+3. [Паспорт TRL](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/PROJECT_PASSPORT_TRL.md) и [Start Here](https://github.com/alkospacer123/market-pattern-discovery/blob/main/TradingResearchLab/reports/TRL-NOV-2026-KIMI-START-HERE.md).
+4. Для исследований — [Research Methodology](https://github.com/alkospacer123/market-pattern-discovery/blob/main/TradingResearchLab/research/RESEARCH_METHODOLOGY.md) и [Operating Cycle](https://github.com/alkospacer123/market-pattern-discovery/blob/main/TradingResearchLab/OPERATING_CYCLE.md); используй предметные формы только по задаче.
+5. Для критических операций — [COC](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/CRITICAL_OPERATIONS_CONTRACT.md), особенно применимые `COC-TRL-*`.
+
+[Навигатор Kimi](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/kimi/TRL.md) не заменяет первоисточники. Не копируй исследовательские параметры, результаты или методологию в этот файл.
+
+Этот профиль дополняет глобальный `KIMI_CODE_GLOBAL_AGENTS.md`. Never Ask не расширяет полномочия; FULL_PARITY_OWNER_ADMITTED и все профильные контракты сохраняются.
+```
 
 ## 02.12.2026 — GitHub Private Free и доступ после удаления PAT
 
