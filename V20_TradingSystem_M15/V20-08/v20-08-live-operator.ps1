@@ -80,14 +80,47 @@ function archive-descriptors([string]$folder){
         [pscustomobject]@{Name=$item.Name;Length=$item.Length;Count=$count}
     }
 }
+# Open active logs with compatible write sharing; never block the worker's append.
+function open-live-log([string]$path){
+    return [IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+}
+function read-live-log-tail([string]$path,[int]$count){
+    $stream=open-live-log $path
+    try{
+        need ($stream.Length -le 67108864) 'V20_08_5_ACTIVE_LOG_TOO_LARGE'
+        [long]$length=$stream.Length
+        [long]$window=65536
+        while($true){
+            [long]$start=[math]::Max(0,$length-$window)
+            $null=$stream.Seek($start,[IO.SeekOrigin]::Begin)
+            $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8,$true,4096,$true)
+            try{
+                if($start -gt 0){$null=$reader.ReadLine()}
+                $lines=New-Object 'System.Collections.Generic.Queue[string]'
+                while(($line=$reader.ReadLine()) -ne $null){
+                    $lines.Enqueue($line)
+                    if($lines.Count -gt $count){$null=$lines.Dequeue()}
+                }
+                if($lines.Count -ge $count -or $start -eq 0){return $lines.ToArray()}
+            }finally{$reader.Dispose()}
+            $window=[math]::Min($length,2*$window)
+        }
+    }finally{$stream.Dispose()}
+}
 function log-attempts([string]$path,[string]$archive){
     $before=@(archive-descriptors $archive)
     [long]$logged=0
     foreach($item in $before){$logged+=$item.Count}
     need ((Get-Item -LiteralPath $path).Length -le 67108864) 'V20_08_5_ACTIVE_LOG_TOO_LARGE'
-    foreach($line in [IO.File]::ReadLines($path)){
-        if(-not [string]::IsNullOrWhiteSpace($line)){$logged++}
-    }
+    $stream=open-live-log $path
+    try{
+        $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
+        try{
+            while(($line=$reader.ReadLine()) -ne $null){
+                if(-not [string]::IsNullOrWhiteSpace($line)){$logged++}
+            }
+        }finally{$reader.Dispose()}
+    }finally{$stream.Dispose()}
     $after=@(archive-descriptors $archive)
     $beforeNames=@($before|ForEach-Object {$_.Name+'='+$_.Length}) -join '|'
     $afterNames=@($after|ForEach-Object {$_.Name+'='+$_.Length}) -join '|'
@@ -102,7 +135,7 @@ function proof([string]$name,[bool]$verbose=$false){
     need ((Test-Path -LiteralPath $switchPath -PathType Leaf) -and
           (Test-Path -LiteralPath $log -PathType Leaf)) 'V20_08_5_LOG_OR_SWITCH_MISSING'
     $switch=Get-Content -LiteralPath $switchPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    $lines=@(Get-Content -LiteralPath $log -Tail 10 -Encoding UTF8)
+    $lines=@(read-live-log-tail $log 10)
     $last=$null
     for($i=$lines.Count-1;$i -ge 0;$i--){
         try{
@@ -153,7 +186,7 @@ function await-cycle([string]$name,[datetimeoffset]$started){
         $t=exact-task $name
         $path=Join-Path $root ('robots\'+$name.Substring(4)+'\logs\live-m15.jsonl')
         if($t.State -eq 'Running' -and (Test-Path -LiteralPath $path)){
-            $last=Get-Content -LiteralPath $path -Tail 1 -Encoding UTF8 | ConvertFrom-Json
+            $last=read-live-log-tail $path 1 | ConvertFrom-Json
             $stamp=[datetimeoffset]::Parse([string]$last.utc,[globalization.cultureinfo]::InvariantCulture)
             if($last.robot -eq $name -and $stamp -ge $started.AddSeconds(-5) -and
                ([string]$last.state -eq 'HALTED_NO_NEW_ENTRIES' -or
@@ -240,7 +273,7 @@ print("V20_08_5_SQLITE_SNAPSHOT_PASS")
         & $python -B $helper $sourceDb $targetDb
         need ($LASTEXITCODE -eq 0) 'V20_08_5_BACKUP_DB_FAILED'
         $sourceLog=Join-Path $root ('robots\'+$name.Substring(4)+'\logs\live-m15.jsonl')
-        if(Test-Path -LiteralPath $sourceLog){Get-Content -LiteralPath $sourceLog -Tail 100 -Encoding UTF8 | Set-Content -LiteralPath (Join-Path $destination ($name+'-last100.jsonl')) -Encoding UTF8}
+        if(Test-Path -LiteralPath $sourceLog){read-live-log-tail $sourceLog 100 | Set-Content -LiteralPath (Join-Path $destination ($name+'-last100.jsonl')) -Encoding UTF8}
         $copySwitch=Join-Path $root ('robots\'+$name.Substring(4)+'\safety\stage8-trading-kill-switch.json')
         Copy-Item -LiteralPath $copySwitch -Destination (Join-Path $destination ($name+'-kill-switch.json'))
         Write-Output ('v20_08_5_'+$name+'_backup=PASS')

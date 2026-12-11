@@ -89,7 +89,7 @@ class WorkerExitLoggingTests(unittest.TestCase):
                 b"$root='C:\\V20Lab'": ("$root='" + str(root) + "'").encode(),
                 b"$python=Join-Path $root '.venv-raw\\scripts\\python.exe'": ("$python='" + sys.executable + "'").encode(),
                 b"need ($env:OS -eq 'Windows_NT' -and $env:COMPUTERNAME -eq 'URIU-PC') 'V20_LIVE_WRONG_INTEL'": b"need ($env:OS -eq 'Windows_NT') 'V20_LIVE_WRONG_INTEL'",
-                b"acd4a2748d6a698ca2c88762375c87325eaddc96": blob(worker_path.read_bytes()).encode(),
+                b"10700801deb36471f295f1a9ee9cd61c53162f93": blob(worker_path.read_bytes()).encode(),
                 b"6e6443369f90686d98ebedb8d36d49022e0f100c": blob(execution_path.read_bytes()).encode(),
             }
             for before, after in replacements.items():

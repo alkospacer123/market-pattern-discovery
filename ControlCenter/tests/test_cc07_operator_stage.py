@@ -9,7 +9,7 @@ SCRIPT=PATH.read_text(encoding='utf-8')
 def test_action_semantics_and_immutable_v20_operator():
     assert "'start','pause','stop','restart','recover'" in SCRIPT
     assert "'preview','execute'" in SCRIPT
-    assert "9b8c9f1fd317e908b503f1abb86aead7b78c7aa9" in SCRIPT
+    assert "06a855a449420a23c9017528e58acfa4aaaf8282" in SCRIPT
     assert "67381ecf35f7dfb1d922c8528cf759e5b68676c4" not in SCRIPT
     assert "90e2171bd425015b6b7fd7f5d8e97e331e8b64cb" in SCRIPT
     assert "e68eba0b522a08493549a5cd9ed60d27188c700c" in SCRIPT

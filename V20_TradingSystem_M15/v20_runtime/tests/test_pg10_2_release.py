@@ -201,7 +201,7 @@ def old_launcher_bytes():
         (b"# Existing owner authorization remains bound to its original approved source.\n", b""),
         (b"6e6443369f90686d98ebedb8d36d49022e0f100c",
          b"0fc4c454d55f37e4e87fd74e3370cbc1ad83b53f"),
-        (b"acd4a2748d6a698ca2c88762375c87325eaddc96",
+        (b"10700801deb36471f295f1a9ee9cd61c53162f93",
          b"5d30270d3936fb52f58a61aa3abbf070d7df6b57"),
         (b"    $relative='V20_TradingSystem_M15/v20_runtime/'+$spec[0]\n"
          b"    $actual=(& git.exe -c core.autocrlf=false hash-object --path=$relative -- $item).Trim().ToLowerInvariant()\n"
@@ -254,13 +254,21 @@ def base12_installed_bytes(manifest, work):
         elif row["role"] == "LAUNCHER":
             data = launcher_without_worker_exit_logging(
                 canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1")).replace(
-                b"acd4a2748d6a698ca2c88762375c87325eaddc96",
+                b"10700801deb36471f295f1a9ee9cd61c53162f93",
                 b"bbfe328ad4022efba9ce1a95a8b8b5dfcbcbded5").replace(
                 b"6e6443369f90686d98ebedb8d36d49022e0f100c",
                 b"40ebb639cb012700e5d347ceb74fb6e2404c9607")
             assert identities(data)[1] == "1f5394203aab6c7c23f7dac95dc1ede99c871f25"
         elif row["role"] == "OPERATOR":
-            data = canonical(ROOT / row["package_path"]).replace(
+            data = canonical(ROOT / row["package_path"])
+            start = data.index(b"# Open active logs")
+            end = data.index(b"function log-attempts", start)
+            data = data[:start] + data[end:]
+            data = data.replace(b'    $stream=open-live-log $path\n    try{\n        $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)\n        try{\n            while(($line=$reader.ReadLine()) -ne $null){\n                if(-not [string]::IsNullOrWhiteSpace($line)){$logged++}\n            }\n        }finally{$reader.Dispose()}\n    }finally{$stream.Dispose()}\n', b'    foreach($line in [IO.File]::ReadLines($path)){\n        if(-not [string]::IsNullOrWhiteSpace($line)){$logged++}\n    }\n')
+            data = data.replace(b"read-live-log-tail $log 10", b"Get-Content -LiteralPath $log -Tail 10 -Encoding UTF8").replace(
+                b"read-live-log-tail $path 1", b"Get-Content -LiteralPath $path -Tail 1 -Encoding UTF8").replace(
+                b"read-live-log-tail $sourceLog 100", b"Get-Content -LiteralPath $sourceLog -Tail 100 -Encoding UTF8")
+            data = data.replace(
                 b"    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_(?:BROKER_CLEAN|BROKER_PROTECTED)(?:\\||$)')) 'V20_08_5_START_ARM_FAIL'",
                 b"    need (($up -join '|') -match ('v20_08_4_switch=ARMED_'+$name+'_BROKER_CLEAN')) 'V20_08_5_START_ARM_FAIL'").replace(
                 b"    if((exact-task $name).State -ne 'Running'){\n"
@@ -273,17 +281,18 @@ def base12_installed_bytes(manifest, work):
             assert identities(data)[1] == "83cc20df33abadf0895bb42bf9508de8ab45c08e"
         elif row["role"] == "CC_ADMIN":
             data = canonical(ROOT / row["package_path"]).replace(
-                b"90a3fa9a1fc305859ba42bcc72bc5f9dfa4295ee",
+                b"e069aa88bb7e32df10453db494773169ededf075",
                 b"62635924eafce66313f1020ecf1258c23c3e44f4")
             assert identities(data)[1] == "7d324a3fdec616e6050aed3a7d3b5c24ee9f9c8f"
         elif row["role"] == "CC_CONTROLLER":
             data = canonical(ROOT / row["package_path"]).replace(
                 b"# Known launcher blobs retain the pinned worker contract; BASE+16 adds safe exit diagnostics.",
                 b"# Known launcher blobs: reviewed changes affect only pinned finam_live.py / finam_execution.py hashes.").replace(
+                b",\n '99f61a4c1caaaa4a1ae83e495aecd0fcdb9b45da'", b"").replace(
                 b",\n '39ce25658c39eb017a4ffdca1fcd304f3609a592'", b"").replace(
                 b",\n 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'", b"").replace(
                 b",\n 'a1c867e79e96cfd0804ca38b199774ac4a9261cf'", b"").replace(
-                b"pin $operator '9b8c9f1fd317e908b503f1abb86aead7b78c7aa9'",
+                b"pin $operator '06a855a449420a23c9017528e58acfa4aaaf8282'",
                 b"pin $operator '83cc20df33abadf0895bb42bf9508de8ab45c08e'").replace(
                 b" # recover Ready/HALTED; a stopped START retains the separate FINAM FLAT gate.",
                 b" # recover Ready/HALTED, and FINAM FLAT is separately required.").replace(
@@ -374,7 +383,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(manifest["baseline_commit"],
                          "568b339a1bb3ebc3f025d74762ae66c344278be9")
         self.assertEqual([row["order"] for row in manifest["ordered_patches"]],
-                         list(range(1, 15)))
+                         list(range(1, 16)))
         for row in manifest["ordered_patches"]:
             data = canonical(ROOT / row["source_path"])
             raw, blob = identities(data)
@@ -399,7 +408,7 @@ class ReleaseTests(unittest.TestCase):
             package[MANIFEST_PATH.name] = canonical(MANIFEST_PATH)
             self.assertIn("ControlCenter/cc/v20_contract.py", package)
             self.assertEqual(manifest["files"][0]["raw_git_blob"],
-                             "acd4a2748d6a698ca2c88762375c87325eaddc96")
+                             "10700801deb36471f295f1a9ee9cd61c53162f93")
             self.assertEqual(manifest["files"][1]["raw_git_blob"],
                              "6e6443369f90686d98ebedb8d36d49022e0f100c")
 
@@ -434,7 +443,7 @@ class ReleaseTests(unittest.TestCase):
         manual = canonical(ROOT / "ControlCenter/cc/v20_manual_export.py").decode()
         installer = canonical(RELEASE / "pg10-2-all3-cc-install.ps1").decode()
         self.assertIn(by_role["DERIVED_BASE_PLUS_12"]["filtered_git_blob"], launcher)
-        self.assertIn("acd4a2748d6a698ca2c88762375c87325eaddc96", launcher)
+        self.assertIn("10700801deb36471f295f1a9ee9cd61c53162f93", launcher)
         self.assertIn("6e6443369f90686d98ebedb8d36d49022e0f100c", launcher)
         self.assertIn("dd55f201b3e9a92ce5fa3f927289f5a5ef89366d", launcher)
         self.assertIn(by_role["LAUNCHER"]["filtered_git_blob"], controller)
@@ -454,6 +463,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("Remove-Item", installer)
         check = installer.split("if($mode -eq 'check')", 1)[1].split(
             "need ($env:OS", 1)[0]
+        self.assertIn("\x27"+",".join(str(row["order"]) for row in manifest["ordered_patches"])+"\x27) \x27PG10_2_PATCH_ORDER_INVALID\x27", installer)
         self.assertIn("verify-installed $false", check)
         self.assertIn("KNOWN_OLD_OR_NEW", check)
         control = manifest["conversion_control"]
@@ -1442,7 +1452,7 @@ run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2'
                 "old-execution-crlf": (old[execution].replace(b"\n", b"\r\n"),
                                        "36fc779e3a41e3cbe992d88de9802b2b237e17e6"),
                 "new-live": (derived[live],
-                             "acd4a2748d6a698ca2c88762375c87325eaddc96"),
+                             "10700801deb36471f295f1a9ee9cd61c53162f93"),
                 "new-execution": (derived[execution],
                                   "6e6443369f90686d98ebedb8d36d49022e0f100c"),
             }
