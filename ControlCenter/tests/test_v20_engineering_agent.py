@@ -92,7 +92,10 @@ def test_policy_and_prompt_require_same_repo_host_publication(tmp_path):
     assert "PR_REQUEST_READY" in prompt
     assert "host publisher" in prompt
     assert document["branch"] in prompt and document["upstream_main"] in prompt
-    assert "Never access production paths" in prompt and "not an access-control sandbox" in prompt
+    assert "Never write production paths" in prompt and "not an access-control sandbox" in prompt
+    assert "worker-exit.jsonl" in prompt and "FileShare.ReadWrite" in prompt
+    assert "DIAGNOSTIC_BLOCKED" in prompt and "complete relevant time interval" in prompt
+    assert "Never access production paths" not in prompt
     assert "actual process cwd" in prompt and "source/AGENTS.md" in prompt
     assert "source/recovery/CRITICAL_OPERATIONS_CONTRACT.md" in prompt
     assert "cd source" in prompt and "repository-root-relative paths" in prompt
@@ -305,6 +308,20 @@ def test_worker_no_fix_is_explicit_and_needs_no_pr(tmp_path, monkeypatch):
     result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
                                activation_file(tmp_path), request(tmp_path).parent, enforce_paths=False)
     assert result["result"] == "COMPLETED" and result["pr_url"] is None
+
+
+def test_missing_primary_diagnostic_evidence_is_not_no_fix_or_pr(tmp_path, monkeypatch):
+    mock_worker(monkeypatch)
+    calls = []
+    monkeypatch.setattr(worker, "engineering_command", lambda *args: {
+        "code": 0, "stdout": b"Source not readable; no secondary PR.\nDIAGNOSTIC_BLOCKED\n", "stderr": b""})
+    monkeypatch.setattr(worker, "publish_incident", lambda *a, **k: calls.append("publish"))
+    path = request(tmp_path)
+    result = worker.run_worker(mon_write(tmp_path / "policy.json", policy(tmp_path)),
+                               activation_file(tmp_path), path.parent, enforce_paths=False)
+    assert result["result"] == "FAILED" and result["failure"] == "AGENT_DIAGNOSTIC_BLOCKED"
+    assert calls == []
+    assert mon.read_json(path)["next_retry_at"] is None
 
 
 def test_worker_kimi_failure_does_not_create_or_verify_pr(tmp_path, monkeypatch):

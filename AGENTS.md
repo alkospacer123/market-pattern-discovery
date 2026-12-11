@@ -25,7 +25,7 @@
 
 - **Только оператор** разрешает Merge, PR-удаления, LIVE-установку, торговые действия, изменения risk/signal/FINAM, кошельков, Scheduled Tasks, HALT/ARM или rearm. Работа ИИ — read-only или offline до отдельного подтверждения.
 - MAIN = принятое в Git; INSTALLED = физические файлы Intel; LIVE = свежая фактическая сверка Task/FINAM/SLTP; RESEARCH = история тестов; ARCHIVE = исходные исследования; RECON = восстановленный контекст. Отсутствует проверка — `UNKNOWN`, не PASS.
-- Никогда не читать и не публиковать FINAM/DPAPI, идентификаторы счетов, секреты, приватные SQLite, личные журналы; не открывать реальные заявки для тестов. Не повторять broker POST с неизвестным результатом.
+- Никогда не читать и не публиковать FINAM/DPAPI credentials, идентификаторы счетов, секреты, приватные SQLite, личные журналы; не открывать реальные заявки для тестов. 11.12.2026 владелец разрешил автономному агенту CC необходимое READONLY чтение несекретного installed source и диагностических данных V20/CC/Windows по [runbook](ControlCenter/autonomous/engineering_agent.md); это не разрешение на LIVE writes, изменение ACL агентом, broker operations или обход SID/credentials. Фактическая доступность под ccpanel проверяется отдельно. Не повторять broker POST с неизвестным результатом.
 - Любая работа с кодом: отдельная ветка и PR, точные SHA/diff, offline tests, доказательная приёмка по COC, контроль секретов/приватности, доказательство неизменности LIVE. Не делать `git pull` в работающий каталог Intel.
 
 ## Kimi, архив и восстановление
@@ -46,7 +46,7 @@
 2. Локальные профильные AGENTS — `C:\V20Lab\AGENTS.md`, `C:\Control Center\AGENTS.md`, `C:\TradingResearchLab\AGENTS.md`; их точные тексты и Recovery-маршрут сохранены в [Windows policy](recovery/kimi/WINDOWS_WORKSPACE_AND_ACCESS.md).
 3. Репозиторные AGENTS/COC/STATUS/JOURNAL и профильные контракты — предметный слой на проверенном snapshot; они сохраняют приоритет для конкретного поведения и полномочий.
 
-Kimi Chat instructions и Memory Space не загружаются в Kimi Code автоматически. Ручной Code использует локальные профили и канонический GitHub; autonomous — только `source/` от фактического incident cwd и зафиксированный `upstream_main`, без самостоятельных GitHub-операций или переразрешения moving MAIN. Корневые инструкции из начального cwd — `source/AGENTS.md`; после `cd source` используются пути от корня репозитория. Размещение autonomous global AGENTS и установка его source-изменений требуют отдельного разрешения. Наличие файлов не доказывает загрузку в сессию; фактическая автоматическая загрузка проверяется отдельно в D3.
+Kimi Chat instructions и Memory Space не загружаются в Kimi Code автоматически. Ручной Code использует локальные профили и канонический GitHub; autonomous SOURCE mutations — только `source/` от фактического incident cwd и зафиксированный `upstream_main`; диагностическое READONLY по утверждённому runbook, без самостоятельных GitHub-операций или переразрешения moving MAIN. Корневые инструкции из начального cwd — `source/AGENTS.md`; после `cd source` используются пути от корня репозитория. Размещение autonomous global AGENTS и установка его source-изменений требуют отдельного разрешения. Наличие файлов не доказывает загрузку в сессию; фактическая автоматическая загрузка проверяется отдельно в D3.
 
 ## GitHub Private Free — действующая политика доступа и публикации (02.12.2026)
 
