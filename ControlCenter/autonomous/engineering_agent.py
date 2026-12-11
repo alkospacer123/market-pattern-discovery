@@ -534,6 +534,10 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
             text = result["stdout"].decode("utf-8", errors="replace")
             pr_url = None
             pr_verified = False
+            # A missing primary diagnosis must not be reported as a successful no-fix
+            # outcome or publish a peripheral correction. Final marker is explicit.
+            if result["code"] == 0 and text.strip().splitlines()[-1:] == ["DIAGNOSTIC_BLOCKED"]:
+                raise ValueError("AGENT_DIAGNOSTIC_BLOCKED")
             no_fix = result["code"] == 0 and "NO_FIX_REQUIRED" in text
             if result["code"] == 0 and not no_fix:
                 if "PR_REQUEST_READY" not in text:
