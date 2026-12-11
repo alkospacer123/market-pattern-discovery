@@ -633,3 +633,9 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 ### 11.12.2026 — clarify BASE+16 and shared documentation
 
 - MAIN `cca93358ec8a3b29b56ddef16573513f8750ed01`: reconciled active CC SOURCE map and CC-07 contract with #659 BASE+16 installed pins and accepted START behavior; retained earlier checkpoints as historical. Exact controller/admin Git blob identities match MAIN. Synchronized shared documentation with the already recorded PG10.7 restart and #665 physical readiness/activation. Code/runtime/global instructions untouched; no Intel change, model calls or new LIVE witness. See Recovery STATUS/JOURNAL.
+
+
+### 11.12.2026 — owner-profile Diagnostics candidate
+
+- Owner selected common `alkos` account and original Kimi Code profile with separate native Diagnostics project over `C:/Control Center/data/engineering/incidents`; no additional Kimi API, service, account, container or Task. Exact MAIN `63d577103b6337072b130d8db2bc2eeef7c06790`. New v4 receipt checks actual owner/profile and records effective administrator token; worker refuses mismatched token. Keep old profile, queue, publisher protections, incident worktrees, schedule and CC scratch watchdog; main Kimi history is not part of the scratch budget. No model invocation, credentials read/copied, Intel change, trading change, Task registration or Merge. Main-profile access is not OS confinement; instructions/authorization limits remain operational, not technical enforcement.
+- Targeted direct stdlib execution of 32 test cases PASS (pytest not installed in the local environment); Python compilation and diff hygiene PASS. Windows CI and fresh-context review pending. Next: review PR, separately authorize Merge and in-place installation/principal change, run stock verifier once as alkos with matching token, add native workspace, and verify visibility at natural incident or authorized minimal smoke. No artificial trading incident.

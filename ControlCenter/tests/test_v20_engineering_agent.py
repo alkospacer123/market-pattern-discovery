@@ -20,7 +20,7 @@ def activation_file(tmp_path):
     root = Path(worker.__file__).parent
     value = {"schema_id": SCHEMA, "approved": True,
              "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
-             "execution_mode": "host_nonadmin", "readiness_checks": {key: True for key in CHECKS}}
+             "execution_mode": "host_owner", "effective_admin": False, "readiness_checks": {key: True for key in CHECKS}}
     for key, name in (("policy_sha256", "agent-policy.json"), ("worker_sha256", "engineering_agent.py"),
                       ("sandbox_sha256", "sandbox.py"), ("child_sha256", "sandbox_child.py"),
                       ("prompt_sha256", "engineering_agent.md"), ("publisher_sha256", "publisher.py")):
@@ -35,7 +35,7 @@ def policy(tmp_path):
             "python_executable": str(tmp_path / "python.exe"),
             "kimi_executable": str(tmp_path / "kimi.exe"), "gh_executable": str(tmp_path / "gh.exe"),
             "git_executable": str(tmp_path / "git.exe"), "work_root": str(tmp_path / "incidents"),
-            "agent_home": str(tmp_path / "home"), "publisher_home": str(tmp_path / "publisher-home"),
+            "agent_home": str(tmp_path / "home"), "kimi_home": str(tmp_path / "owner/.kimi-code"), "publisher_home": str(tmp_path / "publisher-home"),
             "publisher_work": str(tmp_path / "publisher-work"), "timeout_seconds": 5400}
 
 
@@ -455,7 +455,7 @@ def test_worker_uses_oldest_due_request_and_never_reuses_workspace(tmp_path, mon
     assert calls[1][0].name == mon.read_json(delayed)["work_dir"]
 
 
-@pytest.mark.parametrize("failure", [None, "engineering", "principal", "admin", "timeout", "timeout-host", "disk",
+@pytest.mark.parametrize("failure", [None, "engineering", "principal", "profile", "timeout", "timeout-host", "disk",
                                      "tokens", "helper", "system", "gh-config", "host", "source",
                                      "kimi-no-write", "kimi-wrong-write", "kimi-extra-newline", "kimi-exception"])
 def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monkeypatch, failure):
@@ -467,7 +467,7 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
     monkeypatch.setattr(verifier, "load_policy", lambda path: value)
     monkeypatch.setattr(verifier, "prepare_incident", lambda *args: dict(value))
     monkeypatch.setattr(verifier, "scrub_environment", lambda *args: {})
-    monkeypatch.setattr(verifier, "host_identity_checks", lambda: {"principal_ccpanel": failure != "principal", "non_admin": failure != "admin"})
+    monkeypatch.setattr(verifier, "host_identity_checks", lambda: {"principal_alkos": failure != "principal", "owner_profile": failure != "profile", "effective_admin": True})
     def host(policy):
         if failure == "host":
             raise ValueError("GITHUB_HOST_UNAVAILABLE_USER")
@@ -549,13 +549,14 @@ def test_verifier_spends_one_kimi_call_only_after_non_model_gates(tmp_path, monk
             raise AssertionError(name)
         return {"code": code, "stdout": stdout, "stderr": b""}
     monkeypatch.setattr(verifier, "engineering_command", sandbox)
-    if failure in ("principal", "admin"):
+    if failure in ("principal", "profile"):
         with pytest.raises(ValueError, match="ENGINEERING_HOST_IDENTITY_INVALID"):
             verifier.verify(policy_path)
         assert not calls
         return
     result = verifier.verify(policy_path)
     assert result["approved"] is (failure is None)
+    assert result["effective_admin"] is True
     model_cases = (None, "kimi-no-write", "kimi-wrong-write", "kimi-extra-newline", "kimi-exception")
     assert calls.count("kimi-smoke") == int(failure in model_cases)
     assert calls.count("source-smoke") == int(failure in (*model_cases, "source"))
@@ -599,6 +600,9 @@ def test_scrub_environment_keeps_host_and_drops_github_credentials(tmp_path, mon
     environment = worker.scrub_environment(policy(tmp_path), tmp_path / "incident")
     assert os.environ["GH_TOKEN"] == "synthetic-host-token"
     assert "GH_TOKEN" not in environment and "GITHUB_TOKEN" not in environment
+    assert environment["KIMI_CODE_HOME"] == policy(tmp_path)["kimi_home"]
+    assert environment["HOME"] == environment["USERPROFILE"] == str(tmp_path / "owner")
+    assert not (tmp_path / "home" / "kimi").exists()
     config = Path(policy(tmp_path)["agent_home"]) / "gitconfig"
     assert "git-credential" not in config.read_text()
     assert environment["GIT_CONFIG_NOSYSTEM"] == "1"
@@ -620,7 +624,7 @@ def test_scrubbed_git_config_has_no_gh_identity(tmp_path):
         f"sys.path.insert(0,{str(panel)!r})\n"
         "from autonomous import engineering_agent as worker\n"
         "root=Path(sys.argv[1])\n"
-        "policy={'agent_home':str(root/'home'),'kimi_executable':str(root/'kimi.exe')}\n"
+        "policy={'agent_home':str(root/'home'),'kimi_home':str(root/'owner/.kimi-code'),'work_root':str(root/'incidents'),'kimi_executable':str(root/'kimi.exe')}\n"
         "environment=worker.scrub_environment(policy,root/'incident')\n"
         "result=subprocess.run(['git','config','--global','--get-regexp','^credential'],env=environment,capture_output=True)\n"
         "assert b'git-credential' not in result.stdout and b'manager' not in result.stdout\n"
@@ -921,7 +925,7 @@ def test_publisher_environment_scopes_host_credentials(tmp_path, monkeypatch):
     environment = publisher.publisher_environment(value)
     assert "GH_TOKEN" not in environment and "GIT_CONFIG_COUNT" not in environment
     assert "GIT_CONFIG_KEY_0" not in environment
-    assert environment["GH_CONFIG_DIR"] == str(Path(value["publisher_home"]) / "gh")
+    assert environment["GH_CONFIG_DIR"] == str(Path(value["kimi_home"]).parent / "AppData" / "Roaming" / "GitHub CLI")
     config = Path(environment["GIT_CONFIG_GLOBAL"]).read_text()
     assert "https://github.com" in config and "!gh auth git-credential" in config
     assert environment["PATH"].split(os.pathsep)[0] == str(Path(value["gh_executable"]).parent)
@@ -1087,9 +1091,9 @@ def test_activation_rejects_old_isolation_receipt(tmp_path):
     path = activation_file(tmp_path)
     root = Path(worker.__file__).parent
     from autonomous.activation import validate_activation
-    assert validate_activation(path, root)["execution_mode"] == "host_nonadmin"
+    assert validate_activation(path, root)["execution_mode"] == "host_owner"
     value = mon.read_json(path)
-    value["schema_id"] = "cc.v20.engineering-activation.v2"
+    value["schema_id"] = "cc.v20.engineering-activation.v3"
     mon.atomic_json(path, value)
     with pytest.raises(ValueError, match="AGENT_ACTIVATION_INVALID"):
         validate_activation(path, root)
@@ -1120,3 +1124,44 @@ def test_worker_terminal_exit_distinguishes_recovery_from_failure(monkeypatch, c
     monkeypatch.setattr(worker, "run_worker", lambda *a: {"result": status})
     assert worker.main() == exit_code
     assert json.loads(capsys.readouterr().out)["result"] == status
+
+
+@pytest.mark.parametrize("principal,profile,admin,accepted", [
+    (True, True, False, True), (False, True, False, False),
+    (True, False, False, False), (True, True, True, False),
+])
+def test_worker_requires_owner_profile_and_accepted_effective_token(tmp_path, monkeypatch,
+                                                                    principal, profile, admin, accepted):
+    activation = activation_file(tmp_path)
+    policy_path = mon_write(tmp_path / "policy.json", policy(tmp_path))
+    requests = tmp_path / "requests"
+    requests.mkdir()
+    monkeypatch.setattr(worker, "load_policy", lambda *a, **k: policy(tmp_path))
+    monkeypatch.setattr(worker, "host_identity_checks", lambda: {
+        "principal_alkos": principal, "owner_profile": profile, "effective_admin": admin})
+    if accepted:
+        assert worker.run_worker(policy_path, activation, requests)["result"] == "AGENT_QUEUE_EMPTY"
+    else:
+        with pytest.raises(ValueError, match="ENGINEERING_HOST_IDENTITY_INVALID"):
+            worker.run_worker(policy_path, activation, requests)
+    assert not list(requests.glob("*.json"))
+
+
+def test_production_policy_pins_existing_owner_profile(tmp_path, monkeypatch):
+    value = policy(tmp_path)
+    home = tmp_path / "owner/.kimi-code"
+    tools = tmp_path / "tools"
+    value.update(kimi_home=str(home), kimi_executable=str(home / "bin/kimi.exe"),
+                 python_executable=str(tools / "python.exe"), gh_executable=str(tools / "gh.exe"),
+                 git_executable=str(tools / "git.exe"))
+    for name, path in {"OWNER_KIMI_HOME": home, "PRODUCTION_TOOLS": tools,
+            "PRODUCTION_WORK": Path(value["work_root"]), "PRODUCTION_HOME": Path(value["agent_home"]),
+            "PRODUCTION_PUBLISHER_HOME": Path(value["publisher_home"]),
+            "PRODUCTION_PUBLISHER_WORK": Path(value["publisher_work"])}.items():
+        monkeypatch.setattr(worker, name, path)
+    path = mon_write(tmp_path / "policy.json", value)
+    assert worker.load_policy(path) == value
+    value["kimi_home"] = str(tmp_path / "another-profile")
+    mon.atomic_json(path, value)
+    with pytest.raises(ValueError, match="ENGINEERING_KIMI_PROFILE_INVALID"):
+        worker.load_policy(path)

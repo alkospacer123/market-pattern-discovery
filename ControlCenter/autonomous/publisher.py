@@ -14,7 +14,6 @@ UPSTREAM = "alkospacer123/market-pattern-discovery"
 
 def publisher_environment(policy):
     home = Path(policy["publisher_home"])
-    (home / "gh").mkdir(parents=True, exist_ok=True)
     (home / "empty-hooks").mkdir(parents=True, exist_ok=True)
     git_config = home / "gitconfig"
     git_config.write_text('[credential "https://github.com"]\n    helper = !gh auth git-credential\n', encoding="ascii")
@@ -26,7 +25,7 @@ def publisher_environment(policy):
     for name in list(environment):
         if name.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
             environment.pop(name, None)
-    environment.update({"GH_CONFIG_DIR": str(home / "gh"), "GIT_CONFIG_GLOBAL": str(git_config),
+    environment.update({"GH_CONFIG_DIR": str(Path(policy["kimi_home"]).parent / "AppData" / "Roaming" / "GitHub CLI"), "GIT_CONFIG_GLOBAL": str(git_config),
                         "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
                         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1", "GH_PROMPT_DISABLED": "1",
                         "PATH": str(Path(policy["gh_executable"]).parent) + os.pathsep + environment.get("PATH", "")})
