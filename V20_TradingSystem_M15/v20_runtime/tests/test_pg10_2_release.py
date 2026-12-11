@@ -463,6 +463,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn("Remove-Item", installer)
         check = installer.split("if($mode -eq 'check')", 1)[1].split(
             "need ($env:OS", 1)[0]
+        self.assertIn("\x27"+",".join(str(row["order"]) for row in manifest["ordered_patches"])+"\x27) \x27PG10_2_PATCH_ORDER_INVALID\x27", installer)
         self.assertIn("verify-installed $false", check)
         self.assertIn("KNOWN_OLD_OR_NEW", check)
         control = manifest["conversion_control"]
