@@ -629,3 +629,7 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 ### 10.12.2026 — CC documentation alignment after #665 activation
 
 - Audited MAIN `b5ad6951c9746c61520691e62412034a66d00d1a` against accepted #662/#664/#665 and owner terminal evidence already recorded above. Replaced stale active candidate/disabled/not-run descriptions in README, source map, roadmap, CC-08, security/tests and autonomous operating guide; updated documentation registration and marked the old exam historical. Current guide distinguishes clean rollout from installed-agent maintenance, daytime cutoff and ordinary FAULT vs unexpected HALTED, existing receipt/activation and model-use evidence limitations. Historical failures preserved. No change to source code, installed instruction hashes, policy, permissions, Tasks, FINAM or Intel; no additional Kimi smoke or artificial incident. Cross-project Recovery D2 status belongs to the separate Trading Systems adaptation task.
+
+### 11.12.2026 — clarify BASE+16 and shared documentation
+
+- MAIN `cca93358ec8a3b29b56ddef16573513f8750ed01`: reconciled active CC SOURCE map and CC-07 contract with #659 BASE+16 installed pins and accepted START behavior; retained earlier checkpoints as historical. Exact controller/admin Git blob identities match MAIN. Synchronized shared documentation with the already recorded PG10.7 restart and #665 physical readiness/activation. Code/runtime/global instructions untouched; no Intel change, model calls or new LIVE witness. See Recovery STATUS/JOURNAL.
