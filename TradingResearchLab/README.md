@@ -36,7 +36,7 @@
 
 ## Первичные документы и статус
 
-Исходные `TRL_Project_Instructions.md` и `TRL_Roadmap_1_0.md` находятся в ChatGPT Project. Утверждённая корректировка календаря: **[TRL_Roadmap_1_1.md](TRL_Roadmap_1_1.md)**. Отдельно сохранён [календарь 2027](reports/TRL-CALENDAR-2027.md) и [текущий статус](STATUS.md). В 2026 только два месячных TRL-01 (ноябрь и декабрь); **нет TRL-02 и годовых итогов**. Не дублировать исторические котировки или тестеры.
+Действующие первоисточники TRL 2.0: [Operating Cycle](OPERATING_CYCLE.md), [Research Methodology](research/RESEARCH_METHODOLOGY.md), [STATUS](STATUS.md) и **[Roadmap 2.0](TRL_Roadmap_1_1.md)**. Исходные `TRL_Project_Instructions.md` и `TRL_Roadmap_1_0.md` — исторические редакции, не самостоятельные действующие регламенты. Инструкции и навигаторы в чатах не заменяют эти первоисточники. Отдельно сохранён [календарь 2027](reports/TRL-CALENDAR-2027.md) и [текущий статус](STATUS.md). В 2026 только два месячных TRL-01 (ноябрь и декабрь); **нет TRL-02 и годовых итогов**. Не дублировать исторические котировки или тестеры.
 
 ## Рабочий цикл
 
@@ -47,4 +47,4 @@
 - [Карточка гипотезы](research/RESEARCH_CARD_TEMPLATE.md)
 - [Месячная аналитика Evolution](evolution/README.md)
 - [Периодические отчёты](reports/PERIODIC_REPORT_TEMPLATE.md)
-- [READONLY-интерфейс данных](reports/V20_READONLY_SOURCE_REQUIREMENTS.md)
+- [Ручные отчёты Финам](evolution/MANUAL_FINAM_MONTHLY_INPUT.md) и [требования к дополнительным READONLY-данным](reports/V20_READONLY_SOURCE_REQUIREMENTS.md)
