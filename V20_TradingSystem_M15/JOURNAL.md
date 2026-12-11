@@ -279,4 +279,4 @@
 
 ### 11.12.2026 — синхронизация документации V20
 
-- Аудит pinned MAIN `cca93358ec8a3b29b56ddef16573513f8750ed01`: README и architecture map согласованы с уже принятыми BASE+15/16, source-candidate записи STATUS явно помечены историческими. Windows policy уточняет факт #665 readiness/activation по CC STATUS, не меняя локальные профили или global AGENTS. Общие ROADMAP/Recovery STATUS/JOURNAL не дублируются: отдельный открытый PR #666. Только Markdown, без изменений runtime, manifest, стратегий, LIVE, Intel, FINAM или принятой точки PG10.7. Новая физическая проверка не выполнялась.
+- Аудит pinned MAIN `cca93358ec8a3b29b56ddef16573513f8750ed01`: README и architecture map согласованы с уже принятыми BASE+15/16, source-candidate записи STATUS явно помечены историческими. Windows policy и общие ROADMAP/Recovery STATUS/JOURNAL уже актуализированы отдельным merged PR #669; их изменения сохранены без дублирования. Только Markdown, без изменений runtime, manifest, стратегий, LIVE, Intel, FINAM или принятой точки PG10.7. Новая физическая проверка не выполнялась.
