@@ -1,0 +1,46 @@
+--- a/V20_TradingSystem_M15/v20_runtime/finam_live.py
++++ b/V20_TradingSystem_M15/v20_runtime/finam_live.py
+@@ -1157,6 +1157,23 @@
+     return 0
+ 
+ 
++def _append_live_cycle_event(output: Path, event: dict) -> None:
++    # Retry only opening the diagnostic log, never a trade or a possibly
++    # partial write. Windows CRT maps file-sharing conflicts to PermissionError.
++    payload = json.dumps(event, sort_keys=True) + "\n"
++    for attempt in range(21):
++        try:
++            stream = output.open("a", encoding="utf-8")
++        except PermissionError:
++            if attempt == 20:
++                raise
++            time.sleep(0.1)
++        else:
++            with stream:
++                stream.write(payload)
++            return
++
++
+ def run(*, root: Path, robot: str, source: str, once: bool = False,
+         readonly: bool = False) -> int:
+     account = os.environ.get("V20_FINAM_ACCOUNT", "")
+@@ -1245,8 +1262,7 @@
+                 protect3_reason = _r070_protect3_log_reason(exc)
+                 if protect3_reason is not None:
+                     event["protect3_reason"] = protect3_reason
+-                with output.open("a", encoding="utf-8") as f:
+-                    f.write(json.dumps(event, sort_keys=True)+"\n")
++                _append_live_cycle_event(output, event)
+                 if once:
+                     return 1
+                 if (isinstance(exc, V20FinamSnapshotReadRetry)
+@@ -1282,8 +1298,7 @@
+             detail = getattr(reader, "_m15_timestamp_diagnostic", None)
+             if state == "M15_TIMESTAMP_UNTRUSTED_NO_ENTRY" and isinstance(detail, dict):
+                 event["m15_rejected_bar"] = detail
+-            with output.open("a", encoding="utf-8") as f:
+-                f.write(json.dumps(event, sort_keys=True)+"\n")
++            _append_live_cycle_event(output, event)
+             if once:
+                 return 0
+             time.sleep(FAST_RECONCILIATION_SECONDS if state in (

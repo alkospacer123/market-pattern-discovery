@@ -187,7 +187,7 @@ function release {
  need ($issued -le $now.addseconds(30) -and $expires -ge $now -and $expires -le $issued.addminutes(5)) 'cc07_release_expired'
 }
 need ($env:os -ceq 'Windows_NT' -and $env:computername -ceq 'URIU-PC') 'cc07_wrong_host'
-pin $operator '9b8c9f1fd317e908b503f1abb86aead7b78c7aa9'
+pin $operator '06a855a449420a23c9017528e58acfa4aaaf8282'
 # Known launcher blobs retain the pinned worker contract; BASE+16 adds safe exit diagnostics.
 # Do not accept arbitrary V20 changes, bypass its own internal pinning, or mutate V20.
 pin-one-of $launcher @(
@@ -200,7 +200,8 @@ pin-one-of $launcher @(
  '1f5394203aab6c7c23f7dac95dc1ede99c871f25',
  'b4b9e2cb249075ef0e7a9b3923d6d510958f5295',
  'a1c867e79e96cfd0804ca38b199774ac4a9261cf',
- '39ce25658c39eb017a4ffdca1fcd304f3609a592'
+ '39ce25658c39eb017a4ffdca1fcd304f3609a592',
+ '99f61a4c1caaaa4a1ae83e495aecd0fcdb9b45da'
 )
 $sid=[security.principal.windowsidentity]::getcurrent().user.value
 $task=get-scheduledtask -taskname $robot -taskpath '\' -erroraction stop

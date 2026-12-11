@@ -160,6 +160,7 @@ jobs:
               'V20_TradingSystem_M15/V20-08/pg10-3-protect3-halt-reconcile-20261201.patch',
               'V20_TradingSystem_M15/V20-08/pg10-4-protect3-overnight-retry-20261203.patch',
               'V20_TradingSystem_M15/V20-08/pg10-5-base15-negative-cash-arm-20261208.patch',
+              'V20_TradingSystem_M15/V20-08/pg10-7-base17-log-sharing-20261211.patch',
               'V20_TradingSystem_M15/V20-08/v20-08-protect3-flat-recovery.py',
               'V20_TradingSystem_M15/V20-08/v20-08-live-operator.ps1',
               'V20_TradingSystem_M15/v20_runtime/r070_linked_sltp.py',
@@ -167,6 +168,7 @@ jobs:
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_margin_after_protect3.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_2_release.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_6_worker_exit_logging.py',
+              'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_7_log_sharing.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_pg10_3_flat_recovery.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_linked_sltp.py',
               'V20_TradingSystem_M15/v20_runtime/tests/test_r070_overnight_session.py',
@@ -212,7 +214,7 @@ jobs:
           assert len(pg10_4_overnight_paths)==16 and pg10_4_overnight_paths<=pg10_2_paths
           assert len(pg10_4_cc_pins)==3 and pg10_4_cc_pins<=active_source
           pg10_2_trigger='.github/workflows/v20-08-live-windows.yml'
-          assert len(pg10_2_paths)==78
+          assert len(pg10_2_paths)==80
           workflows={
               '.github/workflows/controlcenter-cc03-windows-native.yml',
               '.github/workflows/controlcenter-docs-only.yml',
