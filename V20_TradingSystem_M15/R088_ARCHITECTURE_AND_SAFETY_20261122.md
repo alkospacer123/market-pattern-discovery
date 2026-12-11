@@ -2,7 +2,9 @@
 
 **Проверенный исходный срез:** `market-pattern-discovery/main@0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`, 22.11.2026. GitHub source/documentation audit ONLY. Не свидетельство о текущем Intel/FINAM. Основной [R088 release](V20-08/LIVE_RELEASE_R088_20261120_RU.md), [точка входа](KIMI_START_HERE_R088.md), [offline exam](R088_OFFLINE_EXAM_20261122.md).
 
-## 1. Архитектура: что реально исполняется
+**Действующая навигация (11.12.2026):** исходная карта ниже — датированный срез R088. Последний документированный installed release — BASE+16; технические изменения BASE+15/16 приведены в заключительном дополнении. Действующие identities и стек — [release manifest](V20-08/pg10-2-release-manifest.json), состояние Intel/FINAM и PG10.7 — [STATUS](STATUS.md)/[JOURNAL](JOURNAL.md). Исторические кандидатные gates не являются текущей очередью.
+
+## 1. Архитектура: что реально исполнялось на исходном срезе
 
 ```text
 V20-08/v20-08-live-operator.ps1 (owner-scoped check/start/stop/restart/backup)
@@ -213,3 +215,10 @@ R070 candidate identity: raw Git blob `14ee4810ab031baef8a99b9d99cf078839274222`
 **Пакет.** Использован уже собранный exact-head CI artifact `pg10-2-release-47507190274-1`, без повторной сборки или повторения принятого test suite. ZIP SHA256 `25b6dbf235583cb3f4591244117a3dbcad6131928996ad9d1849626521daa6e4` совпал с `SHA256SUMS.txt`; ZIP integrity PASS. Extracted package находится в `C:\V20Lab\pretrade-08\base14-release-47507190274\package`, содержит 27 файлов. Все raw SHA256/raw Git blob/filtered Git blob и порядок patches `1..13` сверены с внутренним manifest; его SHA256 `93a793e32c9dcaaada4e87dc8069bb8efbe0e7c29e3922d0698f0439915ca3bc`. Standalone evidence manifest имеет CRLF-форму того же JSON и совпадает после канонической LF нормализации.
 
 **Следующие gates, NOT_RUN.** Владелец закроет OBV вручную. Только после его подтверждения выполняется свежий preflight: FINAM READONLY FLAT/0 active 3/3, отсутствие оставшихся заявок и остальные существующие Task/switch/SQLite/intent/reserve/identity/recovery gates. Установка с помощью этого же проверенного installer и последующий ARM требуют отдельных разрешений владельца. До этого FINAM preflight, install, restart/recovery, ARM/HALT, Tasks и FINAM writes не выполняются; фактический LIVE остаётся BASE+13.
+
+## BASE+15 и BASE+16 — принятые технические изменения (08–09.12.2026)
+
+- **BASE+15 ([PR #654](https://github.com/alkospacer123/market-pattern-discovery/pull/654)):** корректное отрицательное FINAM `available_cash` сохраняется в snapshot; в существующем sizing ёмкость становится нулевой, новые входы отклоняются штатным capacity refusal без HALT, сопровождение позиций сохраняется. Malformed finance и отрицательные ГО по-прежнему HALT. START уже Running/HALTED допускает защищённые позиции только после существующей согласованной SQLite↔FINAM reconciliation, проверки ownership, 100% SLTP/Protect3, риска, отсутствия durable HALT/unknown/unfinished operations и повторной проверки generation/durable state под общим lock. Для остановленного Task stock START требует FINAM FLAT/0 active до запуска; install, restart и recover сохраняют FLAT-only gates. Ordered patch stack — 1..14.
+- **BASE+16 ([PR #659](https://github.com/alkospacer123/market-pattern-discovery/pull/659)):** общий launcher `V20-08/pg10-2-v20-08-live-launch.ps1` сохраняет фактический ненулевой exit code и доступные безопасные UTC/robot/HOLD/reason в отдельном `robots/{shallow,obv,inside}/logs/worker-exit.jsonl` (до 1 MiB на робота). Брокерские сырые данные, account ID и секреты не сохраняются; сбой записи не маскирует ненулевой exit. Это диагностика завершения, не автоматический restart и не устранение неизвестной ночной первопричины Inside. При внезапном прекращении самого launcher запись не гарантирована. DERIVED live/execution и patches 1..14 не изменены; CC pins согласованы.
+
+Обе версии MERGED/INSTALLED по датированным свидетельствам в [STATUS](STATUS.md) и [JOURNAL](JOURNAL.md); последняя эксплуатационная приёмка BASE+16 — [PR #660](https://github.com/alkospacer123/market-pattern-discovery/pull/660). Точные SHA, backup, CI и LIVE-срезы сохраняются там и в manifest, а не дублируются в этой карте. Замороженные сигналы, торговые параметры, риск, TP6/Protect3/HOLD5 и EXT2 OFF не изменены. Действующие gates и отдельные разрешения владельца сохраняются.
