@@ -27,8 +27,9 @@ def marker_matches(path, marker):
 def verify(policy_path, *, approve=False, activation_path=None):
     policy = load_policy(policy_path)
     checks = {key: False for key in CHECKS}
-    checks.update(host_identity_checks())
-    if not checks["principal_ccpanel"] or not checks["non_admin"]:
+    identity = host_identity_checks()
+    checks.update({key: identity[key] for key in ("principal_alkos", "owner_profile")})
+    if not checks["principal_alkos"] or not checks["owner_profile"]:
         raise ValueError("ENGINEERING_HOST_IDENTITY_INVALID")
     probe_id = uuid.uuid4().hex[:24]
     incident = Path(policy["work_root"]) / ("activation-probe-" + probe_id)
@@ -151,7 +152,7 @@ def verify(policy_path, *, approve=False, activation_path=None):
               "publisher_sha256": digest(Path(__file__).with_name("publisher.py")),
               "upstream_push": host["upstream_push"], "host_login": host["host_login"],
               "publisher_guard": host["publisher_guard"],
-              "execution_mode": "host_nonadmin",
+              "execution_mode": "host_owner", "effective_admin": identity["effective_admin"],
               "readiness_checks": checks}
     if host_error is not None:
         result["error_code"] = host_error

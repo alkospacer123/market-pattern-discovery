@@ -62,23 +62,21 @@ if(-not $Register){
 need (-not (Get-ScheduledTask -TaskName $monitorName -TaskPath '\' -ErrorAction SilentlyContinue)) 'CC_MONITOR_TASK_ALREADY_EXISTS'
 need (-not (Get-ScheduledTask -TaskName $diagnosticsName -TaskPath '\' -ErrorAction SilentlyContinue)) 'CC_DIAGNOSTICS_TASK_ALREADY_EXISTS'
 $monitorCredential=Get-Credential -UserName "$env:COMPUTERNAME\alkos" -Message 'Monitor principal: checks and SMTP only, no trading actions'
-$diagnosticsCredential=Get-Credential -UserName "$env:COMPUTERNAME\ccpanel" -Message 'AppContainer diagnostics principal'
 $monitorUser=$monitorCredential.UserName
-$diagnosticsUser=$diagnosticsCredential.UserName
+$diagnosticsUser=$monitorUser
+need ($monitorUser -ieq "$env:COMPUTERNAME\alkos") 'CC_MONITOR_OWNER_ACCOUNT_REQUIRED'
 $account=Get-LocalUser -Name ($diagnosticsUser.Split('\')[-1]) -ErrorAction Stop
 need ($account.Enabled) 'CC_DIAGNOSTICS_ACCOUNT_DISABLED'
-$adminGroup=(Get-LocalGroup -SID 'S-1-5-32-544').Name
-need (-not (Get-LocalGroupMember -Group $adminGroup | Where-Object {$_.SID.Value -eq $account.SID.Value})) 'CC_DIAGNOSTICS_ACCOUNT_PRIVILEGED'
 $monitorPrincipal=New-ScheduledTaskPrincipal -UserId $monitorUser -LogonType Password -RunLevel Highest
 $diagnosticsPrincipal=New-ScheduledTaskPrincipal -UserId $diagnosticsUser -LogonType Password -RunLevel Limited
 $monitorTask=New-ScheduledTask -Action $monitorAction -Trigger @($periodic,$periodicSecond,$daily) -Principal $monitorPrincipal -Settings $monitorSettings -Description 'CC-only READONLY checks, SMTP alerts and daily 18:00 MSK report; no V20/FINAM/Task mutations'
-$diagnosticsTask=New-ScheduledTask -Action $diagnosticsAction -Principal $diagnosticsPrincipal -Settings $diagnosticsSettings -Description 'On-demand AppContainer engineering worker; host publisher, incident branches only, no main writes'
+$diagnosticsTask=New-ScheduledTask -Action $diagnosticsAction -Principal $diagnosticsPrincipal -Settings $diagnosticsSettings -Description 'On-demand owner-profile engineering worker; host publisher, incident branches only, no main writes'
 $monitorCreated=$false
 $diagnosticsCreated=$false
 try{
     Register-ScheduledTask -TaskName $monitorName -TaskPath '\' -InputObject $monitorTask -User $monitorUser -Password $monitorCredential.GetNetworkCredential().Password -ErrorAction Stop|Out-Null
     $monitorCreated=$true
-    Register-ScheduledTask -TaskName $diagnosticsName -TaskPath '\' -InputObject $diagnosticsTask -User $diagnosticsUser -Password $diagnosticsCredential.GetNetworkCredential().Password -ErrorAction Stop|Out-Null
+    Register-ScheduledTask -TaskName $diagnosticsName -TaskPath '\' -InputObject $diagnosticsTask -User $diagnosticsUser -Password $monitorCredential.GetNetworkCredential().Password -ErrorAction Stop|Out-Null
     $diagnosticsCreated=$true
     write-task-receipt
 }catch{

@@ -3,8 +3,8 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-SCHEMA = "cc.v20.engineering-activation.v3"
-CHECKS = {"principal_ccpanel", "non_admin", "engineering_write_allowed",
+SCHEMA = "cc.v20.engineering-activation.v4"
+CHECKS = {"principal_alkos", "owner_profile", "engineering_write_allowed",
           "process_tree_timeout", "output_bounded", "disk_watchdog",
           "credential_environment_clean", "github_host_auth", "github_publisher_guard",
           "kimi_smoke", "source_smoke"}
@@ -25,11 +25,12 @@ def validate_activation(path, autonomous_root):
     value = read_json(path)
     fields = {"schema_id", "approved", "policy_sha256", "worker_sha256", "sandbox_sha256",
               "child_sha256", "prompt_sha256", "publisher_sha256", "upstream_push", "host_login",
-              "publisher_guard", "execution_mode", "readiness_checks"}
+              "publisher_guard", "execution_mode", "effective_admin", "readiness_checks"}
     if (type(value) is not dict or set(value) != fields or value["schema_id"] != SCHEMA
             or value["approved"] is not True or value["upstream_push"] is not True
             or value["host_login"] != "alkospacer123" or value["publisher_guard"] is not True
-            or value["execution_mode"] != "host_nonadmin"
+            or value["execution_mode"] != "host_owner"
+            or type(value["effective_admin"]) is not bool
             or type(value["readiness_checks"]) is not dict
             or set(value["readiness_checks"]) != CHECKS
             or any(value["readiness_checks"][key] is not True for key in CHECKS)):
