@@ -152,6 +152,19 @@ def prune_incidents(state, keep=128):
         state["incidents"].pop(incident["incident_id"], None)
 
 
+def request_key(incident):
+    shared = incident.get("shared_request_id")
+    if shared is None:
+        return incident["incident_id"]
+    if not isinstance(shared, str) or not re.fullmatch(r"[a-f0-9]{24}", shared):
+        raise ValueError("MONITOR_SHARED_REQUEST_INVALID")
+    return shared
+
+
+def active_request_keys(state):
+    return {request_key(item) for item in state["incidents"].values() if item.get("active")}
+
+
 def reconcile_state(state, outbox_root, requests_root):
     outbox_root = Path(outbox_root)
     daily_date = state.get("daily_enqueued_date")
@@ -161,19 +174,20 @@ def reconcile_state(state, outbox_root, requests_root):
                    for folder in ("outbox", "sent", "unknown", "failed")):
             previous = parse_time(daily_date + "T00:00:00+00:00").date() - timedelta(days=1)
             state["daily_enqueued_date"] = previous.isoformat()
+    active_keys = active_request_keys(state)
     for incident in state["incidents"].values():
-        request_path = Path(requests_root) / (incident["incident_id"] + ".json")
+        key = request_key(incident)
+        request_path = Path(requests_root) / (key + ".json")
         if (not incident.get("active") and incident.get("agent_requested")
-                and request_path.exists()
+                and key not in active_keys and request_path.exists()
                 and read_json(request_path, 131072).get("status") in ("QUEUED", "RUNNING", "COMPLETED")):
-            cancel_agent_request(requests_root, incident["incident_id"])
+            cancel_agent_request(requests_root, key)
         if incident.get("alerted") and incident.get("alert_delivery") not in ("DISABLED", "OUTBOX_FULL"):
             name = sha256(("alert:" + incident["incident_id"]).encode("ascii")).hexdigest() + ".json"
             if not any((outbox_root.parent / folder / name).exists()
                        for folder in ("outbox", "sent", "unknown", "failed")):
                 incident["alerted"] = False
-        if incident.get("agent_requested") and not (Path(requests_root) /
-                (incident["incident_id"] + ".json")).exists():
+        if incident.get("agent_requested") and not request_path.exists():
             incident["agent_requested"] = False
     prune_incidents(state)
 
@@ -231,7 +245,31 @@ def assessment(robot, kind, code, report, now, *, healthy=False, alert_after=2, 
     return result
 
 
-def assess_report(robot, report, now, previous=None, control_events=()):
+STOP_CONFIRM_TTL = timedelta(minutes=40)
+
+
+def ordinary_stop(report, now):
+    if (not confirmed_halted(report, now) or report["engine_state"] != "HALTED"
+            or report["status"] != "HALTED" or report["last_error_code"] != "NONE"):
+        return False
+    last = report["events"][-1]
+    return (last["result"] == "HALTED" and last["code"] == "HALTED_NO_NEW_ENTRIES"
+            and not any(item["result"] == "FAULT" for item in report["events"]))
+
+
+def matches_operator_stop(previous, report, now, confirmation):
+    if not confirmation or not previous or previous.get("kill_switch") != "ARMED":
+        return False
+    try:
+        at = parse_time(confirmation)
+        return (ordinary_stop(report, now)
+                and at - STOP_CONFIRM_TTL <= parse_time(previous["assessment_at"]) < at
+                and at <= report["heartbeat_at"] <= report["observed_at"] <= now <= at + STOP_CONFIRM_TTL)
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return False
+
+
+def assess_report(robot, report, now, previous=None, control_events=(), stop_confirmation=None):
     if report.get("reason") != "LOCAL_REPORT":
         return assessment(robot, "SOURCE", report.get("reason", "SOURCE_UNAVAILABLE"),
                           report, now)
@@ -249,8 +287,18 @@ def assess_report(robot, report, now, previous=None, control_events=()):
                            and event.get("result") == "verified_pause"
                            and before <= parse_time(event["utc"]) <= after
                            for event in control_events)
-        if (was_armed and not expected) or previous and previous.get("kind") == "HALTED_UNEXPECTED":
-            return assessment(robot, "HALTED_UNEXPECTED", "UNEXPECTED_HALTED",
+        if matches_operator_stop(previous, report, now, stop_confirmation):
+            return assessment(robot, "HALTED", "HALTED_NO_NEW_ENTRIES", report, now,
+                              healthy=True) | {"operator_stop_at": stop_confirmation}
+        # A later protective fault must not inherit a planned or grouped ordinary halt.
+        if latest["result"] == "FAULT" and not expected:
+            return assessment(robot, "HALTED_UNEXPECTED", latest["code"], report, now,
+                              alert_after=1, agent_after=1)
+        continuing = previous and previous.get("kind") == "HALTED_UNEXPECTED"
+        if (was_armed and not expected) or continuing:
+            # A quiet cycle while still halted is not a second incident after HALT_*.
+            code = previous["code"] if continuing else "UNEXPECTED_HALTED"
+            return assessment(robot, "HALTED_UNEXPECTED", code,
                               report, now, alert_after=1, agent_after=1)
         return assessment(robot, "HALTED", "HALTED_NO_NEW_ENTRIES", report, now, healthy=True)
     if report.get("status") == "FAULT" or latest and latest["result"] == "FAULT":
@@ -351,7 +399,8 @@ def process_assessment(state, current, now):
                        "robot": robot, "incident_id": incident["incident_id"],
                        "kind": incident["kind"], "code": incident["code"], "at": utc_text(now),
                        "evidence": current})
-    if incident["count"] >= current.get("agent_after", 2) and not incident["agent_requested"]:
+    if (incident["count"] >= current.get("agent_after", 2) and not incident["agent_requested"]
+            and not incident.get("agent_suppressed")):
         incident["agent_requested"] = True
         events.append({"event_id": "agent:" + incident["incident_id"], "type": "AGENT_REQUEST",
                        "robot": robot, "incident_id": incident["incident_id"],
@@ -361,8 +410,41 @@ def process_assessment(state, current, now):
     return events
 
 
-def process_cycle(state, reports, now, *, refresh_error=None, control_events=()):
+def route_diagnostics(state, events, reports, now, enabled):
+    # Keep every alert and recovery. Share only the work for simultaneous plain
+    # stops, without inferring operator intent or a common root cause.
+    groups = {}
+    for event in events:
+        if event["type"] != "AGENT_REQUEST":
+            continue
+        incident = state["incidents"][event["incident_id"]]
+        # If enqueue was interrupted, selection below may now have fewer members.
+        incident.pop("shared_request_id", None)
+        if not enabled:
+            incident["agent_requested"] = False
+            incident["agent_suppressed"] = True
+            event.update(type="AGENT_SKIPPED_DISABLED", event_id="disabled:" + event["incident_id"])
+        elif (event["kind"] == "HALTED_UNEXPECTED" and event["code"] == "UNEXPECTED_HALTED"
+              and ordinary_stop(reports[event["robot"]], now)):
+            # Preserve the cohort across a state-commit / queue-write crash.
+            groups.setdefault(incident["first_seen"], []).append(event)
+    for plain in groups.values():
+        if len(plain) < 2:
+            continue
+        key = plain[0]["incident_id"]
+        members = {e["robot"]: e["incident_id"] for e in plain}
+        for event in plain:
+            state["incidents"][event["incident_id"]]["shared_request_id"] = key
+            event["shared_request_id"] = key
+        plain[0]["evidence"] = dict(plain[0]["evidence"], simultaneous_stops=members)
+        for event in plain[1:]:
+            event.update(type="AGENT_GROUPED", event_id="grouped:" + event["incident_id"])
+
+
+def process_cycle(state, reports, now, *, refresh_error=None, control_events=(), agent_enabled=True):
     events = []
+    # Consume before processing even a missing or failed snapshot. No reusable maintenance mode.
+    confirmations = {r: row.pop("operator_stop_at", None) for r, row in state["robots"].items()}
     if refresh_error:
         events.extend(process_assessment(state, monitor_failure(refresh_error, now), now))
     else:
@@ -371,8 +453,13 @@ def process_cycle(state, reports, now, *, refresh_error=None, control_events=())
             if robot not in reports:
                 continue
             previous = state["robots"].get(robot, {}).get("assessment")
-            current = assess_report(robot, reports[robot], now, previous, control_events)
+            current = assess_report(robot, reports[robot], now, previous, control_events, confirmations.get(robot))
+            if current.get("operator_stop_at"):
+                events.append({"event_id": "planned:" + robot + ":" + current["operator_stop_at"],
+                               "type": "PLANNED_STOP", "robot": robot, "kind": current["kind"],
+                               "code": current["code"], "at": utc_text(now), "evidence": current})
             events.extend(process_assessment(state, current, now))
+    route_diagnostics(state, events, reports, now, agent_enabled)
     # Capture only assessments from this cycle. Missing or failed reports are
     # explicitly unknown; never substitute a stale previous assessment.
     fleet = {robot: (state["robots"][robot]["assessment"]

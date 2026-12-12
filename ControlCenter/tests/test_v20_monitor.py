@@ -587,14 +587,14 @@ def test_restart_reconciles_recovery_committed_before_request_cancellation(tmp_p
         return {robot: report(now) for robot in mon.ROBOTS}
     for now in (NOW, NOW + timedelta(minutes=30)):
         cli.run_once(paths=paths, now=now, refresh=lambda: "READONLY_EXPORT_PASS",
-                     receiver=faulty, policy=cli.default_policy(), activation=False)
+                     receiver=faulty, policy=launch_policy(), activation=False)
     def interrupted(*args):
         raise RuntimeError("synthetic monitor crash after state commit")
     monkeypatch.setattr(cli, "cancel_agent_request", interrupted)
     with pytest.raises(RuntimeError, match="synthetic monitor crash"):
         cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
                      refresh=lambda: "READONLY_EXPORT_PASS", receiver=healthy,
-                     policy=cli.default_policy(), activation=False)
+                     policy=launch_policy(), activation=False)
     state = mon.load_state(paths["monitor"] / "state.json")
     assert state["robots"]["V20_SHALLOW"]["active_incident_id"] is None
     request_path = next(paths["requests"].glob("*.json"))
@@ -702,7 +702,7 @@ def test_full_outbox_with_smtp_down_never_blocks_monitoring_or_history(tmp_path)
     factory = lambda *args, **kwargs: smtp
     for offset in (0, 30):
         cli.run_once(paths=paths, now=NOW + timedelta(minutes=offset), refresh=lambda: "READONLY_EXPORT_FAILED",
-                     receiver=lambda now: {}, policy=policy(), activation=False, smtp_factory=factory)
+                     receiver=lambda now: {}, policy=dict(policy(), agent_enabled=True), activation=False, smtp_factory=factory)
     template = notification()
     for index in range(mon.MAX_OUTBOX_FILES - 1):
         document = dict(template, event_id=f"old-{index}", message_id=f"old-{index}@control-center.local")
@@ -710,11 +710,11 @@ def test_full_outbox_with_smtp_down_never_blocks_monitoring_or_history(tmp_path)
     cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
         refresh=lambda: "READONLY_EXPORT_PASS",
         receiver=lambda now: {robot: report(now, result="FAULT", code="FAULT_FINAM") for robot in mon.ROBOTS},
-        policy=policy(), activation=False, smtp_factory=factory)
+        policy=dict(policy(), agent_enabled=True), activation=False, smtp_factory=factory)
     result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=90),
         refresh=lambda: "READONLY_EXPORT_PASS",
         receiver=lambda now: {robot: report(now, result="FAULT", code="FAULT_FINAM") for robot in mon.ROBOTS},
-        policy=policy(), activation=False, smtp_factory=factory, force_daily=True)
+        policy=dict(policy(), agent_enabled=True), activation=False, smtp_factory=factory, force_daily=True)
     assert result["result"] == "MONITOR_PASS"
     assert result["delivery"]["suppressed"] == [event_id for event_id in result["events"]
         if event_id.startswith(("alert:", "recovery:", "superseded:", "daily:"))]
@@ -729,7 +729,7 @@ def test_full_outbox_with_smtp_down_never_blocks_monitoring_or_history(tmp_path)
     cli.run_once(paths=paths, now=NOW + timedelta(minutes=120),
         refresh=lambda: "READONLY_EXPORT_PASS",
         receiver=lambda now: {robot: report(now, result="FAULT", code="FAULT_FINAM") for robot in mon.ROBOTS},
-        policy=policy(), activation=False, smtp_factory=factory)
+        policy=dict(policy(), agent_enabled=True), activation=False, smtp_factory=factory)
     rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
     assert sum(event["type"] == "DAILY" for event in rows) == 1
     assert sum(event["type"] == "ALERT" for event in rows) == 4
@@ -775,15 +775,15 @@ def test_diagnostics_timeout_does_not_block_history_or_email(tmp_path):
                               code="FAULT_FINAM") for robot in mon.ROBOTS}
     email_policy = dict(policy(), agent_enabled=True, diagnostics_task=cli.DIAGNOSTICS_TASK)
     cli.run_once(paths=paths, now=NOW, refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver,
-                 policy=email_policy, activation={}, smtp_factory=lambda *args, **kwargs: smtp)
+                 policy=email_policy, activation={}, task_reader=lambda _: ready_task(), smtp_factory=lambda *args, **kwargs: smtp)
     cli.run_once(paths=paths, now=NOW + timedelta(minutes=30),
-        refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver, starter=lambda name: 0,
-        policy=email_policy, activation={}, smtp_factory=lambda *args, **kwargs: smtp)
+        refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver, starter=lambda name: 1,
+        policy=email_policy, activation={}, task_reader=lambda _: ready_task(), smtp_factory=lambda *args, **kwargs: smtp)
     def timeout(name):
         raise subprocess.TimeoutExpired("synthetic", 10)
     result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
         refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver, starter=timeout,
-        policy=email_policy, activation={}, smtp_factory=lambda *args, **kwargs: smtp)
+        policy=email_policy, activation={}, task_reader=lambda _: ready_task(), smtp_factory=lambda *args, **kwargs: smtp)
     assert result["result"] == "MONITOR_PASS"
     assert result["agent"] == "START_FAILED"
     assert len(result["delivery"]["sent"]) == 2
@@ -1629,3 +1629,250 @@ def test_evening_monitor_preserves_queue_without_late_agent(tmp_path, hour, minu
     assert result["result"] == "MONITOR_PASS"
     assert result["agent"] == "OUTSIDE_ENGINEERING_WINDOW"
     assert paths["monitor"].joinpath("state.json").exists()
+
+
+# Operator-confirmed 11/12 Dec stop and duplicate Diagnostics incident. All times MSK.
+BEFORE_STOP = datetime(2026, 12, 11, 22, 37, 7, tzinfo=mon.MSK)
+STOP_TIME = BEFORE_STOP + timedelta(minutes=6)
+FIRST_HALT = BEFORE_STOP + timedelta(minutes=30)
+MORNING = FIRST_HALT + timedelta(hours=8)
+STOP_LINES = "\r\n".join("v20_08_5_" + name + "=HALTED_NEW_ENTRIES_WORKER_UNTOUCHED"
+                         for name in ("v20-shallow", "v20-obv", "v20-inside"))
+
+
+def fleet(at, paused=mon.ROBOTS):
+    return {r: dict(report(at, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES")
+                    if r in paused else report(at), robot_id=r) for r in mon.ROBOTS}
+
+
+def offline_cycle(paths, at, reports, enabled=True):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("no real task or model call")
+    return cli.run_once(now=at, paths=paths, policy=dict(cli.default_policy(), agent_enabled=enabled),
+                        refresh=None, receiver=lambda now: reports, activation=False,
+                        starter=forbidden, task_reader=forbidden)
+
+
+def after_armed(tmp_path):
+    paths = disposable_paths(tmp_path)
+    offline_cycle(paths, BEFORE_STOP, fleet(BEFORE_STOP, ()))
+    return paths
+
+
+def test_planned_stop_overnight_no_false_alert_or_diagnosis(tmp_path):
+    paths = after_armed(tmp_path)
+    cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    for at in (FIRST_HALT, MORNING, MORNING + timedelta(minutes=30), MORNING + timedelta(hours=1)):
+        offline_cycle(paths, at, fleet(at))
+    back = MORNING + timedelta(hours=2, minutes=30)
+    offline_cycle(paths, back, fleet(back, ()))
+    history = [e for p in paths["history"].glob("*.jsonl") for e in mon.read_history(p)]
+    assert [e["robot"] for e in history if e["type"] == "PLANNED_STOP"] == list(mon.ROBOTS)
+    assert not any(e["type"] in ("ALERT", "AGENT_REQUEST", "RECOVERY") for e in history)
+    assert not list(paths["requests"].glob("*.json"))
+    assert not mon.load_state(paths["monitor"] / "state.json")["incidents"]
+
+
+def test_unconfirmed_stop_one_request_three_alerts_partial_recovery_and_restart(tmp_path):
+    paths = after_armed(tmp_path)
+    result = offline_cycle(paths, FIRST_HALT, fleet(FIRST_HALT))
+    assert sum(e.startswith("alert:") for e in result["events"]) == 3
+    assert sum(e.startswith("agent:") for e in result["events"]) == 1
+    request, = cli.queued_requests(paths["requests"])
+    original = worker.validate_request(request)
+    assert set(original["evidence"]["simultaneous_stops"]) == set(mon.ROBOTS)
+    assert set(original["fleet_context"]) == set(mon.ROBOTS)
+    for step, paused in enumerate((mon.ROBOTS, mon.ROBOTS[1:], mon.ROBOTS[-1:], ())):
+        at = MORNING + timedelta(minutes=30 * step)
+        result = offline_cycle(paths, at, fleet(at, paused))
+        assert not any(e.startswith("agent:") for e in result["events"])
+        assert mon.read_json(request)["status"] == ("QUEUED" if paused else "CANCELLED")
+    assert len(list(paths["requests"].glob("*.json"))) == 1
+
+
+def test_disabled_never_builds_backlog_and_keeps_mail(tmp_path):
+    paths = after_armed(tmp_path)
+    smtp = FakeSMTP()
+    def forbidden(*args, **kwargs):
+        raise AssertionError("disabled agent accessed the scheduler")
+
+    result = cli.run_once(now=FIRST_HALT, paths=paths, policy=dict(policy(), agent_enabled=False),
+                          refresh=None, receiver=lambda now: fleet(now), smtp_factory=lambda *a, **k: smtp,
+                          starter=forbidden, task_reader=forbidden)
+    assert len(result["delivery"]["sent"]) == 3
+    assert sum(e.startswith("disabled:") for e in result["events"]) == 3
+    assert not list(paths["requests"].glob("*.json"))
+    offline_cycle(paths, MORNING, fleet(MORNING))
+    assert not list(paths["requests"].glob("*.json"))
+    clear = MORNING + timedelta(minutes=30)
+    offline_cycle(paths, clear, fleet(clear, ()))
+    again = clear + timedelta(minutes=30)
+    offline_cycle(paths, again, fleet(again, ("V20_OBV",)))
+    assert len(cli.queued_requests(paths["requests"])) == 1
+
+
+def test_confirmed_stop_only_for_named_robot_and_one_observation(tmp_path):
+    paths = after_armed(tmp_path)
+    cli.confirm_planned_stop(paths, "obv", STOP_LINES.splitlines()[1], STOP_TIME)
+    offline_cycle(paths, FIRST_HALT, fleet(FIRST_HALT))
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert state["robots"]["V20_OBV"]["assessment"]["healthy"] is True
+    assert {v["robot"] for v in state["incidents"].values()} == {"V20_SHALLOW", "V20_INSIDE"}
+    mon.process_cycle(state, fleet(MORNING, ()), MORNING)
+    t = MORNING + timedelta(minutes=30)
+    events = mon.process_cycle(state, fleet(t, ("V20_OBV",)), t)
+    assert [e["type"] for e in events] == ["ALERT", "AGENT_REQUEST"]
+
+
+def test_stop_confirmation_invalid_input_and_elapsed_window(tmp_path):
+    paths = after_armed(tmp_path)
+    file = paths["monitor"] / "state.json"
+    initial = file.read_bytes()
+    for bad in ("", "FAILED", STOP_LINES.splitlines()[0], STOP_LINES + "\nFAILED", STOP_LINES * 2):
+        with pytest.raises(ValueError):
+            cli.confirm_planned_stop(paths, "all", bad, STOP_TIME)
+        assert file.read_bytes() == initial
+    cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    with pytest.raises(ValueError):
+        cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    offline_cycle(paths, MORNING, fleet(MORNING))
+    assert len(cli.queued_requests(paths["requests"])) == 1
+
+
+def test_protective_halts_are_never_grouped_or_hidden_by_maintenance(tmp_path):
+    paths = after_armed(tmp_path)
+    cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    reports = {r: report(FIRST_HALT, switch="HALTED", result="FAULT", code="HALT_RISK")
+               for r in mon.ROBOTS}
+    result = offline_cycle(paths, FIRST_HALT, reports)
+    assert sum(e.startswith("alert:") for e in result["events"]) == 3
+    assert len(cli.queued_requests(paths["requests"])) == 3
+
+
+def test_protective_halt_after_planned_stop_is_new_alert(tmp_path):
+    paths = after_armed(tmp_path)
+    cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    offline_cycle(paths, FIRST_HALT, fleet(FIRST_HALT))
+    reports = fleet(MORNING)
+    reports["V20_OBV"] = report(MORNING, switch="HALTED", result="FAULT", code="HALT_RISK")
+    result = offline_cycle(paths, MORNING, reports)
+    assert sum(e.startswith("alert:") for e in result["events"]) == 1
+    request, = cli.queued_requests(paths["requests"])
+    assert mon.read_json(request)["robot"] == "V20_OBV"
+
+
+def test_group_recovers_after_interrupted_enqueue(tmp_path):
+    paths = after_armed(tmp_path)
+    state_path = paths["monitor"] / "state.json"
+    state = mon.load_state(state_path)
+    mon.process_cycle(state, fleet(FIRST_HALT), FIRST_HALT)
+    mon.atomic_json(state_path, state)  # interruption before queue file creation
+    offline_cycle(paths, MORNING, fleet(MORNING))
+    assert len(cli.queued_requests(paths["requests"])) == 1
+
+
+def test_close_group_after_crash_before_cancel(tmp_path):
+    paths = after_armed(tmp_path)
+    offline_cycle(paths, FIRST_HALT, fleet(FIRST_HALT))
+    request, = cli.queued_requests(paths["requests"])
+    state_path = paths["monitor"] / "state.json"
+    state = mon.load_state(state_path)
+    mon.process_cycle(state, fleet(MORNING, ()), MORNING)
+    mon.atomic_json(state_path, state)
+    later = MORNING + timedelta(minutes=30)
+    offline_cycle(paths, later, fleet(later, ()))
+    assert mon.read_json(request)["status"] == "CANCELLED"
+
+
+def test_missing_snapshot_consumes_confirmation(tmp_path):
+    paths = after_armed(tmp_path)
+    cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    offline_cycle(paths, FIRST_HALT, {})
+    later = FIRST_HALT + timedelta(minutes=2)
+    result = offline_cycle(paths, later, fleet(later))
+    assert sum(e.startswith("alert:") for e in result["events"]) == 3
+
+
+def test_separate_stop_times_do_not_share_request(tmp_path):
+    paths = after_armed(tmp_path)
+    offline_cycle(paths, FIRST_HALT, fleet(FIRST_HALT, ("V20_SHALLOW",)))
+    offline_cycle(paths, MORNING, fleet(MORNING, ("V20_SHALLOW", "V20_OBV")))
+    assert len(cli.queued_requests(paths["requests"])) == 2
+
+
+def test_interrupted_group_with_one_remaining_robot_uses_its_own_request(tmp_path):
+    paths = after_armed(tmp_path)
+    file = paths["monitor"] / "state.json"
+    state = mon.load_state(file)
+    mon.process_cycle(state, fleet(FIRST_HALT), FIRST_HALT)
+    mon.atomic_json(file, state)
+    offline_cycle(paths, MORNING, fleet(MORNING, ("V20_INSIDE",)))
+    request, = cli.queued_requests(paths["requests"])
+    later = MORNING + timedelta(minutes=30)
+    offline_cycle(paths, later, fleet(later, ()))
+    assert mon.read_json(request)["status"] == "CANCELLED"
+
+
+def test_confirmation_command_never_calls_worker_or_source(tmp_path, monkeypatch):
+    from io import StringIO
+    paths = after_armed(tmp_path)
+
+    class Clock:
+        @staticmethod
+        def now(tz):
+            return STOP_TIME.astimezone(tz)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("confirmation may only update monitor state")
+
+    monkeypatch.setattr(cli, "datetime", Clock)
+    monkeypatch.setattr(cli, "monitor_paths", lambda: paths)
+    monkeypatch.setattr(cli, "load_policy", forbidden)
+    monkeypatch.setattr(cli, "run_once", forbidden)
+    monkeypatch.setattr(sys, "stdin", StringIO(STOP_LINES))
+    assert cli.main(["--confirm-planned-stop", "all"]) == 0
+    assert not list(paths["requests"].glob("*.json"))
+    rows = mon.load_state(paths["monitor"] / "state.json")["robots"]
+    assert all(rows[r]["operator_stop_at"] == mon.utc_text(STOP_TIME) for r in mon.ROBOTS)
+
+
+def test_daytime_disabled_does_not_dispatch_or_scan_pending_queue(tmp_path, monkeypatch):
+    paths = after_armed(tmp_path)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("disabled agent entered dispatch")
+
+    monkeypatch.setattr(cli, "launch_diagnostics", forbidden)
+    result = offline_cycle(paths, MORNING, fleet(MORNING), enabled=False)
+    assert result["agent"] == "NOT_REQUESTED"
+    assert not list(paths["requests"].glob("*.json"))
+
+
+def test_independent_faults_keep_separate_requests(tmp_path):
+    paths = after_armed(tmp_path)
+    for t in (FIRST_HALT, MORNING):
+        offline_cycle(paths, t, {r: report(t, result="FAULT", code="FAULT_" + r) for r in mon.ROBOTS})
+    assert {mon.read_json(p)["robot"] for p in cli.queued_requests(paths["requests"])} == set(mon.ROBOTS)
+
+
+def test_quiet_cycle_after_protective_halt_keeps_same_incident(tmp_path):
+    paths = after_armed(tmp_path)
+    reports = fleet(FIRST_HALT, ())
+    reports["V20_OBV"] = report(FIRST_HALT, switch="HALTED", result="FAULT", code="HALT_RISK")
+    offline_cycle(paths, FIRST_HALT, reports)
+    request, = cli.queued_requests(paths["requests"])
+    morning = offline_cycle(paths, MORNING, fleet(MORNING, ("V20_OBV",)))
+    assert not morning["events"]
+    assert list(cli.queued_requests(paths["requests"])) == [request]
+    assert mon.read_json(request)["code"] == "HALT_RISK"
+
+
+def test_busy_monitor_does_not_read_policy_outside_lock(tmp_path, monkeypatch):
+    paths = after_armed(tmp_path)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("policy must be read only while holding monitor.lock")
+
+    monkeypatch.setattr(cli, "load_policy", forbidden)
+    with mon.file_gate(paths["monitor"] / "monitor.lock") as acquired:
+        assert acquired
+        assert cli.run_once(now=MORNING, paths=paths)["result"] == "MONITOR_BUSY"
