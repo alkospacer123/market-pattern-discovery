@@ -137,6 +137,103 @@ def test_task_not_running_is_alert_and_persistent_diagnosis():
     assert [event["type"] for event in second] == ["AGENT_REQUEST"]
 
 
+def parsed_cycle_report(robot, observed_at, heartbeat_at, *, task="RUNNING", switch="ARMED",
+                        result="PASS", code="WAIT_NEXT_M15_OPEN", cycle=162121):
+    engine = "FAULT" if result == "FAULT" else "HALTED" if switch == "HALTED" else "UNKNOWN"
+    document = {
+        "schema_id": v20_contract.SCHEMA, "robot_id": robot,
+        "account_alias": robot.replace("_", "-"), "observed_at": observed_at.isoformat(),
+        "heartbeat_at": heartbeat_at.isoformat(), "engine_state": engine,
+        "task_state": task, "kill_switch": switch, "cycle": cycle,
+        "positions_local": None, "stops_local": None, "unresolved_local": None,
+        "last_error_code": code if result == "FAULT" else "NONE",
+        "events": [{"at": heartbeat_at.isoformat(), "cycle": cycle, "result": result, "code": code}],
+    }
+    document["payload_sha256"] = v20_contract.digest(document)
+    return v20_contract.parse(json.dumps(document).encode("utf-8"), robot, observed_at,
+                              document["account_alias"])
+
+
+@pytest.mark.parametrize("stopped", v20_contract.ROBOTS)
+def test_stopped_armed_task_does_not_degrade_to_exposure_heartbeat(tmp_path, stopped):
+    last_cycle = datetime(2026, 12, 11, 13, 6, 32, 953101, tzinfo=timezone.utc)
+    state = mon.initial_state()
+    expected_fleet = []
+    for index, (label, offset, expected_events) in enumerate((
+            ("first", timedelta(seconds=35), ["ALERT"]),
+            ("persistent", timedelta(minutes=31, seconds=5), ["AGENT_REQUEST"]),
+            ("after_restart", timedelta(minutes=60, seconds=35), []))):
+        if index == 2:
+            state_path = tmp_path / "state.json"
+            mon.atomic_json(state_path, state)
+            state = mon.load_state(state_path)
+        now = last_cycle + offset
+        reports = {
+            robot: parsed_cycle_report(
+                robot, now, last_cycle if robot == stopped else now,
+                task="READY" if robot == stopped else "RUNNING")
+            for robot in v20_contract.ROBOTS
+        }
+        events = mon.process_cycle(state, reports, now)
+        own = [event for event in events if event["robot"] == stopped]
+        assert [event["type"] for event in own] == expected_events, label
+        current = state["robots"][stopped]["assessment"]
+        assert current["kind"] == "TASK" and current["code"] == "TASK_READY", label
+        assert current["healthy"] is False and current["alert_after"] == 1
+        incident = state["incidents"][state["robots"][stopped]["active_incident_id"]]
+        assert incident["count"] == index + 1 and incident["active"] is True
+        for event in own:
+            if event["type"] == "AGENT_REQUEST":
+                assert event["code"] == "TASK_READY"
+                assert event["fleet_context"][stopped]["code"] == "TASK_READY"
+                for peer in v20_contract.ROBOTS:
+                    if peer != stopped:
+                        assert event["fleet_context"][peer]["kind"] == "ARMED"
+                        assert event["fleet_context"][peer]["healthy"] is True
+        expected_fleet.append((current["kind"], current["code"]))
+    assert expected_fleet == [("TASK", "TASK_READY")] * 3
+
+
+@pytest.mark.parametrize("robot", v20_contract.ROBOTS)
+@pytest.mark.parametrize("switch", ("ARMED", "HALTED"))
+@pytest.mark.parametrize("result,code", (
+    ("PASS", "WAIT_NEXT_M15_OPEN"),
+    ("PENDING", "M15_EXIT_WITNESS_PENDING_RETRY"),
+))
+def test_running_task_stale_heartbeat_reports_stale_local_report(robot, switch, result, code):
+    now = NOW
+    stale = parsed_cycle_report(robot, now, now - timedelta(seconds=v20_contract.TTL + 1),
+                                switch=switch, result=result, code=code)
+    assert stale["status"] == ("UNKNOWN" if switch == "ARMED" else "HALTED")
+    assert stale["status_reason"] == "LOCAL_EXPOSURE_DATA_MISSING"
+    state = mon.initial_state()
+    reports = {peer: parsed_cycle_report(peer, now, now) for peer in v20_contract.ROBOTS}
+    reports[robot] = stale
+    assert mon.process_cycle(state, reports, now) == []
+    later = now + timedelta(minutes=30)
+    reports = {peer: parsed_cycle_report(peer, later, later) for peer in v20_contract.ROBOTS}
+    reports[robot] = parsed_cycle_report(
+        robot, later, now - timedelta(seconds=v20_contract.TTL + 1),
+        switch=switch, result=result, code=code)
+    events = mon.process_cycle(state, reports, later)
+    current = state["robots"][robot]["assessment"]
+    assert current["kind"] == "HEARTBEAT" and current["code"] == "STALE_LOCAL_REPORT"
+    assert [event["type"] for event in events if event["robot"] == robot] == [
+        "ALERT", "AGENT_REQUEST"]
+
+
+def test_whole_report_stale_keeps_status_reason_and_disabled_armed_stays_task():
+    stale = report(NOW)
+    stale.update(status="STALE", status_reason="FUTURE_LOCAL_REPORT")
+    current = mon.assess_report("V20_SHALLOW", stale, NOW)
+    assert (current["kind"], current["code"]) == ("HEARTBEAT", "FUTURE_LOCAL_REPORT")
+    disabled = parsed_cycle_report("V20_OBV", NOW, NOW - timedelta(seconds=v20_contract.TTL + 1),
+                                   task="DISABLED")
+    current = mon.assess_report("V20_OBV", disabled, NOW)
+    assert (current["kind"], current["code"], current["alert_after"]) == (
+        "TASK", "TASK_DISABLED", 1)
+
+
 def test_daily_report_is_deterministic_and_deduplicated():
     state = mon.initial_state()
     early = NOW.replace(hour=14, minute=59)

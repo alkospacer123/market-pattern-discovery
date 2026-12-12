@@ -259,12 +259,16 @@ def assess_report(robot, report, now, previous=None, control_events=()):
             code = latest["code"]
         return assessment(robot, "FAULT", code or report.get("status_reason", "FAULT"),
                           report, now, alert_after=2, agent_after=2)
-    if report.get("status") == "STALE" or pulse == "STALE":
+    if report.get("status") == "STALE":
         return assessment(robot, "HEARTBEAT", report.get("status_reason", "STALE_LOCAL_REPORT"),
                           report, now)
-    if report.get("task_state") != "RUNNING" and report.get("kill_switch") == "ARMED":
-        return assessment(robot, "TASK", "TASK_" + report.get("task_state", "UNKNOWN"),
-                          report, now, alert_after=1)
+    if report.get("task_state") != "RUNNING":
+        code = "TASK_" + report.get("task_state", "UNKNOWN")
+        if report.get("kill_switch") == "ARMED":
+            return assessment(robot, "TASK", code, report, now, alert_after=1)
+        return assessment(robot, "TASK", code, report, now)
+    if pulse == "STALE":
+        return assessment(robot, "HEARTBEAT", "STALE_LOCAL_REPORT", report, now)
     if report.get("status") == "HEALTHY":
         return assessment(robot, "HEALTHY", "LOCAL_HEALTH_GATES_PASS",
                           report, now, healthy=True)
@@ -272,9 +276,6 @@ def assess_report(robot, report, now, previous=None, control_events=()):
         return assessment(robot, "PENDING", latest["code"], report, now)
     if confirmed_armed(report, now):
         return assessment(robot, "ARMED", latest["code"], report, now, healthy=True)
-    if report.get("task_state") != "RUNNING":
-        return assessment(robot, "TASK", "TASK_" + report.get("task_state", "UNKNOWN"),
-                          report, now)
     return assessment(robot, "UNKNOWN", report.get("status_reason", "UNKNOWN"), report, now)
 
 
