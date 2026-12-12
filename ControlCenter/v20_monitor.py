@@ -21,6 +21,7 @@ from cc.v20_dpapi import unprotect_file
 from cc.v20_file_gate import file_gate
 from cc.v20_manual_export import refresh_once
 from cc.v20_monitor import (AGENT_SCHEMA, CODE, MAX_OUTBOX_FILES, MSK, append_jsonl, atomic_json,
+    ROBOTS, STOP_CONFIRM_TTL, request_key, active_request_keys,
     cancel_agent_request, cancel_gate, commit_notification_plan, daily_due, daily_event, daily_event_id,
     enqueue_agent_requests, load_state, merge_delivery, parse_time, plan_notifications,
     process_cycle, process_outbox, prune_history, read_control_events, read_history, read_json, smtp_deliver,
@@ -339,10 +340,11 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
     paths = paths or monitor_paths()
     for key in ("monitor", "history", "outbox", "requests"):
         Path(paths[key]).mkdir(parents=True, exist_ok=True)
-    policy = policy if policy is not None else load_policy(paths["policy"])
     with file_gate(Path(paths["monitor"]) / "monitor.lock") as acquired:
         if not acquired:
             return {"result": "MONITOR_BUSY"}
+        # Read under the same gate as an operator policy change.
+        policy = policy if policy is not None else load_policy(paths["policy"])
         state_path = Path(paths["monitor"]) / "state.json"
         state = load_state(state_path)
         replay_pending_history(state, paths["history"], state_path)
@@ -371,7 +373,8 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
             controls = read_control_events(paths["audit"])
         except Exception:
             controls = []
-        events = process_cycle(state, reports, now, refresh_error=error, control_events=controls)
+        events = process_cycle(state, reports, now, refresh_error=error, control_events=controls,
+                               agent_enabled=policy.get("agent_enabled") is True)
         history = recent_history(paths["history"])
         history.extend(events)
         delivery = None
@@ -407,13 +410,16 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
             state["pending_notifications"] = []
             atomic_json(state_path, state)
         enqueue_agent_requests(paths["requests"], events)
-        for event in events:
-            if event["type"] in ("RECOVERY", "SUPERSEDED"):
-                cancel_agent_request(paths["requests"], event["incident_id"])
+        closed = {request_key(state["incidents"][event["incident_id"]]) for event in events
+                  if event["type"] in ("RECOVERY", "SUPERSEDED")}
+        for key in sorted(closed - active_request_keys(state)):
+            cancel_agent_request(paths["requests"], key)
         # Diagnostics Task has a two-hour execution limit. Do not start it
         # in the last two hours before midnight; defer to the next active day.
         launch_clock = now if injected_now else datetime.now(timezone.utc)
-        if 7 <= launch_clock.astimezone(MSK).hour < 22:
+        if policy.get("agent_enabled") is not True:
+            agent_start = "NOT_REQUESTED"
+        elif 7 <= launch_clock.astimezone(MSK).hour < 22:
             agent_start = launch_diagnostics(policy, paths, activation=activation,
                                              starter=starter, task_reader=task_reader)
         else:
@@ -428,12 +434,48 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
                 "agent": agent_start, "delivery": delivery}
 
 
+def confirm_planned_stop(paths, selection, proof, now):
+    """Operator attestation after a successful V20 stop. Never run a trading command."""
+    targets = [r for r in ROBOTS if selection in ("all", r[4:].lower())]
+    expected = {"v20_08_5_" + r.lower().replace("_", "-") + "=HALTED_NEW_ENTRIES_WORKER_UNTOUCHED"
+                for r in targets}
+    lines = [line.strip() for line in proof.splitlines() if line.strip()]
+    if not targets or len(lines) != len(expected) or set(lines) != expected:
+        raise ValueError("MONITOR_STOP_OUTPUT_MISMATCH")
+    with file_gate(paths["monitor"] / "monitor.lock") as acquired:
+        if not acquired:
+            raise ValueError("MONITOR_BUSY")
+        path = paths["monitor"] / "state.json"
+        state = load_state(path)
+        for robot in targets:
+            row = state["robots"].get(robot, {})
+            prev = row.get("assessment", {})
+            if (row.get("operator_stop_at") or prev.get("kill_switch") != "ARMED"
+                    or not now - STOP_CONFIRM_TTL <= parse_time(prev["assessment_at"]) < now):
+                raise ValueError("MONITOR_STOP_BASELINE_MISMATCH")
+            row["operator_stop_at"] = utc_text(now)
+        atomic_json(path, state)
+    return {"result": "OPERATOR_STOP_RECORDED", "robots": targets, "at": utc_text(now)}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify", action="store_true", help="Validate configuration without source I/O")
-    parser.add_argument("--email-test", action="store_true", help="Send one explicit operator-approved SMTP test")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--confirm-planned-stop", choices=("all", "shallow", "obv", "inside"),
+                      help="After authorized V20 stop only: confirm successful stdout piped on stdin")
+    mode.add_argument("--verify", action="store_true", help="Validate configuration without source I/O")
+    mode.add_argument("--email-test", action="store_true", help="Send one explicit operator-approved SMTP test")
     args = parser.parse_args(argv)
     paths = monitor_paths()
+    if args.confirm_planned_stop:
+        if sys.stdin.isatty():
+            raise ValueError("MONITOR_STOP_PIPE_REQUIRED")
+        proof = sys.stdin.read(4097)
+        if len(proof) > 4096:
+            raise ValueError("MONITOR_STOP_OUTPUT_TOO_LONG")
+        print(json.dumps(confirm_planned_stop(paths, args.confirm_planned_stop, proof,
+                                             datetime.now(timezone.utc)), sort_keys=True))
+        return 0
     if args.email_test:
         policy = load_policy(paths["policy"])
         if not policy["email_enabled"]:
