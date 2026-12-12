@@ -81,7 +81,7 @@ function verify-package{
         need ((filtered-blob $path ([string]$item.source_path)) -ceq $item.filtered_git_blob) ('PG10_2_FILTERED_GIT_BLOB_MISMATCH_'+$relative)
     }
     $orders=@($release.ordered_patches|ForEach-Object {[int]$_.order})
-    need (($orders -join ',') -ceq '1,2,3,4,5,6,7,8,9,10,11,12,13,14') 'PG10_2_PATCH_ORDER_INVALID'
+    need (($orders -join ',') -ceq '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15') 'PG10_2_PATCH_ORDER_INVALID'
 }
 function switch-state([string]$name){
     $path=Join-Path $v20 ('robots\'+$name.Substring(4)+'\safety\stage8-trading-kill-switch.json')
