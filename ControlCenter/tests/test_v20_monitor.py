@@ -329,9 +329,9 @@ def test_activation_requires_all_hashes_and_checks(tmp_path):
     names = {"policy_sha256": "agent-policy.json", "worker_sha256": "engineering_agent.py",
              "sandbox_sha256": "sandbox.py", "child_sha256": "sandbox_child.py",
              "prompt_sha256": "engineering_agent.md", "publisher_sha256": "publisher.py"}
-    value = {"schema_id": "cc.v20.engineering-activation.v3", "approved": True,
+    value = {"schema_id": "cc.v20.engineering-activation.v4", "approved": True,
              "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
-             "execution_mode": "host_nonadmin",
+             "execution_mode": "host_owner", "effective_admin": False,
              "readiness_checks": {key: True for key in CHECKS}}
     for key, name in names.items():
         (tmp_path / name).write_text(name)
@@ -393,9 +393,9 @@ def test_agent_activation_imports_from_installed_sibling_layout(tmp_path):
     autonomous = tmp_path / "autonomous"
     autonomous.mkdir()
     (autonomous / "activation.py").write_text((Path(__file__).parents[1] / "autonomous" / "activation.py").read_text())
-    value = {"schema_id": "cc.v20.engineering-activation.v3", "approved": True,
+    value = {"schema_id": "cc.v20.engineering-activation.v4", "approved": True,
              "upstream_push": True, "host_login": "alkospacer123", "publisher_guard": True,
-             "execution_mode": "host_nonadmin",
+             "execution_mode": "host_owner", "effective_admin": False,
              "readiness_checks": {key: True for key in CHECKS}}
     for key, name in (("policy_sha256", "agent-policy.json"), ("worker_sha256", "engineering_agent.py"),
                       ("sandbox_sha256", "sandbox.py"), ("child_sha256", "sandbox_child.py"),
@@ -640,7 +640,7 @@ def disposable_paths(root):
         "python_executable": str(root / "tools/python/python.exe"),
         "kimi_executable": str(root / "tools/kimi/kimi.exe"), "gh_executable": str(root / "tools/gh/gh.exe"),
         "git_executable": str(root / "tools/git/cmd/git.exe"), "work_root": str(root / "incidents"),
-        "agent_home": str(root / "home"), "publisher_home": str(root / "publisher-home"),
+        "agent_home": str(root / "home"), "kimi_home": str(root / "owner/.kimi-code"), "publisher_home": str(root / "publisher-home"),
         "publisher_work": str(root / "publisher-work"), "timeout_seconds": 5400})
     return {"monitor": root / "monitoring", "history": root / "history",
             "outbox": root / "outbox", "requests": root / "requests",

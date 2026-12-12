@@ -19,9 +19,11 @@ from sandbox import run_host_process
 from contextlib import contextmanager
 from publisher import host_command, prepare_source, publish_incident, wait_for_ci
 
-POLICY_SCHEMA = "cc.v20.engineering-policy.v3"
+POLICY_SCHEMA = "cc.v20.engineering-policy.v4"
 REQUEST_SCHEMA = "cc.v20.engineering-request.v1"
 UPSTREAM = "alkospacer123/market-pattern-discovery"
+OWNER_PROFILE = Path("C:/Users/alkos")
+OWNER_KIMI_HOME = OWNER_PROFILE / ".kimi-code"
 PRODUCTION_TOOLS = Path("C:/Control Center/agent-tools")
 PRODUCTION_WORK = Path("C:/Control Center/data/engineering/incidents")
 PRODUCTION_HOME = Path("C:/Control Center/data/engineering/home")
@@ -110,7 +112,7 @@ def load_policy(path, *, enforce_paths=True):
     value = read_json(path, 16384)
     fields = {"schema_id", "upstream",
               "python_executable", "kimi_executable", "gh_executable", "git_executable", "work_root",
-              "agent_home", "publisher_home", "publisher_work", "timeout_seconds"}
+              "agent_home", "kimi_home", "publisher_home", "publisher_work", "timeout_seconds"}
     if type(value) is not dict or set(value) != fields or value["schema_id"] != POLICY_SCHEMA:
         raise ValueError("ENGINEERING_POLICY_INVALID")
     if (value["upstream"] != UPSTREAM
@@ -118,10 +120,14 @@ def load_policy(path, *, enforce_paths=True):
             or not 300 <= value["timeout_seconds"] <= 7200):
         raise ValueError("ENGINEERING_POLICY_INVALID")
     if enforce_paths:
-        for key in ("python_executable", "kimi_executable", "gh_executable", "git_executable"):
+        for key in ("python_executable", "gh_executable", "git_executable"):
             path = Path(value[key])
             if not path.is_absolute() or PRODUCTION_TOOLS not in path.parents or path.is_symlink():
                 raise ValueError("ENGINEERING_TOOL_PATH_INVALID")
+        if (Path(value["kimi_home"]) != OWNER_KIMI_HOME
+                or Path(value["kimi_executable"]) != OWNER_KIMI_HOME / "bin" / "kimi.exe"
+                or Path(value["kimi_executable"]).is_symlink()):
+            raise ValueError("ENGINEERING_KIMI_PROFILE_INVALID")
         if (Path(value["work_root"]) != PRODUCTION_WORK
                 or Path(value["agent_home"]) != PRODUCTION_HOME
                 or Path(value["publisher_home"]) != PRODUCTION_PUBLISHER_HOME
@@ -162,23 +168,24 @@ def scrub_environment(policy, incident):
     if any(github_home.iterdir()):
         raise ValueError("ENGINEERING_GITHUB_CREDENTIALS_PRESENT")
     systemroot = os.environ.get("SYSTEMROOT", os.environ.get("SystemRoot", r"C:\Windows"))
-    production = PRODUCTION_TOOLS in Path(policy["kimi_executable"]).parents
+    kimi_home = Path(policy["kimi_home"])
+    owner_profile = kimi_home.parent
+    production = Path(policy["work_root"]) == PRODUCTION_WORK
     git_root = PRODUCTION_TOOLS / "git" if production else Path(r"C:\Program Files\Git")
     gh_root = PRODUCTION_TOOLS / "gh" if production else Path(r"C:\Program Files\GitHub CLI")
     tools = PRODUCTION_TOOLS if production else Path(policy["kimi_executable"]).parent
     path = [str(Path(systemroot) / "System32"), str(Path(systemroot) / "System32" / "WindowsPowerShell" / "v1.0"),
-            str(git_root / "cmd"), str(git_root / "bin"), str(gh_root), str(tools)]
+            str(git_root / "cmd"), str(git_root / "bin"), str(gh_root), str(kimi_home / "bin"), str(tools)]
     environment = {"SYSTEMROOT": systemroot,
         "WINDIR": systemroot, "SYSTEMDRIVE": systemroot[0:2], "OS": "Windows_NT",
-        "PATH": ";".join(path), "HOME": str(home), "USERPROFILE": str(home),
-        "APPDATA": str(home / "roaming"), "LOCALAPPDATA": str(home / "local"),
-        "KIMI_CODE_HOME": str(home / "kimi"), "GH_CONFIG_DIR": str(github_home),
+        "PATH": ";".join(path), "HOME": str(owner_profile), "USERPROFILE": str(owner_profile),
+        "APPDATA": str(owner_profile / "AppData" / "Roaming"),
+        "LOCALAPPDATA": str(owner_profile / "AppData" / "Local"),
+        "KIMI_CODE_HOME": str(kimi_home), "GH_CONFIG_DIR": str(github_home),
         "TEMP": str(temporary), "TMP": str(temporary), "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": str(git_config), "GIT_TERMINAL_PROMPT": "0",
         "PYTHONDONTWRITEBYTECODE": "1", "NO_COLOR": "1",
         "TERM": "dumb", "KIMI_DISABLE_CRON": "1"}
-    for key in ("roaming", "local", "kimi"):
-        ensure_directory(home / key, home)
     return environment
 
 
@@ -206,8 +213,9 @@ def host_identity_checks():
     size = wintypes.DWORD(len(name))
     if not ctypes.windll.advapi32.GetUserNameW(name, ctypes.byref(size)):
         raise ctypes.WinError()
-    return {"principal_ccpanel": name.value.casefold() == "ccpanel",
-            "non_admin": not bool(ctypes.windll.shell32.IsUserAnAdmin())}
+    return {"principal_alkos": name.value.casefold() == "alkos",
+            "owner_profile": Path(os.environ.get("USERPROFILE", "")) == OWNER_PROFILE,
+            "effective_admin": bool(ctypes.windll.shell32.IsUserAnAdmin())}
 
 
 def ensure_directory(path, boundary):
@@ -230,6 +238,14 @@ def prepare_incident(policy, incident, request_id):
     assert_no_reparse(incident, policy["work_root"])
     home = Path(policy["agent_home"])
     assert_no_reparse(home, Path(home.anchor))
+    if Path(policy["work_root"]) == PRODUCTION_WORK:
+        kimi_home = Path(policy["kimi_home"])
+        assert_no_reparse(kimi_home, Path(kimi_home.anchor))
+        assert_no_reparse(kimi_home / "bin", Path(kimi_home.anchor))
+        executable = Path(policy["kimi_executable"])
+        if (not executable.is_file()
+                or getattr(executable.lstat(), "st_file_attributes", 0) & 0x400):
+            raise ValueError("ENGINEERING_KIMI_PROFILE_INVALID")
     return dict(policy)
 
 
@@ -266,7 +282,7 @@ def build_prompt(policy, request):
     return (runbook + "\n\nAutonomous engineering incident. The actual process cwd is the host-created incident directory. "
             "The repository is `source/` relative to that cwd; root instructions are `source/AGENTS.md`. "
             "After `cd source`, use repository-root-relative paths. "
-            "This is an ordinary non-admin host process, not an access-control sandbox. "
+            "This is the owner Windows profile, not an access-control sandbox. "
             "The host already cloned " + policy["upstream"] + " and created branch " + request["branch"]
             + " at exact recorded upstream MAIN commit " + request["upstream_main"] + ". "
             "Use only that fixed base; do not re-resolve moving/current MAIN or perform GitHub operations. "
@@ -470,9 +486,12 @@ def run_worker(policy_path, activation_path, requests_root, *, enforce_paths=Tru
         if not acquired:
             return {"result": "AGENT_BUSY"}
         policy = load_policy(policy_path, enforce_paths=enforce_paths)
-        validate_activation(activation_path, Path(__file__).parent)
-        if enforce_paths and not all(host_identity_checks().values()):
-            raise ValueError("ENGINEERING_HOST_IDENTITY_INVALID")
+        activation = validate_activation(activation_path, Path(__file__).parent)
+        if enforce_paths:
+            identity = host_identity_checks()
+            if (not identity["principal_alkos"] or not identity["owner_profile"]
+                    or identity["effective_admin"] is not activation["effective_admin"]):
+                raise ValueError("ENGINEERING_HOST_IDENTITY_INVALID")
         apply_cancel_pending(requests_root, finish_running=True)
         recovered = recover_stale(requests_root)
         apply_cancel_pending(requests_root)

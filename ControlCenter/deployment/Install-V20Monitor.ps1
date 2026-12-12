@@ -177,25 +177,12 @@ need ($LASTEXITCODE -eq 0) 'CC_MONITOR_DATA_ACL_FAILED'
 if($ProvisionAgent){
     $tools=Join-Path $root 'agent-tools'
     $pythonSource=Join-Path $root 'runtime\python312'
-    $kimiSource=Join-Path $env:USERPROFILE '.kimi-code\bin'
     $ghSource='C:\Program Files\GitHub CLI'
     $gitSource='C:\Program Files\Git'
     copy-tool-tree $pythonSource (Join-Path $tools 'python312') @('python.exe','python312.dll')
-    copy-tool-tree $kimiSource (Join-Path $tools 'kimi') @('kimi.exe','rg.exe')
     copy-tool-tree $ghSource (Join-Path $tools 'gh') @('gh.exe')
     copy-tool-tree $gitSource (Join-Path $tools 'git') @('cmd\git.exe','bin\bash.exe','mingw64\bin\git-remote-https.exe')
-    $account=Get-LocalUser -Name 'ccpanel' -ErrorAction Stop
-    $panelSid=$account.SID.Value
-    foreach($folder in @((Join-Path $root 'autonomous'),$tools)){
-        grant $folder $panelSid 'RX'
-    }
-    grant $engineering $panelSid 'F'
-    $kimiHome=Join-Path $engineering 'home\kimi'
-    if(-not (Test-Path -LiteralPath $kimiHome)){New-Item -ItemType Directory -Path $kimiHome -Force|Out-Null}
-    $kimiConfig=Join-Path $kimiHome 'config.toml'
-    if(-not (Test-Path -LiteralPath $kimiConfig)){
-        write-atomic $kimiConfig ([IO.File]::ReadAllBytes((Join-Path $PackageRoot 'autonomous\kimi-config.toml')))
-    }
+    need (Test-Path -LiteralPath 'C:\Users\alkos\.kimi-code\bin\kimi.exe' -PathType Leaf) 'CC_MONITOR_OWNER_KIMI_MISSING'
     Write-Output 'CC_MONITOR_AGENT_TOOLS=PROVISIONED_NOT_ACTIVATED'
 }
 Write-Output 'CC_MONITOR_INSTALL=PASS_NEW_FILES_ONLY_NO_TASK_REGISTRATION_NO_AGENT_ACTIVATION'

@@ -265,6 +265,8 @@ def test_appcontainer_explicit_environment_does_not_inherit_host_tokens(tmp_path
     child_script = tmp_path / "sandbox_child.py"
     shutil.copy2(Path(sandbox.__file__).with_name("sandbox_child.py"), child_script)
     environment = worker.scrub_environment({"agent_home": str(tmp_path / "home"),
+                                            "kimi_home": str(tmp_path / "owner" / ".kimi-code"),
+                                            "work_root": str(tmp_path / "incidents"),
                                             "kimi_executable": str(python_root / "python.exe")}, tmp_path)
     try:
         result = sandbox.run_appcontainer(
