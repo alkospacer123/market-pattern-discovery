@@ -173,7 +173,11 @@ function settle([string]$target){
 }
 function flat {
  $rows=@(& powershell.exe -noprofile -noninteractive -executionpolicy bypass -file $launcher -mode readonly -robot $robot 2>&1)
- need ($lastexitcode -eq 0 -and ($rows -join '|') -match 'v20_08_4_positions=0' -and ($rows -join '|') -match 'v20_08_4_active_orders=0') 'cc07_broker_flat_not_proven'
+ $exitCode=$lastexitcode
+ $positions=@($rows -match '^v20_08_4_positions=')
+ $orders=@($rows -match '^v20_08_4_active_orders=')
+ need ($exitCode -eq 0 -and $positions.count -eq 1 -and $positions[0] -ceq 'v20_08_4_positions=0' -and
+       $orders.count -eq 1 -and $orders[0] -ceq 'v20_08_4_active_orders=0') 'cc07_broker_flat_not_proven'
 }
 function reset-preflight([string]$before,[bool]$uncertain){
  if($uncertain -or $before -like 'STALE_*'){flat}

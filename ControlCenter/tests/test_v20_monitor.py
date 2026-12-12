@@ -109,7 +109,7 @@ def test_expected_pause_is_not_unexpected_halted():
     assert state["robots"]["V20_SHALLOW"]["assessment"]["healthy"] is True
 
 
-def test_unexpected_halted_alerts_and_starts_engineering_immediately():
+def test_unexpected_halted_alerts_once_without_engineering():
     state = mon.initial_state()
     mon.process_cycle(state, {"V20_SHALLOW": report(NOW)}, NOW)
     later = NOW + timedelta(minutes=30)
@@ -128,7 +128,7 @@ def test_baseline_halted_and_short_stale_are_not_engineering_emergencies():
     assert mon.process_cycle(state, {"V20_SHALLOW": stale}, NOW) == []
 
 
-def test_task_not_running_is_alert_and_persistent_diagnosis():
+def test_task_not_running_is_one_alert_without_persistent_diagnosis():
     state = mon.initial_state()
     first = mon.process_cycle(state, {"V20_SHALLOW": report(NOW, task="READY")}, NOW)
     later = NOW + timedelta(minutes=30)
@@ -928,7 +928,7 @@ def test_crash_around_outbox_preserves_recovery_and_superseded(tmp_path, monkeyp
     assert len(list((tmp_path / "sent").glob("*.json"))) == (2 if mode == "RECOVERY" else 3)
 
 
-def test_protective_halt_with_fault_cycle_starts_email_and_agent_immediately():
+def test_protective_halt_with_fault_cycle_alerts_immediately_without_agent():
     state = mon.initial_state()
     mon.process_cycle(state, {"V20_SHALLOW": report(NOW)}, NOW)
     later = NOW + timedelta(minutes=30)
@@ -1697,6 +1697,15 @@ def test_ready_armed_stale_pulse_then_verified_reset_and_start():
         events = mon.process_cycle(state, {"V20_SHALLOW": stopped}, at, control_events=(control,))
         assert not any(e["type"] == "ALERT" for e in events)
         assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "STOPPED"
+        if offset == 30:
+            closed, = events
+            message = mon.notification(closed, at)
+            assert message["subject"].startswith("CC HALTED ")
+            for content in (message["body"], message["body_html"]):
+                assert "НОВЫЕ ВХОДЫ ЗАПРЕЩЕНЫ" in content
+                assert "ВОССТАНОВЛЕНИЕ" not in content
+        else:
+            assert not events
     at = NOW + timedelta(minutes=90)
     mon.process_cycle(state, {"V20_SHALLOW": report(at)}, at)
     assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "ARMED"

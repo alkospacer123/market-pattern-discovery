@@ -441,14 +441,15 @@ $script:halts=0
 $script:stops=0
 $script:flats=0
 $script:failAt=0
+$script:extra=''
 $script:task='Ready'
 $script:sw='ARMED'
 $script:age=3600
 $script:cycle='PASS'
-function flat {
- $script:flats++
- if($script:flats -eq $script:failAt){throw 'flat_missing'}
-}
+$launcher='synthetic-readonly'
+$flatBody=[regex]::Match($source,'(?ms)^function flat \{\r?\n.*?^\}').Value
+if(-not $flatBody){throw 'missing broker check'}
+Invoke-Expression $flatBody
 function exercise-reset {
  $before=proof
  reset-preflight $before $false
@@ -462,6 +463,14 @@ function Stop-ScheduledTask {
 function powershell.exe {
  $mode=$args[[array]::IndexOf($args,'-mode')+1]
  if($args[-1] -ne $robot){throw 'wrong target'}
+ if($mode -eq 'readonly'){
+  $script:flats++
+  $global:lastexitcode=0
+  if($script:flats -eq $script:failAt){'v20_08_4_positions=1'}else{'v20_08_4_positions=0'}
+  'v20_08_4_active_orders=0'
+  if($script:extra){$script:extra}
+  return
+ }
  if($mode -eq 'stop'){
   $script:halts++
   $script:sw='HALTED'
@@ -498,10 +507,17 @@ foreach($fail in 1,2){
  $script:failAt=$fail
  $script:flats=0
  $refused=$false
- try{exercise-reset}catch{if($_.Exception.Message -ne 'flat_missing'){throw};$refused=$true}
+ try{exercise-reset}catch{if($_.Exception.Message -ne 'cc07_broker_flat_not_proven'){throw};$refused=$true}
  need ($refused -and $script:stops -eq 0) 'missing flat ignored'
 }
 $script:failAt=0
+foreach($bad in 'v20_08_4_positions=1','v20_08_4_active_orders=1'){
+ $script:extra=$bad
+ $refused=$false
+ try{exercise-reset}catch{if($_.Exception.Message -ne 'cc07_broker_flat_not_proven'){throw};$refused=$true}
+ need ($refused -and $script:stops -eq 0) 'contradictory broker result'
+}
+$script:extra=''
 $script:flats=0
 need ((exercise-reset) -ceq 'READY_HALTED') 'stale worker'
 need ($script:stops -eq 1 -and $script:flats -eq 2) 'stop guard'

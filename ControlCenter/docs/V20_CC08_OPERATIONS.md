@@ -1,6 +1,6 @@
 # CC-08 · эксплуатация и приёмка CC-09
 
-**12.12.2026 · CC-09 · SOURCE, до установки.** База `main` после #676 — `09ba2aa3e84137099d38b6ecc87cc2de96ad7b25`. По последнему выводу владельца на Intel установлен #675. Почта включена, автоматический агент выключен. Свежего подтверждения LIVE нет.
+**12.12.2026 · CC-09 · SOURCE, до установки.** База `main` после #679 — `c7fc31b7b8c8c7a4f505b4077257c8d1d999f974`. По последнему выводу владельца на Intel установлен #675. Почта включена, автоматический агент выключен. Свежего подтверждения LIVE нет.
 
 ## Действия владельца после установки
 
@@ -10,15 +10,15 @@
 
 ## Согласованный состав исходников
 
-Контрольные суммы относятся к байтам из Git без преобразования переводов строк. Сравнение с базой не заменяет считывание Intel. Установочный пакет ещё не принят.
+Контрольные суммы относятся к байтам из Git без преобразования переводов строк. Три исходных файла управления совпадают по Git blob и SHA-256 с BASE+17. Контроллер принимает закреплённые версии штатных V20 operator и launcher. Сравнение с базой не заменяет считывание Intel. Установочный пакет ещё не принят.
 
 | Путь в ControlCenter | Git blob базы | Git blob CC-09 | SHA-256 CC-09 |
 | --- | --- | --- | --- |
 | `v20_app.py` | `2b941f54848dbd6509eae555b5e63cdbc4376ee1` | `99a844e541d1b4bee3281551f2566e9892164335` | `c26464cfc2d63d6556ced88f7fff107a742fd1c169601b6b331b760cc64debcc` |
-| `v20_admin_control.py` | `d0e37d4bdd371749d6064fbe2dbf7289cc4fcd16` | `63b583ba8634e5274c2c8f8da1231a463e2e0b9a` | `6c8da45ab3e1ce79d3e7e7efb0958ed585d1bc76a514f9bb3af604e6a7800bd5` |
-| `controller/cc07-v20-operator.ps1` | `e069aa88bb7e32df10453db494773169ededf075` | `7fee5801d1d8ed467420cc044cf18642bed6153f` | `7e255a7cab5f38d3935374eba158d2f0f4fa5a6b9334ccde56d9c99ec25f4db6` |
+| `v20_admin_control.py` | `d0e37d4bdd371749d6064fbe2dbf7289cc4fcd16` | `5e3c72617ad196dd5d0fb4374cc8b9eec586b4da` | `36a7b16ceac178a711ecf0855eb0cad81217139162e61d1c835c61f0cac39930` |
+| `controller/cc07-v20-operator.ps1` | `e069aa88bb7e32df10453db494773169ededf075` | `1e191a1d8621a1d65e3e23f31c339f37077ab294` | `1f55ea1bc72bb554435e7897f5b811c8f52625d545cae69e1f8e778ee57f7a53` |
 | `v20_monitor.py` | `c4feb1eb4999bc6aa156ef58bb228eb3bb90f432` | `ec46cd8ec6ef2f17195b591df600072576941c74` | `3367961257a8077941d3ef82e9f8340a05f35bcbe98c69934cfdf2cfdeb11df2` |
-| `cc/v20_monitor.py` | `c1fe51c97bd0ce68dcd002c2346a450afbfde225` | `498a2d35794336a441ce735aa1c502ad0927228a` | `e3a69e4d86bc462d4827219d9cb5d7da5cdf82ac54314007596fa6f2052d241b` |
+| `cc/v20_monitor.py` | `c1fe51c97bd0ce68dcd002c2346a450afbfde225` | `f21c97b743bafcbaf191cc80bc36a39eb376b5b1` | `6caa8bdd01197b258f4daa4511ebc61abfd4cc02b5a6c17f740ac62afc6d3d37` |
 | `autonomous/engineering_agent.py` | `f115831b1c2430565469c68126627cc27ff73ecb` | `da18f6deb0fc92749c3e4b44c86dfa1f4eff3d52` | `812ca28d64b4f8fcd3718eb1fd0204880dd64daf899866b52997cdff65d74e32` |
 
 ## Поставка и возврат

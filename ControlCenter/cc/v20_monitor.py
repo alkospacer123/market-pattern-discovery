@@ -480,7 +480,13 @@ def _email_page(title, content):
             f"<div class=\"container\">{content}</div></body></html>")
 
 
+def _closed_halted(event):
+    return event["type"] == "RECOVERY" and event["evidence"].get("kill_switch") == "HALTED"
+
+
 def _incident_title(event):
+    if _closed_halted(event):
+        return "ТРЕВОГА ЗАКРЫТА · HALTED · НОВЫЕ ВХОДЫ ЗАПРЕЩЕНЫ"
     return "ВОССТАНОВЛЕНИЕ" if event["type"] == "RECOVERY" else \
         "ИНЦИДЕНТ ЗАМЕНЁН" if event["type"] == "SUPERSEDED" else "АВАРИЯ"
 
@@ -493,7 +499,7 @@ def _assessment_tone(current, incident=None):
             and incident.get("code") == current.get("code")):
         return "bad"
     if current.get("healthy") is True:
-        return "muted" if current.get("kind") == "HALTED" else "good"
+        return "muted" if current.get("kind") in ("HALTED", "STOPPED") else "good"
     if current.get("kind") in ("UNKNOWN", "SOURCE") and not incident:
         return "muted"
     return "warn"
@@ -512,7 +518,8 @@ def _investigation(event):
 
 def _incident_html(event):
     title = _incident_title(event)
-    tone = "good" if event["type"] == "RECOVERY" else "warn" if event["type"] == "SUPERSEDED" else "bad"
+    tone = "warn" if _closed_halted(event) or event["type"] == "SUPERSEDED" else (
+        "good" if event["type"] == "RECOVERY" else "bad")
     evidence = event.get("evidence") or {}
     robot = event["robot"]
     label = _ROBOT_LABELS.get(robot, robot)
@@ -567,8 +574,10 @@ def incident_mail(event):
              "Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось."]
     if event["type"] == "ALERT":
         lines.extend(["", "Задание для профильного чата", _investigation(event)])
-    return ("CC RECOVERY" if event["type"] == "RECOVERY" else "CC INCIDENT" if event["type"] == "SUPERSEDED" else "CC ALERT") + \
-        f" {robot} {event['code']}", "\n".join(lines) + "\n"
+    label = {"RECOVERY": "CC RECOVERY", "SUPERSEDED": "CC INCIDENT"}.get(event["type"], "CC ALERT")
+    if _closed_halted(event):
+        label = "CC HALTED"
+    return f"{label} {robot} {event['code']}", "\n".join(lines) + "\n"
 
 
 def _daily_slot(now):
@@ -609,7 +618,7 @@ def _daily_html(state, recent, displayed, active, suppressed, now, date,
         f'<tr><td>{len(recent)}</td><td>{len(active)}</td><td>{suppressed}</td></tr></table>'
         '<p class="small">00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.</p>'
         f'<p class="small">daily notification={_h(notification_status)}</p></div>',
-        '<div class="card"><h2>Мониторинг и агент</h2><table>',
+        '<div class="card"><h2>Мониторинг и диагностика</h2><table>',
     ]
     if monitor:
         content.append(f'<tr><th>Мониторинг</th><td>{_badge(monitor["kind"], monitor_tone)} '

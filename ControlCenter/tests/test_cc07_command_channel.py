@@ -106,7 +106,7 @@ def test_ui_one_click_pause_and_two_step_dangerous_action(monkeypatch):
     app.session_state["cc07-admin-ready"] = True
     app.run()
     assert not app.exception
-    assert len(app.button) == 16
+    assert len(app.button) == 10
     assert len(app.text_input) == 0
     assert all(not button.disabled for button in app.tabs[2].button)
 
@@ -114,25 +114,25 @@ def test_ui_one_click_pause_and_two_step_dangerous_action(monkeypatch):
     app.button(key="cc07-v20_obv-pause").click().run()
     assert not app.exception
     assert seen == [("v20-obv", "pause", "cc07 pause v20-obv")]
-    assert app.session_state["cc07-last-response"]["decision"] == "ALREADY_HALTED"
-    assert "cc07-pending" not in app.session_state
+    assert app.session_state["cc09-response"][2]["decision"] == "ALREADY_HALTED"
+    assert "cc09-confirm" not in app.session_state
 
     # START first click only displays confirmation; never dispatches or ARM.
     app.button(key="cc07-v20_shallow-start").click().run()
     assert not app.exception
     assert seen == [("v20-obv", "pause", "cc07 pause v20-obv")]
-    assert app.session_state["cc07-pending"] == ("v20-shallow", "start")
-    assert app.button(key="cc07-confirm-action").label == "Подтвердить START"
-    app.button(key="cc07-cancel-action").click().run()
-    assert "cc07-pending" not in app.session_state
+    assert app.session_state["cc09-confirm"] == ("v20-shallow", "start")
+    assert app.button(key="cc09-yes-v20-shallow-start").label == "Подтвердить СТАРТ"
+    app.button(key="cc09-no-v20-shallow-start").click().run()
+    assert "cc09-confirm" not in app.session_state
     assert len(seen) == 1
 
     app.button(key="cc07-v20_shallow-start").click().run()
-    app.button(key="cc07-confirm-action").click().run()
+    app.button(key="cc09-yes-v20-shallow-start").click().run()
     assert not app.exception
     assert seen[-1] == ("v20-shallow", "start", "cc07 start v20-shallow")
     assert len(seen) == 2
-    assert "cc07-pending" not in app.session_state
+    assert "cc09-confirm" not in app.session_state
     # No duplicate action on rerender.
     app.run()
     assert len(seen) == 2
@@ -149,12 +149,12 @@ def test_ui_controls_disabled_without_admin_operator(monkeypatch):
                         (_ for _ in ()).throw(AssertionError("no admin dispatch")))
     app = AppTest.from_file(str(ROOT / "v20_app.py"), default_timeout=15).run()
     assert not app.exception
-    assert len(app.button) == 16
+    assert len(app.button) == 10
     assert all(button.disabled for button in app.tabs[2].button)
-    assert "cc07-pending" not in app.session_state
+    assert "cc09-confirm" not in app.session_state
 
 
-def test_ui_recover_requires_separate_confirmation_and_no_automatic_retry(monkeypatch):
+def test_ui_reset_requires_separate_confirmation_and_no_automatic_retry(monkeypatch):
     import v20_admin_control as commands
     dispatched = []
     monkeypatch.setattr(commands, "submit", lambda *args:
@@ -164,17 +164,18 @@ def test_ui_recover_requires_separate_confirmation_and_no_automatic_retry(monkey
     app.session_state["cc07-admin-ready"] = True
     app.run()
     assert not app.exception
-    assert len(app.tabs[2].button) == 15
-    app.button(key="cc07-v20_shallow-recover").click().run()
+    assert len(app.tabs[2].button) == 9
+    app.button(key="cc07-v20_shallow-reset").click().run()
     assert not app.exception
     assert dispatched == []
-    assert app.session_state["cc07-pending"] == ("v20-shallow", "recover")
-    app.button(key="cc07-cancel-action").click().run()
+    assert app.session_state["cc09-confirm"] == ("v20-shallow", "reset")
+    app.button(key="cc09-no-v20-shallow-reset").click().run()
     assert dispatched == []
-    app.button(key="cc07-v20_shallow-recover").click().run()
-    app.button(key="cc07-confirm-action").click().run()
+    app.button(key="cc07-v20_shallow-reset").click().run()
+    app.button(key="cc09-yes-v20-shallow-reset").click().run()
     assert not app.exception
-    assert dispatched == [("v20-shallow", "recover", "cc07 recover v20-shallow")]
-    assert "cc07-pending" not in app.session_state
+    assert dispatched == [("v20-shallow", "reset", "cc07 reset v20-shallow")]
+    assert "cc09-confirm" not in app.session_state
     app.run()
     assert len(dispatched) == 1
+    assert any("Не повторяйте команду" in item.value for item in app.tabs[2].error)
