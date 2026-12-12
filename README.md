@@ -29,7 +29,7 @@
 
 ## Критические ограничения
 
-- Для V20 последний задокументированный релиз — **60/30/45 + TP6 + Protect3 + HOLD5 без EXT2**, R088, N4/M15, NEXT_OPEN, SL 2×ATR14, риск 1,5% и cap 6%. Последний подтверждённый установленный релиз — BASE+16 (#659, 09.12.2026); актуальный patch stack — [release manifest](V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json), доказательства установки и новой точки PG10.7 — [V20 STATUS](V20_TradingSystem_M15/STATUS.md). Датированные наблюдения Task/ARM/FINAM не означают свежий LIVE PASS.
+- Для V20 последний задокументированный релиз — **60/30/45 + TP6 + Protect3 + HOLD5 без EXT2**, R088, N4/M15, NEXT_OPEN, SL 2×ATR14, риск 1,5% и cap 6%. На Intel 11.12.2026 установлен BASE+17 ([PR #673](https://github.com/alkospacer123/market-pattern-discovery/pull/673)). 12.12 после ARM получен `PASS_3_OF_3`. Состав релиза — [release manifest](V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json), доказательства установки и новой точки PG10.7 — [V20 STATUS](V20_TradingSystem_M15/STATUS.md). Датированные наблюдения Task/ARM/FINAM не означают свежий LIVE PASS.
 - ZERO LOOK-AHEAD, причинное время доступности свечей, явные комиссии и проскальзывание, ликвидность, детерминизм и защита от оптимизации по OOS — обязательны.
 - Старый корневой контракт «2025 locked TRUE OOS» относится к замороженным историческим исследованиям Market Pattern Discovery/H1/M15. Для V20/TRL 2018–2026 уже изучались; не запрещать исследования 2025 и не выдавать эту историю за untouched TRUE OOS.
 - MAIN ≠ INSTALLED ≠ LIVE ≠ RESEARCH ≠ ARCHIVE. Только владелец разрешает Merge, торговлю, LIVE, риск, управление FINAM, перенос денег и удаление. Не публиковать токены/DPAPI, счета, секреты, личные журналы и SQLite.

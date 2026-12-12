@@ -2,7 +2,7 @@
 
 # V20 Trading System M15 — R088 LIVE source и исторические исследования
 
-> **Текущая навигация:** последний документированный эксплуатационный релиз — BASE+16 (09.12.2026); актуальные installed identities, LIVE-срезы и PG10.7 — только [STATUS](STATUS.md) и [JOURNAL](JOURNAL.md). [Release manifest](V20-08/pg10-2-release-manifest.json) — действующий ordered patch stack; [архитектура](R088_ARCHITECTURE_AND_SAFETY_20261122.md) — описание изменений. Не переносить датированный LIVE-срез на новое время.
+> **BASE+17** установлен на Intel 11.12.2026. Контроль после ARM пройден 12.12. Состояние трёх роботов и ход наблюдения PG10.7 см. в [STATUS](STATUS.md), результаты установки и приёмки — в [JOURNAL](JOURNAL.md). [Манифест релиза](V20-08/pg10-2-release-manifest.json) содержит состав пакета, [описание архитектуры](R088_ARCHITECTURE_AND_SAFETY_20261122.md) — механизм исправления. Для оценки текущего состояния нужен свежий вывод диагностики.
 
 > **Исторический срез GitHub 22.11.2026:** `main@0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`; актуальные GitHub исходники != Intel INSTALLED != свежий LIVE. 20.11 физическая установка R088 PREPOST+Protect3 подтверждена с HALTED 3/3, но ARMED/FINAM/SLTP на 22.11 **NOT VERIFIED**. EXT2 OFF. Ничего из этого README не разрешает ARM/HALT, broker POST или Merge.
 
