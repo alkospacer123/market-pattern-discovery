@@ -641,3 +641,13 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 - Targeted direct stdlib execution of 32 test cases PASS (pytest not installed in the local environment); Python compilation and diff hygiene PASS. Windows CI and fresh-context review pending. Next: review PR, separately authorize Merge and in-place installation/principal change, run stock verifier once as alkos with matching token, add native workspace, and verify visibility at natural incident or authorized minimal smoke. No artificial trading incident.
 
 - After GitHub Actions resumed: exact candidate `bd9a0208e7d7725b8ad10291a6dc471045055314` passed Main Admission, frozen CC03 and docs/scope; current native suite run `48854619688` job `150237654407`: 1010 passed, 15 expected skips, one failed because the old AppContainer environment fixture omitted the new policy keys. Correct only the fixture (`kimi_home`, `work_root`), retain the real native credential-denial assertion and every CI gate. New HEAD acceptance pending; no installed changes.
+
+### 12.12.2026 — CC-09 · упрощение управления и вывод автоматической диагностики из рабочего цикла
+
+База main `09ba2aa3e84137099d38b6ecc87cc2de96ad7b25` после #676. Владелец подтвердил установку #675 (6/6), переход Diagnostics на alkos, восстановление ACL квитанции, email on и agent off. Переход на профиль не равнозначен снятию ограничений. Ручную работу с Kimi не меняли.
+
+11 декабря после прямой остановки для обслуживания не было verified_pause. В 23:07 МСК появились три отдельных запроса. 12 декабря запуски в 07:07, 07:37 и 08:07 завершились NO_FIX_REQUIRED, в 09:37 записано восстановление. Это отдельный эпизод от сбоя OBV днём 11 декабря. Утренние запуски не доказывают запуск после отключения агента установщиком #675.
+
+В кандидате СБРОС оставляет HALTED, СТАРТ выполняет штатную проверку V20. Незавершённые команды учитываются адресно. Восстановление не повторяет старую команду. При свежем Ready и ARMED оповещение немедленное. Плановая пауза учитывается отдельно от защитного сбоя. Автоматическая отправка в Kimi прекращена в коде монитора и входе Diagnostics. Добавлен текст задания для владельца.
+
+Офлайн на имитациях прошли 102 проверки монитора, 22 адаптера, 8 восстановления и три сценарных набора PowerShell. При повторении подтверждённой остановки трёх роботов ноль ложных тревог. Без подтверждения три тревоги, в обоих случаях ноль новых заданий агенту. SHA поставки в CC-08, точный commit и Windows CI в PR. Открыты независимый разбор, совместимость поставки с BASE+17 и физическая приёмка. Merge, установка, брокерские действия, изменение задач и вызовы Kimi не выполнялись.

@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import streamlit as st
 from cc.manual_gate import export_gate
-from cc.v20_contract import ROBOTS, LABELS, unconnected, age, heartbeat_health
+from cc.v20_contract import ROBOTS, LABELS, TTL, unconnected, age, heartbeat_health
 from cc.v20_receiver import acquire
 from cc.v20_staging import acquire_staging
 from cc.v20_manual_export import refresh_once
@@ -78,6 +78,10 @@ def overview(snapshots, now):
         last = report.get("events", ())[-1:]
         armed_cycle = confirmed_armed_cycle(report, now)
         halted_cycle = confirmed_halted_cycle(report, now)
+        observed = report.get("observed_at")
+        stopped = (report.get("reason") == "LOCAL_REPORT" and status != "STALE"
+                   and observed is not None and 0 <= (now - observed).total_seconds() <= TTL
+                   and report.get("task_state") == "READY")
         with st.container(border=True):
             left, right = st.columns([2, 3])
             with left:
@@ -109,10 +113,14 @@ def overview(snapshots, now):
                     st.warning("Локальные позиции и стопы противоречивы — FLAT и защита не подтверждены.")
                 if status == "STAGING":
                     st.markdown("**Windows Task:** DISABLED · **Kill switch:** НЕТ ДАННЫХ")
-                elif current or armed_cycle:
+                elif current or armed_cycle or stopped:
                     st.markdown("**Windows Task:** " + report["task_state"] +
                                 " · **Kill switch:** " + report["kill_switch"])
-                    if armed_cycle:
+                    if stopped and report["kill_switch"] == "ARMED":
+                        st.error("Задача остановлена, входы разрешены. Выберите СБРОС, затем СТАРТ.")
+                    elif stopped and report["kill_switch"] == "HALTED":
+                        st.caption("Задача остановлена, входы запрещены. Для запуска выберите СТАРТ.")
+                    elif armed_cycle:
                         st.caption("Подтверждён только локальный цикл. Позиции, заявки и SL/TP FINAM этим снимком не проверены.")
                     elif halted_cycle:
                         st.caption("HALTED запрещает новые входы; PASS/PENDING описывает только локальный цикл сопровождения, не защиту FINAM.")
@@ -133,7 +141,7 @@ def overview(snapshots, now):
         st.caption("Heartbeat: HEALTHY — свежий сигнал; UNHEALTHY — сигнал просрочен более чем на 5 минут; НЕТ ДАННЫХ — источник или подтверждённый heartbeat отсутствует.")
         st.caption("Heartbeat HEALTHY означает только свежий сигнал, а не разрешение торговли и не исправность всех компонентов.")
         st.caption("Дата рядом с кнопкой — время последней ручной проверки панелью, не обновления данных самого робота.")
-        st.caption("Обновление данных — только READONLY. START/PAUSE/STOP/RESTART выполняются отдельно через подтверждённый CC-07.")
+        st.caption("Обновление данных — только READONLY. Команды отправляются отдельно на вкладке «Управление».")
 
 
 def journal(snapshots, now):
@@ -164,85 +172,100 @@ def journal(snapshots, now):
                 st.caption("Reconciliation: НЕТ ДАННЫХ · Последняя ошибка: НЕТ ДАННЫХ")
 
 
+ACTIONS = {"start": "СТАРТ", "pause": "ПАУЗА", "reset": "СБРОС"}
+
+
+def send_control(robot, action):
+    answer = submit(robot, action, confirmation(robot, action))
+    st.session_state["cc09-response"] = (robot, action, answer)
+
+
 def controls():
-    """Simple daily operator UI; stock CC-07 retains confirmation and audit."""
     st.subheader("Управление")
     connected = st.session_state.get("cc07-admin-ready") is True
     if not connected:
-        st.session_state.pop("cc07-pending", None)
+        st.session_state.pop("cc09-confirm", None)
         st.info("Административный оператор пока не подтверждён. Нажмите «Обновить данные» для проверки.")
     else:
-        st.caption("PAUSE — одно нажатие. START, STOP, RESTART и ВОССТАНОВИТЬ — с подтверждением. Восстановление не снимает внутреннюю блокировку V20.")
-
+        st.caption("После паузы достаточно СТАРТА. После сбоя выберите СБРОС, затем СТАРТ.")
     for robot in ROBOTS:
         st.markdown("**" + LABELS[robot] + "**")
-        columns = st.columns(5)
         local_id = robot.lower().replace("_", "-")
-        for column, action in zip(columns, ("START", "PAUSE", "STOP", "RESTART", "ВОССТАНОВИТЬ")):
-            name = "recover" if action == "ВОССТАНОВИТЬ" else action.lower()
-            with column:
-                clicked = st.button(
-                    action, key="cc07-" + robot.lower() + "-" + name,
-                    disabled=not connected,
-                    use_container_width=True,
-                )
-                if clicked:
-                    # No process is spawned just by navigating, rerunning or
-                    # clicking a dangerous action's first-stage button.
-                    st.session_state.pop("cc07-last-response", None)
-                    st.session_state.pop("cc07-pending", None)
-                    if name == "pause":
-                        st.session_state["cc07-last-response"] = submit(
-                            local_id, name, confirmation(local_id, name))
-                    else:
-                        st.session_state["cc07-pending"] = (local_id, name)
+        for column, (action, label) in zip(st.columns(3), ACTIONS.items()):
+            if column.button(label, key="cc07-" + robot.lower() + "-" + action,
+                             disabled=not connected, use_container_width=True) and connected:
+                st.session_state.pop("cc09-response", None)
+                st.session_state.pop("cc09-confirm", None)
+                if action == "pause":
+                    send_control(local_id, action)
+                else:
+                    st.session_state["cc09-confirm"] = (local_id, action)
 
-    pending = st.session_state.get("cc07-pending")
-    if connected and pending is not None:
+    pending = st.session_state.get("cc09-confirm")
+    if connected and pending:
         robot, action = pending
-        st.warning(
-            "Подтвердите " + action.upper() + " для " + LABELS[robot.upper().replace("-", "_")] +
-            (". Нужны FINAM FLAT и отсутствие внутренней блокировки V20; журнал не очищается." if action == "recover"
-             else ". Будут разрешены новые торговые входы (ARMED)." if action in ("start", "restart")
-             else ". STOP допускается только после подтверждённого FINAM FLAT.")
-        )
-        confirm_col, cancel_col = st.columns(2)
-        with confirm_col:
-            confirm_click = st.button(
-                "Подтвердить " + action.upper(), key="cc07-confirm-action",
-                type="primary", use_container_width=True)
-        with cancel_col:
-            cancel_click = st.button(
-                "Отмена", key="cc07-cancel-action", use_container_width=True)
-        if cancel_click:
-            st.session_state.pop("cc07-pending", None)
-        elif confirm_click:
-            st.session_state.pop("cc07-pending", None)
-            st.session_state["cc07-last-response"] = submit(
-                robot, action, confirmation(robot, action))
+        name = LABELS[robot.upper().replace("-", "_")]
+        st.warning(name + (" — разрешить новые входы и запустить или продолжить работу?"
+                           if action == "start" else
+                           " — запретить новые входы и восстановить управление? "
+                           "Зависший процесс может быть остановлен после проверки отсутствия позиций и заявок."))
+        yes, no = st.columns(2)
+        key = robot + "-" + action
+        confirmed = yes.button("Подтвердить " + ACTIONS[action], key="cc09-yes-" + key,
+                               type="primary", use_container_width=True)
+        if no.button("Отмена", key="cc09-no-" + key, use_container_width=True):
+            st.session_state.pop("cc09-confirm", None)
+        elif confirmed:
+            st.session_state.pop("cc09-confirm", None)
+            send_control(robot, action)
 
-    answer = st.session_state.get("cc07-last-response")
-    if answer is not None:
-        if answer["decision"] == "EXECUTED":
-            st.success("CC-07 подтвердил исполнение. Обновите показания робота и FINAM.")
-        elif answer["decision"] == "ALREADY_HALTED":
-            st.info("Робот уже на PAUSE; состояние не изменялось.")
-        elif answer["decision"] == "FAILED_UNKNOWN":
-            st.error("Результат не подтверждён. Проверьте Task/FINAM и журнал CC-07 вручную. НЕ повторяйте команду автоматически.")
-        elif answer["decision"] == "RECOVERY_REQUIRED":
-            st.error("Есть незавершённая аварийная команда CC-07. Не повторяйте её. Сначала выполните независимую READONLY-сверку и процедуру восстановления release/journal.")
-        elif answer["decision"] == "REFUSED_PREFLIGHT":
-            st.error("Команда отклонена до запуска V20: " + answer.get("code", "CC07_PREFLIGHT") + ". Устраните причину перед новой попыткой.")
+    receipt = st.session_state.get("cc09-response")
+    if not receipt:
+        return
+    robot, action, answer = receipt
+    prefix = LABELS[robot.upper().replace("-", "_")] + " · " + ACTIONS[action] + " — "
+    decision = answer["decision"]
+    if decision == "EXECUTED":
+        if action == "reset":
+            state = "Задача остановлена." if answer["state"] == "READY_HALTED" else "Задача выполняется."
+            st.success(prefix + "новые входы запрещены. " + state + " Для возобновления выберите СТАРТ.")
+        elif action == "start":
+            st.success(prefix + "процесс работает, новые входы разрешены (ARMED).")
         else:
-            st.error("Команда отклонена: " + answer["decision"])
-    st.caption("Локальная административная панель 127.0.0.1:8502. Без ручного ввода фраз; штатные проверки и журнал CC-07 остаются обязательными. Команды не выполняются в фоне.")
+            st.success(prefix + "новые входы запрещены, задача выполняется.")
+    elif decision == "ALREADY_HALTED":
+        st.info(prefix + "новые входы уже запрещены.")
+    elif decision == "BUSY":
+        st.info(prefix + "другая команда выполняется. Дождитесь её завершения.")
+    elif decision == "FAILED_UNKNOWN":
+        st.error(prefix + "результат не подтверждён. Не повторяйте команду. Обновите показания.")
+    elif decision == "RECOVERY_REQUIRED":
+        if action == "reset" or answer.get("phase") == "DURABLE_STATE_UNTRUSTED":
+            st.error(prefix + "не удалось проверить историю команд. Автоматический повтор исключён.")
+        else:
+            st.warning(prefix + "предыдущее действие не подтверждено. Выберите СБРОС для этого робота.")
+    else:
+        reasons = {
+            "cc07_stopped_switch_not_halted": "процесс остановлен при разрешённых входах. Выберите СБРОС.",
+            "cc07_broker_flat_not_proven": "не подтверждено отсутствие открытых позиций и заявок у брокера.",
+            "cc07_cycle_stale": "нет свежего рабочего цикла. Проверьте показания и выберите СБРОС.",
+            "cc07_task_not_running": "процесс не работает. Проверьте состояние задачи.",
+            "cc07_command_in_progress": "предыдущая команда ещё выполняется.",
+            "cc07_script_hash_mismatch": "версия установленного компонента не совпадает с проверенной.",
+            "cc07_reset_task_unknown": "не удалось подтвердить состояние задачи.",
+            "cc07_stopped_cycle_untrusted": "последний цикл остановленного робота не распознан.",
+            "cc07_reset_stock_untrusted": "ответ робота неполный или противоречивый.",
+        }
+        st.error(prefix + reasons.get(answer.get("code"), "проверка перед исполнением не пройдена. Обновите показания."))
+
 
 def main():
     now = datetime.now(timezone.utc)
     if refresh:
         # Single explicit user refresh; no background gateway polling.
         st.session_state["cc07-admin-ready"] = admin_ready()
-        st.session_state.pop("cc07-pending", None)
+        st.session_state.pop("cc09-confirm", None)
+        st.session_state.pop("cc09-response", None)
         try:
             with export_gate() as acquired:
                 if acquired:

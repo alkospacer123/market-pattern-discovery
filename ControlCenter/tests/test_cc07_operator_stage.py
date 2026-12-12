@@ -7,7 +7,7 @@ PATH=ROOT/'controller/cc07-v20-operator.ps1'
 SCRIPT=PATH.read_text(encoding='utf-8')
 
 def test_action_semantics_and_immutable_v20_operator():
-    assert "'start','pause','stop','restart','recover'" in SCRIPT
+    assert "'start','pause','stop','restart','recover','reset'" in SCRIPT
     assert "'preview','execute'" in SCRIPT
     assert "06a855a449420a23c9017528e58acfa4aaaf8282" in SCRIPT
     assert "67381ecf35f7dfb1d922c8528cf759e5b68676c4" not in SCRIPT
@@ -36,7 +36,10 @@ def test_admin_release_and_durable_audit_required_before_change():
         "audit 'began' 'preflight_pass'", "unknown_outcome_reconcile_manually",
     ):
         assert required in SCRIPT
-    assert SCRIPT.index("if($action -ne 'pause'){release}") < SCRIPT.index("stop-scheduledtask")
+    release = SCRIPT.index("if($action -ne 'pause'){release}")
+    assert release < SCRIPT.index("$verified=reset-robot $state")
+    assert release < SCRIPT.rindex("stop-scheduledtask")
+    assert SCRIPT.index("audit 'began' 'preflight_pass'") < SCRIPT.index("$verified=reset-robot $state")
     assert SCRIPT.index("audit 'began' 'preflight_pass'") < SCRIPT.index("$modeStock=if")
 
 def test_not_called_by_streamlit_or_legacy_h1():
@@ -412,3 +415,101 @@ Write-Output 'CC07_BASE15_START_FLAT_SCOPE=PASS_NO_V20_NO_FINAM'
         timeout=15, check=False)
     assert completed.returncode == 0, completed.stdout + completed.stderr
     assert "CC07_BASE15_START_FLAT_SCOPE=PASS_NO_V20_NO_FINAM" in completed.stdout
+
+def test_cc09_reset_and_start_native_without_live_access(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import pytest
+    executable = "powershell.exe" if os.name == "nt" else shutil.which("pwsh")
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    payload = r'''
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$source=Get-Content -LiteralPath $env:CC09_FILE -Raw -Encoding utf8
+function need([bool]$ok,[string]$reason){if(-not $ok){throw $reason}}
+foreach($name in 'proof','reset-preflight','reset-robot'){
+ $body=[regex]::Match($source,'(?ms)^function '+$name+'\([^\n]*\n.*?^\}').Value
+ if(-not $body){throw 'missing function'}
+ Invoke-Expression $body
+}
+$robot='v20-obv'
+$operator='synthetic'
+$action='reset'
+$script:halts=0
+$script:stops=0
+$script:flats=0
+$script:failAt=0
+$script:task='Ready'
+$script:sw='ARMED'
+$script:age=3600
+$script:cycle='PASS'
+function flat {
+ $script:flats++
+ if($script:flats -eq $script:failAt){throw 'flat_missing'}
+}
+function exercise-reset {
+ $before=proof
+ reset-preflight $before $false
+ reset-robot $before
+}
+function Stop-ScheduledTask {
+ if($script:flats -ne 2 -or $script:sw -ne 'HALTED' -or $args[1] -ne $robot){throw 'unsafe stop'}
+ $script:stops++
+ $script:task='Ready'
+}
+function powershell.exe {
+ $mode=$args[[array]::IndexOf($args,'-mode')+1]
+ if($args[-1] -ne $robot){throw 'wrong target'}
+ if($mode -eq 'stop'){
+  $script:halts++
+  $script:sw='HALTED'
+  $global:lastexitcode=0
+  'v20_08_5_v20-obv=HALTED_NEW_ENTRIES_WORKER_UNTOUCHED'
+  return
+ }
+ if($mode -ne 'check'){throw 'unexpected arm or restart'}
+ 'NO_ORDER_NO_CANCEL_NO_FINAM_API_NO_SQLITE_OPEN_NO_TASK_MUTATION_NO_REARM=YES'
+ 'v20_08_5_v20-obv_task='+$script:task
+ 'v20_08_5_v20-obv_switch='+$script:sw
+ 'v20_08_5_v20-obv_age_seconds='+$script:age
+ 'v20_08_5_v20-obv_cycle='+$script:cycle
+ if($script:cycle -eq 'FAIL'){'v20_08_5_v20-obv_cycle_code=FAULT_FINAM_READ'}
+ 'V20_08_5_HEALTH_PARTIAL'
+ $global:lastexitcode=1
+}
+need ((proof) -ceq 'READY_ARMED') 'wrong baseline'
+need ((exercise-reset) -ceq 'READY_HALTED') 'obv reset'
+need ((exercise-reset) -ceq 'READY_HALTED') 'already stopped'
+need ($script:halts -eq 1 -and $script:stops -eq 0 -and $script:flats -eq 0) 'unexpected action'
+$action='start'
+need ((proof $false $true) -ceq 'READY_HALTED') 'start after reset'
+$script:cycle='FAIL'
+need ((proof $false $true) -ceq 'RECOVERY_HALTED') 'recovery via start'
+$action='reset'
+$script:cycle='PASS'
+$script:task='Running'
+$script:age=10
+need ((exercise-reset) -ceq 'RUNNING_HALTED') 'fresh worker'
+need ($script:stops -eq 0) 'stopped healthy worker'
+$script:age=3600
+foreach($fail in 1,2){
+ $script:failAt=$fail
+ $script:flats=0
+ $refused=$false
+ try{exercise-reset}catch{if($_.Exception.Message -ne 'flat_missing'){throw};$refused=$true}
+ need ($refused -and $script:stops -eq 0) 'missing flat ignored'
+}
+$script:failAt=0
+$script:flats=0
+need ((exercise-reset) -ceq 'READY_HALTED') 'stale worker'
+need ($script:stops -eq 1 -and $script:flats -eq 2) 'stop guard'
+'CC09_OFFLINE_PASS'
+'''
+    path = tmp_path / "cc09.ps1"
+    path.write_text(payload, encoding="utf-8-sig")
+    env = dict(os.environ, CC09_FILE=str(PATH))
+    result = subprocess.run([executable, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                             "-File", str(path)], env=env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0 and "CC09_OFFLINE_PASS" in result.stdout, result.stdout + result.stderr

@@ -72,10 +72,10 @@ def test_persistent_fault_deduplicates_after_restart(tmp_path):
     second = mon.process_cycle(state, {"V20_SHALLOW": report(later, result="FAULT", code="FAULT_FINAM")}, later)
     third = mon.process_cycle(state, {"V20_SHALLOW": report(later, result="FAULT", code="FAULT_FINAM")}, later)
     assert first == []
-    assert [event["type"] for event in second] == ["ALERT", "AGENT_REQUEST"]
+    assert [event["type"] for event in second] == ["ALERT"]
     assert third == []
     incident = next(iter(state["incidents"].values()))
-    assert incident["count"] == 3 and incident["alerted"] and incident["agent_requested"]
+    assert incident["count"] == 3 and incident["alerted"] and not incident["agent_requested"]
 
 
 def test_pending_requires_two_consecutive_observations():
@@ -84,7 +84,7 @@ def test_pending_requires_two_consecutive_observations():
     later = NOW + timedelta(minutes=30)
     second = mon.process_cycle(state, {"V20_SHALLOW": report(later, result="PENDING", code="ENTRY_ACK_AWAIT_BROKER_FILL")}, later)
     assert first == []
-    assert [event["type"] for event in second] == ["ALERT", "AGENT_REQUEST"]
+    assert [event["type"] for event in second] == ["ALERT"]
 
 
 def test_source_failure_does_not_refresh_robots_or_publish_old_data():
@@ -93,7 +93,7 @@ def test_source_failure_does_not_refresh_robots_or_publish_old_data():
     later = NOW + timedelta(minutes=30)
     second = mon.process_cycle(state, {}, later, refresh_error="READONLY_EXPORT_FAILED_CC02_INVALID_OBSERVATION")
     assert first == []
-    assert [event["type"] for event in second] == ["ALERT", "AGENT_REQUEST"]
+    assert [event["type"] for event in second] == ["ALERT"]
     assert set(state["robots"]) == {mon.MONITOR}
     assert all(event["evidence"]["observed_at"] is None for event in second)
 
@@ -116,7 +116,7 @@ def test_unexpected_halted_alerts_and_starts_engineering_immediately():
     first = mon.process_cycle(state, {"V20_SHALLOW": report(later, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES")}, later)
     third_time = later + timedelta(minutes=30)
     second = mon.process_cycle(state, {"V20_SHALLOW": report(third_time, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES")}, third_time)
-    assert [event["type"] for event in first] == ["ALERT", "AGENT_REQUEST"]
+    assert [event["type"] for event in first] == ["ALERT"]
     assert second == []
 
 
@@ -134,7 +134,7 @@ def test_task_not_running_is_alert_and_persistent_diagnosis():
     later = NOW + timedelta(minutes=30)
     second = mon.process_cycle(state, {"V20_SHALLOW": report(later, task="READY")}, later)
     assert [event["type"] for event in first] == ["ALERT"]
-    assert [event["type"] for event in second] == ["AGENT_REQUEST"]
+    assert [event["type"] for event in second] == []
 
 
 def test_daily_report_is_deterministic_and_deduplicated():
@@ -375,7 +375,7 @@ def test_armed_pending_then_halted_is_unexpected_not_recovery():
     mon.process_cycle(state, {"V20_SHALLOW": report(NOW, result="PENDING", code="ENTRY_ACK_AWAIT_BROKER_FILL")}, NOW)
     later = NOW + timedelta(minutes=30)
     events = mon.process_cycle(state, {"V20_SHALLOW": report(later, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES")}, later)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert [event["type"] for event in events] == ["ALERT"]
     assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "HALTED_UNEXPECTED"
 
 
@@ -384,7 +384,7 @@ def test_fault_then_halted_is_unexpected_not_recovery():
     mon.process_cycle(state, {"V20_SHALLOW": report(NOW, result="FAULT", code="FAULT_FINAM")}, NOW)
     later = NOW + timedelta(minutes=30)
     events = mon.process_cycle(state, {"V20_SHALLOW": report(later, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES")}, later)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert [event["type"] for event in events] == ["ALERT"]
     assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "HALTED_UNEXPECTED"
 
 
@@ -575,39 +575,26 @@ def test_cancel_busy_reconciles_already_completed_request(tmp_path):
     assert result["pr_verified"] is False
 
 
-def test_restart_reconciles_recovery_committed_before_request_cancellation(tmp_path, monkeypatch):
-    paths = {"monitor": tmp_path / "monitoring", "history": tmp_path / "history",
-             "outbox": tmp_path / "outbox", "requests": tmp_path / "requests",
-             "audit": tmp_path / "audit.jsonl", "policy": tmp_path / "policy.json",
-             "activation": tmp_path / "activation.json"}
-    def faulty(now):
-        return {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
-                              code="FAULT_FINAM") for robot in mon.ROBOTS}
-    def healthy(now):
-        return {robot: report(now) for robot in mon.ROBOTS}
-    for now in (NOW, NOW + timedelta(minutes=30)):
-        cli.run_once(paths=paths, now=now, refresh=lambda: "READONLY_EXPORT_PASS",
-                     receiver=faulty, policy=cli.default_policy(), activation=False)
-    def interrupted(*args):
-        raise RuntimeError("synthetic monitor crash after state commit")
-    monkeypatch.setattr(cli, "cancel_agent_request", interrupted)
-    with pytest.raises(RuntimeError, match="synthetic monitor crash"):
-        cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
-                     refresh=lambda: "READONLY_EXPORT_PASS", receiver=healthy,
-                     policy=cli.default_policy(), activation=False)
-    state = mon.load_state(paths["monitor"] / "state.json")
-    assert state["robots"]["V20_SHALLOW"]["active_incident_id"] is None
-    request_path = next(paths["requests"].glob("*.json"))
-    assert mon.read_json(request_path)["status"] == "QUEUED"
-    monkeypatch.setattr(cli, "cancel_agent_request", mon.cancel_agent_request)
-    def forbidden_start(name):
-        raise AssertionError("recovered incident must not restart engineering")
-    result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=90),
-                          refresh=lambda: "READONLY_EXPORT_PASS", receiver=healthy,
-                          starter=forbidden_start, policy=dict(cli.default_policy(), agent_enabled=True),
-                          activation={})
-    assert result["agent"] == "NOT_REQUESTED"
-    assert mon.read_json(request_path)["status"] == "CANCELLED"
+def test_retired_worker_and_recovery_leave_legacy_queue_intact(tmp_path, monkeypatch):
+    paths = disposable_paths(tmp_path)
+    paths["requests"].mkdir()
+    old = paths["requests"] / ("a" * 24 + ".json")
+    old.write_bytes(b'{"status":"QUEUED"}')
+    def forbidden(*args, **kwargs):
+        raise AssertionError("obsolete agent path")
+    monkeypatch.setattr(cli, "launch_diagnostics", forbidden)
+    for offset in (0, 30, 60, 90):
+        def receive(now):
+            return {r: report(now, result="FAULT", code="FAULT_FINAM") if offset < 60
+                    else report(now) for r in mon.ROBOTS}
+        result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=offset),
+            refresh=lambda: "READONLY_EXPORT_PASS", receiver=receive,
+            policy=dict(cli.default_policy(), agent_enabled=True), activation={},
+            starter=forbidden, task_reader=forbidden)
+        assert result["agent"] == "NOT_REQUESTED"
+    assert list(paths["requests"].iterdir()) == [old]
+    assert old.read_bytes() == b'{"status":"QUEUED"}'
+    assert worker.main() == 0
 
 
 def test_lock_free_reconcile_cancels_completed_request(tmp_path):
@@ -733,9 +720,7 @@ def test_full_outbox_with_smtp_down_never_blocks_monitoring_or_history(tmp_path)
     rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
     assert sum(event["type"] == "DAILY" for event in rows) == 1
     assert sum(event["type"] == "ALERT" for event in rows) == 4
-    requests = [mon.read_json(path) for path in paths["requests"].glob("*.json")]
-    assert sum(request["status"] == "QUEUED" for request in requests) == 3
-    assert sum(request["status"] == "CANCELLED" for request in requests) == 1
+    assert not list(paths["requests"].glob("*.json"))
 
 
 def test_terminal_duplicate_is_removed_without_smtp_retry(tmp_path):
@@ -766,7 +751,7 @@ def test_daily_report_is_bounded_and_marks_suppressed_notifications():
     assert len(event["body"].encode("utf-8")) < 131072
 
 
-def test_diagnostics_timeout_does_not_block_history_or_email(tmp_path):
+def test_stale_agent_flag_cannot_launch_diagnostics_or_block_email(tmp_path):
     paths = disposable_paths(tmp_path)
     smtp = FakeSMTP()
     def receiver(now):
@@ -780,16 +765,16 @@ def test_diagnostics_timeout_does_not_block_history_or_email(tmp_path):
         refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver, starter=lambda name: 0,
         policy=email_policy, activation={}, smtp_factory=lambda *args, **kwargs: smtp)
     def timeout(name):
-        raise subprocess.TimeoutExpired("synthetic", 10)
+        raise AssertionError("unexpected dispatch")
     result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
         refresh=lambda: "READONLY_EXPORT_PASS", receiver=receiver, starter=timeout,
         policy=email_policy, activation={}, smtp_factory=lambda *args, **kwargs: smtp)
     assert result["result"] == "MONITOR_PASS"
-    assert result["agent"] == "START_FAILED"
+    assert result["agent"] == "NOT_REQUESTED"
     assert len(result["delivery"]["sent"]) == 2
     rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
     assert sum(event["type"] == "ALERT" for event in rows) == 3
-    assert sum(event["type"] == "AGENT_REQUEST" for event in rows) == 3
+    assert sum(event["type"] == "AGENT_REQUEST" for event in rows) == 0
 
 
 @pytest.mark.parametrize("email_enabled", [False, True])
@@ -811,7 +796,7 @@ def test_crash_after_state_replays_without_duplicate_incident_or_email(tmp_path,
                 policy=email_policy, activation=False, smtp_factory=lambda *args, **kwargs: smtp)
     state = mon.load_state(paths["monitor"] / "state.json")
     incident_id = state["robots"]["V20_SHALLOW"]["active_incident_id"]
-    assert len(state["pending_history"]) == 2
+    assert len(state["pending_history"]) == 1
     assert not list(paths["history"].glob("*.jsonl"))
     assert not list(paths["outbox"].glob("*.json"))
     monkeypatch.setattr(cli, "replay_pending_history", original)
@@ -848,7 +833,7 @@ def test_crash_after_history_replays_without_duplicate_event(tmp_path, monkeypat
                                                    code="FAULT_FINAM") for robot in mon.ROBOTS},
                 policy=cli.default_policy(), activation=False)
     rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
-    assert len(rows) == 2
+    assert len(rows) == 1
     assert mon.load_state(state_path)["pending_history"]
     monkeypatch.setattr(cli, "atomic_json", original)
     result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=60),
@@ -950,7 +935,7 @@ def test_protective_halt_with_fault_cycle_starts_email_and_agent_immediately():
     protective = report(later, switch="HALTED", result="FAULT",
                         code="HALT_R070_PROTECT3_REPLACEMENT_UNCERTAIN_OPERATOR")
     events = mon.process_cycle(state, {"V20_SHALLOW": protective}, later)
-    assert [event["type"] for event in events] == ["ALERT", "AGENT_REQUEST"]
+    assert [event["type"] for event in events] == ["ALERT"]
     assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "HALTED_UNEXPECTED"
     assert protective["engine_state"] == "FAULT"
     assert protective["kill_switch"] == "HALTED"
@@ -966,7 +951,7 @@ def test_fault_code_with_halt_switch_waits_for_second_confirmation():
     first = mon.process_cycle(state, {"V20_SHALLOW": report(later, switch="HALTED", result="FAULT", code="FAULT_FINAM")}, later)
     assert first == []
     second = mon.process_cycle(state, {"V20_SHALLOW": report(later, switch="HALTED", result="FAULT", code="FAULT_FINAM")}, later + timedelta(minutes=30))
-    assert [event["type"] for event in second] == ["ALERT", "AGENT_REQUEST"]
+    assert [event["type"] for event in second] == ["ALERT"]
 
 
 def test_unconfirmed_halt_evidence_does_not_start_agent_immediately():
@@ -984,7 +969,7 @@ def test_unconfirmed_halt_evidence_does_not_start_agent_immediately():
     assert mon.process_cycle(state, {"V20_SHALLOW": contradiction}, later) == []
 
 
-def test_operator_pause_with_fault_cycle_is_not_an_incident():
+def test_operator_pause_does_not_hide_a_protective_fault():
     state = mon.initial_state()
     mon.process_cycle(state, {"V20_SHALLOW": report(NOW)}, NOW)
     later = NOW + timedelta(minutes=30)
@@ -993,8 +978,8 @@ def test_operator_pause_with_fault_cycle_is_not_an_incident():
     events = mon.process_cycle(state, {"V20_SHALLOW": protective}, later,
         control_events=({"schema": "cc.v20.audit.v1", "utc": (NOW + timedelta(minutes=1)).isoformat(),
                          "robot": "v20-shallow", "phase": "finished", "result": "verified_pause"},))
-    assert events == []
-    assert state["robots"]["V20_SHALLOW"]["assessment"]["healthy"] is True
+    assert [e["type"] for e in events] == ["ALERT"]
+    assert state["robots"]["V20_SHALLOW"]["assessment"]["healthy"] is False
 
 
 class CaptureSMTP(FakeSMTP):
@@ -1123,8 +1108,8 @@ def test_run_once_daily_html_is_only_in_outbox_not_state_or_history(tmp_path):
     assert len(sent) == 1
     document = mon.read_json(sent[0])
     assert "Control Center" in document["body_html"]
-    assert "agent_enabled=true" in document["body_html"]
-    assert "activation receipt=absent" in document["body_html"]
+    assert "без запуска ИИ" in document["body_html"]
+    assert "activation receipt" not in document["body_html"]
     assert "body_html" not in document["body"]
     state = mon.load_state(paths["monitor"] / "state.json")
     assert state["pending_history"] == []
@@ -1490,33 +1475,19 @@ def test_launch_retry_after_restart_keeps_same_request_and_attempt_history(tmp_p
     assert len(list(paths["requests"].glob("*.json"))) == 1
 
 
-def test_run_once_uses_confirmed_launch_and_persistent_attempt_log(tmp_path):
+def test_no_launch_or_request_even_with_legacy_activation(tmp_path):
     paths = disposable_paths(tmp_path)
-    starter_calls = []
-    email_policy = dict(launch_policy(), email_enabled=False)
-    def starter(name):
-        starter_calls.append(name)
-        accept_request(next(paths["requests"].glob("*.json")), NOW + timedelta(minutes=30))
-        return 0
-    def reader(name):
-        if not starter_calls:
-            return ready_task()
-        return {"state": "RUNNING", "enabled": True,
-                "last_run_utc": (NOW + timedelta(minutes=30)).isoformat(), "last_result": 0}
+    def forbidden(*args, **kwargs):
+        raise AssertionError("unexpected agent call")
     for offset in (0, 30):
         result = cli.run_once(paths=paths, now=NOW + timedelta(minutes=offset),
             refresh=lambda: "READONLY_EXPORT_PASS",
-            receiver=lambda now: {robot: report(now, result="FAULT" if robot == "V20_SHALLOW" else "PASS",
-                                               code="FAULT_FINAM") for robot in mon.ROBOTS},
-            policy=email_policy, activation={}, starter=starter, task_reader=reader)
-        assert result["result"] == "MONITOR_PASS"
-    assert result["agent"] == "STARTED"
-    assert len(starter_calls) == 1
-    request = mon.read_json(next(paths["requests"].glob("*.json")))
-    assert request["status"] == "RUNNING" and request["phase"] == "PREPARING"
-    assert request["started_at"] == (NOW + timedelta(minutes=30)).isoformat()
-    records = launch_records(paths)
-    assert len(records) == 2 and records[-1]["result"] == "STARTED"
+            receiver=lambda now: {r: report(now, result="FAULT", code="FAULT_FINAM") for r in mon.ROBOTS},
+            policy=dict(launch_policy(), email_enabled=False), activation={},
+            starter=forbidden, task_reader=forbidden)
+        assert result["agent"] == "NOT_REQUESTED"
+    assert not list(paths["requests"].glob("*.json"))
+    assert not list(paths["history"].glob("*launch*"))
 
 
 def test_task_snapshot_normalizes_real_windows_state_case(monkeypatch):
@@ -1596,7 +1567,7 @@ def test_morning_fault_is_not_robot_specific(robot):
     for at in (now, now + timedelta(minutes=30)):
         events = mon.process_cycle(state, {r: report(at, result="FAULT" if r == robot else "PASS",
             code="FAULT_FINAM_HTTP_503" if r == robot else "WAIT_NEXT_M15_OPEN") for r in mon.ROBOTS}, at)
-    request = mon.agent_request(next(e for e in events if e["type"] == "AGENT_REQUEST"))
+    request = next(e for e in events if e["type"] == "ALERT")
     assert request["robot"] == robot
     assert set(request["fleet_context"]) == set(mon.ROBOTS)
     assert request["fleet_context"][robot]["kind"] == "FAULT"
@@ -1610,7 +1581,7 @@ def test_fleet_context_missing_never_reuses_previous_observation():
     mon.process_cycle(state, {r: report(now, result="FAULT", code="FAULT_FINAM_HTTP_503") for r in mon.ROBOTS}, now)
     later = now + timedelta(minutes=30)
     events = mon.process_cycle(state, {"V20_OBV": report(later, result="FAULT", code="FAULT_FINAM_HTTP_503")}, later)
-    request = mon.agent_request(next(e for e in events if e["type"] == "AGENT_REQUEST"))
+    request = next(e for e in events if e["type"] == "ALERT")
     assert request["fleet_context"]["V20_SHALLOW"] is None
     assert request["fleet_context"]["V20_INSIDE"] is None
     assert request["fleet_context"]["V20_OBV"]["kind"] == "FAULT"
@@ -1627,5 +1598,116 @@ def test_evening_monitor_preserves_queue_without_late_agent(tmp_path, hour, minu
                           policy=dict(cli.default_policy(), agent_enabled=True), activation={},
                           starter=forbidden, task_reader=forbidden)
     assert result["result"] == "MONITOR_PASS"
-    assert result["agent"] == "OUTSIDE_ENGINEERING_WINDOW"
+    assert result["agent"] == "NOT_REQUESTED"
     assert paths["monitor"].joinpath("state.json").exists()
+
+
+# Operator-confirmed 11/12 Dec stop and duplicate Diagnostics incident. All times MSK.
+BEFORE_STOP = datetime(2026, 12, 11, 22, 37, 7, tzinfo=mon.MSK)
+STOP_TIME = BEFORE_STOP + timedelta(minutes=6)
+FIRST_HALT = BEFORE_STOP + timedelta(minutes=30)
+MORNING = FIRST_HALT + timedelta(hours=8)
+STOP_LINES = "\r\n".join("v20_08_5_" + name + "=HALTED_NEW_ENTRIES_WORKER_UNTOUCHED"
+                         for name in ("v20-shallow", "v20-obv", "v20-inside"))
+
+
+def fleet(at, paused=mon.ROBOTS):
+    return {r: dict(report(at, switch="HALTED", result="HALTED", code="HALTED_NO_NEW_ENTRIES")
+                    if r in paused else report(at), robot_id=r) for r in mon.ROBOTS}
+
+
+def offline_cycle(paths, at, reports, enabled=True):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("no real task or model call")
+    return cli.run_once(now=at, paths=paths, policy=dict(cli.default_policy(), agent_enabled=enabled),
+                        refresh=None, receiver=lambda now: reports, activation=False,
+                        starter=forbidden, task_reader=forbidden)
+
+
+def after_armed(tmp_path):
+    paths = disposable_paths(tmp_path)
+    offline_cycle(paths, BEFORE_STOP, fleet(BEFORE_STOP, ()))
+    return paths
+
+
+def test_planned_stop_overnight_no_false_alert_or_diagnosis(tmp_path):
+    paths = after_armed(tmp_path)
+    cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    for at in (FIRST_HALT, MORNING, MORNING + timedelta(minutes=30), MORNING + timedelta(hours=1)):
+        offline_cycle(paths, at, fleet(at))
+    back = MORNING + timedelta(hours=2, minutes=30)
+    offline_cycle(paths, back, fleet(back, ()))
+    history = [e for p in paths["history"].glob("*.jsonl") for e in mon.read_history(p)]
+    assert [e["robot"] for e in history if e["type"] == "PLANNED_STOP"] == list(mon.ROBOTS)
+    assert not any(e["type"] in ("ALERT", "AGENT_REQUEST", "RECOVERY") for e in history)
+    assert not list(paths["requests"].glob("*.json"))
+    assert not mon.load_state(paths["monitor"] / "state.json")["incidents"]
+
+
+def test_confirmed_stop_only_for_named_robot_and_one_observation(tmp_path):
+    paths = after_armed(tmp_path)
+    cli.confirm_planned_stop(paths, "obv", STOP_LINES.splitlines()[1], STOP_TIME)
+    offline_cycle(paths, FIRST_HALT, fleet(FIRST_HALT))
+    state = mon.load_state(paths["monitor"] / "state.json")
+    assert state["robots"]["V20_OBV"]["assessment"]["healthy"] is True
+    assert {v["robot"] for v in state["incidents"].values()} == {"V20_SHALLOW", "V20_INSIDE"}
+    mon.process_cycle(state, fleet(MORNING, ()), MORNING)
+    t = MORNING + timedelta(minutes=30)
+    events = mon.process_cycle(state, fleet(t, ("V20_OBV",)), t)
+    assert [e["type"] for e in events] == ["ALERT"]
+
+
+def test_stop_confirmation_invalid_input_and_elapsed_window(tmp_path):
+    paths = after_armed(tmp_path)
+    file = paths["monitor"] / "state.json"
+    initial = file.read_bytes()
+    for bad in ("", "FAILED", STOP_LINES.splitlines()[0], STOP_LINES + "\nFAILED", STOP_LINES * 2):
+        with pytest.raises(ValueError):
+            cli.confirm_planned_stop(paths, "all", bad, STOP_TIME)
+        assert file.read_bytes() == initial
+    cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    with pytest.raises(ValueError):
+        cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    result = offline_cycle(paths, MORNING, fleet(MORNING))
+    assert sum(e.startswith("alert:") for e in result["events"]) == 3
+    assert not list(paths["requests"].glob("*.json"))
+
+
+def test_protective_halts_are_never_grouped_or_hidden_by_maintenance(tmp_path):
+    paths = after_armed(tmp_path)
+    cli.confirm_planned_stop(paths, "all", STOP_LINES, STOP_TIME)
+    reports = {r: report(FIRST_HALT, switch="HALTED", result="FAULT", code="HALT_RISK")
+               for r in mon.ROBOTS}
+    result = offline_cycle(paths, FIRST_HALT, reports)
+    assert sum(e.startswith("alert:") for e in result["events"]) == 3
+    assert not list(paths["requests"].glob("*.json"))
+
+
+
+def test_ready_armed_stale_pulse_then_verified_reset_and_start():
+    state = mon.initial_state()
+    sample = dict(report(NOW, task="READY"), heartbeat_at=NOW - timedelta(hours=2))
+    events = mon.process_cycle(state, {"V20_SHALLOW": sample}, NOW)
+    assert [(e["type"], e["code"]) for e in events] == [("ALERT", "TASK_READY")]
+    control = {"schema": "cc.v20.audit.v1", "robot": "v20-shallow", "phase": "finished",
+               "result": "verified_reset_ready_halted", "utc": (NOW + timedelta(minutes=1)).isoformat()}
+    for offset in (30, 60):
+        at = NOW + timedelta(minutes=offset)
+        stopped = dict(report(at, task="READY", switch="HALTED"), heartbeat_at=NOW)
+        events = mon.process_cycle(state, {"V20_SHALLOW": stopped}, at, control_events=(control,))
+        assert not any(e["type"] == "ALERT" for e in events)
+        assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "STOPPED"
+    at = NOW + timedelta(minutes=90)
+    mon.process_cycle(state, {"V20_SHALLOW": report(at)}, at)
+    assert state["robots"]["V20_SHALLOW"]["assessment"]["kind"] == "ARMED"
+
+def test_only_alert_has_a_copyable_investigation_request():
+    state = mon.initial_state()
+    sample = report(NOW, task="READY")
+    alert, = mon.process_cycle(state, {"V20_SHALLOW": sample}, NOW)
+    for body in (mon.incident_mail(alert)[1], mon._incident_html(alert)):
+        assert "Задание для профильного чата" in body
+        assert "TASK_READY" in body and "READY / ARMED" in body
+        assert "Причина не установлена" in body
+    recovered, = mon.process_cycle(state, {"V20_SHALLOW": report(NOW)}, NOW)
+    assert "Задание для профильного чата" not in mon.incident_mail(recovered)[1]

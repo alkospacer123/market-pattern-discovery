@@ -2,6 +2,21 @@
 
 [Паспорт](../recovery/PROJECT_PASSPORT_CONTROL_CENTER.md) · [SOURCE map](docs/V20_START_HERE_SOURCE_MAP.md) · [CC-07](docs/V20_CC07_COMMAND_CONTRACT.md) · [CC-08](docs/V20_CC08_OPERATIONS.md) · [Данные и тесты](docs/V20_DATA_SECURITY_TESTS.md) · [Журнал](JOURNAL.md) · [COC](../recovery/CRITICAL_OPERATIONS_CONTRACT.md)
 
+**12.12.2026 · CC-09 · SOURCE, до установки.** База `main` после #676 — `09ba2aa3e84137099d38b6ecc87cc2de96ad7b25`. По последнему выводу владельца на Intel установлен #675. Почта включена, автоматический агент выключен. Свежего подтверждения LIVE нет.
+
+## Решение владельца и состояние работ
+
+- **INSTALLED по отчёту владельца.** `CC675_INSTALL_PASS_6_OF_6`, `CC675_ACCESS_PASS`. Diagnostics зарегистрирован как `alkos/Password/Limited/Ready`, Monitor без изменений. После отдельного восстановления владельца и ACL квитанции подтверждены OWNER_MATCH, DACL_EXACT и RECEIPT_UNCHANGED. Это не доказательство доступа ко всем данным и не разрешение запуска. Очередь старого монитора может пополняться даже при отключении агента. Не включать.
+- **SOURCE CC-09.** Три кнопки на робота, восстановление через СТАРТ, журнал с привязкой к роботу. При штатном управлении не требуется ручная правка файлов. Монитор и вход Diagnostics исключают автоматическую работу Kimi, включая старую очередь. В письме ALERT есть короткое задание. Анализ полного интервала и архивов остаётся в CC-10.
+- **OFFLINE.** В изоляции на имитациях прошли 102 сценария монитора, 22 проверки адаптера и 8 сценариев восстановления, три набора PowerShell. Данные и права Windows на Intel заново не снимались. Результат Windows CI и точный SHA смотреть в соответствующем PR. Проверка критических операций в новом контексте остаётся открытой, исключение #675 сюда не переносится. Kimi не запускать без разрешения.
+- **Дальше.** Проверить итоговый diff и CI. Подготовить согласованный пакет CC, проверить откат и расхождение с манифестом BASE+17. Merge и установка требуют отдельных решений владельца. Ни одна команда робота не входит в приёмку по умолчанию.
+
+---
+
+## Хронология предыдущих состояний
+
+> Исторический раздел. Прежние схемы управления, включение агента и инструкции по установке не применяются к CC-09. Даты и результаты относятся к указанным версиям.
+
 **11.12.2026 — owner-profile engineering agent / SOURCE CANDIDATE, NOT INSTALLED.** Owner chose one Windows account `alkos`, the existing main Kimi Code profile and a native project “Control Center — Diagnostics” for the existing incident root; no API integration, service or additional Task. Candidate based on MAIN `63d577103b6337072b130d8db2bc2eeef7c06790`: policy/receipt v4, exact owner Kimi binary/profile, normal owner GitHub CLI authorization via unchanged incident-only publication guards; effective admin token recorded and checked, not claimed non-admin. Existing queue, scheduler cadence, monitor, trading runtime and Job Object limits on the incident and CC scratch remain unchanged. No main-profile copying, editing or pruning; prior separate profile retained. Add the existing incident root to the main Kimi UI. Local 32 targeted cases executed directly with stdlib fixtures (pytest unavailable), all PASS; Python syntax/diff checks PASS. Exact-head Windows CI and separate fresh-context COC review pending; no installation, task mutation, model call, activation or claimed live Remote Control visibility. Existing #665 remains the last physically accepted agent.
 
 
@@ -145,4 +160,3 @@ CC health/root HTTP 200, штатный venv parent→runtime child сохран
 **Post-G9:** H01/M01 ↔ V20 F6 (Protect3/HALTED и CC-07), H02 (idle TTL), H03 (client boundary CONFIG_DEPENDENT), M04 (correlation/unknown retry), M03 (release crash), M02/M05/M06 (availability/timeout/log growth), P01. **L01 закрыт 28.11.2026:** SOURCE MAP актуализирован в #617 commit `de0205de733bff819ffbd4c2b0f228e85040c18a`, current pointer добавлен без перезаписи historical evidence. Доказательства, proposed gates B1–B7, 83/83 reported offline и ограничения — [JOURNAL](JOURNAL.md). CRITICAL не подтверждён; fixes NOT_RUN. #602 SOURCE fix остаётся применим, installed UNKNOWN. Не считать #617 разрешением на изменение кода.
 
 **Далее:** Kimi Code workspace `C:\Control Center`; разовая TRL Evolution завершена, GPT поддержал KEEP_CURRENT_V20; после итогового решения владельца согласовать V20+CC технический пакет/pins, exact CI scope, offline/native/browser tests, фактическую client boundary и paired backup/rollback. #602 включить в согласованный CC rollout; отдельное разрешение на deploy, READONLY acceptance и ARM. Не повторять адаптацию и не запускать роботов ради теста.
-

@@ -156,7 +156,7 @@ def test_minimal_streamlit_starts_without_read_or_trading_controls(monkeypatch):
     assert not app.exception
     assert [tab.label for tab in app.tabs] == ["Главная", "Журнал", "Управление"]
     assert not app.sidebar.button and not app.sidebar.radio
-    assert len(app.button) == 16  # refresh + 15 disabled CC-07 controls
+    assert len(app.button) == 10  # refresh + 9 disabled CC-09 controls
     assert len(app.metric) == 0
     visible = "\\n".join(str(item.value) for kind in ("markdown", "caption", "info", "warning", "success", "error")
                          for item in getattr(app, kind))
@@ -173,7 +173,7 @@ def test_minimal_streamlit_starts_without_read_or_trading_controls(monkeypatch):
     assert any("Административный оператор пока не подтверждён." in x.value for x in app.tabs[2].info)
     app.run()  # rerun without explicit click must not access any V20 source
     assert not app.exception
-    assert len(app.button) == 16  # refresh + 15 disabled CC-07 controls
+    assert len(app.button) == 10  # refresh + 9 disabled CC-09 controls
 
 
 def test_manual_click_one_acquire_and_no_navigation_reread(monkeypatch):
@@ -228,7 +228,7 @@ def test_main_shows_only_current_operational_health_without_trade_metrics():
     assert "Позиции · локально" not in visible
     assert "Стопы · локально" not in visible
     assert "Цикл" not in visible
-    assert len(app.button) == 16  # refresh + 15 disabled CC-07 controls
+    assert len(app.button) == 10  # refresh + 9 disabled CC-09 controls
     assert [tab.label for tab in app.tabs] == ["Главная", "Журнал", "Управление"]
     assert not app.sidebar.button and not app.sidebar.radio
     assert not app.exception
@@ -293,7 +293,7 @@ def test_staging_overview_compact_and_robot_only_journal():
     assert not any("FINAM READONLY" in item.value or "Деньги PASS" in item.value
                    for item in app.caption)
     assert "v20-finam" not in app.session_state
-    assert len(app.button) == 16  # refresh + 15 disabled CC-07 controls
+    assert len(app.button) == 10  # refresh + 9 disabled CC-09 controls
 
 
 def test_ten_latest_completed_cycles_newest_first():
@@ -340,7 +340,7 @@ def test_manual_refresh_does_not_read_broker_history(monkeypatch):
     assert "v20-finam" not in app.session_state
 
 
-def test_cc07_buttons_visible_but_all_fifteen_inert_and_disabled(monkeypatch):
+def test_cc07_buttons_visible_but_all_nine_inert_and_disabled(monkeypatch):
     """The UI never dispatches, even when an operator visits controls."""
     import cc.v20_receiver as source
     import cc.v20_staging as stage
@@ -352,17 +352,17 @@ def test_cc07_buttons_visible_but_all_fifteen_inert_and_disabled(monkeypatch):
     monkeypatch.setattr(finam, "acquire", forbidden)
     app = AppTest.from_file(str(ROOT / "v20_app.py"), default_timeout=15).run()
     assert not app.exception
-    assert len(app.button) == 16
+    assert len(app.button) == 10
     assert app.button(key="v20-manual-refresh").disabled is False
     controls = app.tabs[2].button
-    assert len(controls) == 15
+    assert len(controls) == 9
     for robot in ROBOTS:
-        for action in ("start", "pause", "stop", "restart", "recover"):
+        for action in ("start", "pause", "reset"):
             key = "cc07-" + robot.lower() + "-" + action
             item = app.button(key=key)
             assert item.disabled is True
-            assert item.label == ("ВОССТАНОВИТЬ" if action == "recover" else action.upper())
-    assert [item.disabled for item in controls] == [True] * 15
+            assert item.label == {"start": "СТАРТ", "pause": "ПАУЗА", "reset": "СБРОС"}[action]
+    assert [item.disabled for item in controls] == [True] * 9
     assert "v20-last-checked-at" not in app.session_state
     app.run()
     assert not app.exception
@@ -559,3 +559,50 @@ def test_halted_protective_cycle_is_visible_without_becoming_healthy():
                for item in app.tabs[0].warning)
     assert not any(item.value == "HEALTHY" for item in app.tabs[0].success)
     assert any("не защиту FINAM" in item.value for item in app.tabs[0].caption)
+
+def test_cc09_ui_confirm_reset_start_and_pause(monkeypatch):
+    import v20_admin_control as admin
+    calls = []
+
+    def fake(robot, action, typed):
+        assert typed == admin.confirmation(robot, action)
+        calls.append((robot, action))
+        return {"decision": "EXECUTED", "state": "READY_HALTED"}
+
+    monkeypatch.setattr(admin, "submit", fake)
+    app = AppTest.from_file(str(ROOT / "v20_app.py"), default_timeout=15)
+    app.session_state["cc07-admin-ready"] = True
+    app.run()
+    app.button(key="cc07-v20_obv-reset").click().run()
+    assert not app.exception and not calls
+    app.button(key="cc09-no-v20-obv-reset").click().run()
+    assert not calls
+    app.button(key="cc07-v20_obv-reset").click().run()
+    app.button(key="cc09-yes-v20-obv-reset").click().run()
+    app.run()
+    assert calls == [("v20-obv", "reset")]
+    assert "Задача остановлена" in app.tabs[2].success[0].value
+    app.button(key="cc07-v20_obv-start").click().run()
+    assert len(calls) == 1
+    app.button(key="cc09-yes-v20-obv-start").click().run()
+    assert "ARMED" in app.tabs[2].success[0].value
+    app.button(key="cc07-v20_inside-pause").click().run()
+    app.run()
+    assert not app.exception
+    assert calls == [("v20-obv", "reset"), ("v20-obv", "start"), ("v20-inside", "pause")]
+
+
+def test_cc09_shows_recent_ready_armed_despite_stale_pulse():
+    now = datetime.now(timezone.utc)
+    value = example("V20_OBV", now)
+    before = (now - timedelta(hours=2)).isoformat()
+    value.update(engine_state="UNKNOWN", task_state="READY", heartbeat_at=before,
+                 positions_local=None, stops_local=None, unresolved_local=None)
+    value["events"][0]["at"] = before
+    report = parse(wire(value), "V20_OBV", now, "V20-OBV")
+    app = AppTest.from_file(str(ROOT / "v20_app.py"), default_timeout=15)
+    app.session_state["v20-snapshots"] = {**{r: unconnected(r) for r in ROBOTS}, "V20_OBV": report}
+    app.run()
+    assert not app.exception
+    assert any("Задача остановлена, входы разрешены" in item.value for item in app.tabs[0].error)
+    assert not any("ARMED · ЦИКЛ" in item.value for item in app.tabs[0].info)
