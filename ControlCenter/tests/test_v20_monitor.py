@@ -664,7 +664,7 @@ def test_disabled_email_never_accumulates_outbox_or_loses_incident_history(tmp_p
     assert sum(event["type"] == "SUPERSEDED" for event in records) == 129
     daily = next(event for event in records if event["type"] == "DAILY")
     assert "активных инцидентов: 1" in daily["body"]
-    assert "email DISABLED/OUTBOX_FULL:" in daily["body"]
+    assert "Пропущено из-за отключения почты или полной очереди:" in daily["body"]
     assert all(event.get("notification_status") == "DISABLED"
                for event in records if event["type"] in ("ALERT", "RECOVERY", "SUPERSEDED", "DAILY"))
     template = notification()
@@ -873,7 +873,7 @@ def test_suppressed_daily_is_replayed_after_crash_and_counts_current_cycle(tmp_p
     rows = [event for path in paths["history"].glob("*.jsonl") for event in mon.read_history(path)]
     assert len(rows) == 1 and rows[0]["type"] == "DAILY"
     assert rows[0]["notification_status"] == "DISABLED"
-    assert "email DISABLED/OUTBOX_FULL: 1" in rows[0]["body"]
+    assert "Пропущено из-за отключения почты или полной очереди: 1" in rows[0]["body"]
     assert not list(paths["outbox"].glob("*.json"))
 
 
@@ -1067,7 +1067,7 @@ def test_daily_html_has_required_sections_colors_and_msk():
     plain = event["body"]
     assert event["event_id"] == "daily:2026-12-06"
     for value in ("Shallow", "OBV", "Inside", "ARMED", "HALTED", "FAULT", "FAULT_DAILY",
-                  "heartbeat", "Task / kill switch", "Активные инциденты", "События за 24 часа",
+                  "Последняя активность", "Задача и переключатель", "Активные инциденты", "События за 24 часа",
                   "MONITOR_OK", "READONLY_EXPORT_PASS"):
         assert value in html, value
     assert 'class="badge good">ARMED' in html
@@ -1119,7 +1119,8 @@ def test_incident_html_variants_escape_dynamic_values(event_type, tone, title):
     assert "<script" not in html
     assert "06.12.2026 15:00:00 МСК" in html and ".000000" not in html
     assert "a" * 24 in html and "RUNNING" in html and "ARMED" in html
-    assert "не broker proof" in html and "Последние события цикла" in html
+    assert "Позиции по локальным данным" in html and "Последние события цикла" in html
+    assert "не подтверждение FINAM" in html and "<table" not in html
 
 
 def test_run_once_daily_html_is_only_in_outbox_not_state_or_history(tmp_path):
@@ -1796,3 +1797,205 @@ def test_protective_halt_before_last_cycle_survives_verified_pause():
         events = mon.process_cycle(state, reports, FIRST_HALT, control_events=controls)
         assert [e["code"] for e in events if e["type"] == "ALERT"] == expected
         assert not mon.process_cycle(state, fleet(MORNING), MORNING, control_events=controls)
+
+
+def _cc10_case(tmp_path, robot="V20_OBV"):
+    paths = disposable_paths(tmp_path)
+    paths.update(v20=tmp_path / "v20", audit=tmp_path / "control" / "v20-control.jsonl")
+    name = robot.lower().replace("_", "-")
+    logs = paths["v20"] / "robots" / name[4:] / "logs"
+    logs.mkdir(parents=True)
+    paths["audit"].parent.mkdir(parents=True)
+    mon.append_jsonl(paths["audit"], {"schema": "cc.v20.audit.v1", "robot": name, "phase": "finished",
+        "action": "start", "result": "verified_start", "actor_sid": "PRIVATE_SID",
+        "utc": (NOW - timedelta(minutes=17)).isoformat()})
+    mon.append_jsonl(logs / "live-m15.jsonl", {"robot": name, "state": "WAIT_NEXT_M15_OPEN",
+        "utc": (NOW - timedelta(minutes=12)).isoformat(), "raw": "PRIVATE_RESPONSE"})
+    mon.append_jsonl(logs / "worker-exit.jsonl", {"robot": name, "schema": "v20.worker_exit.v1",
+        "exit_code": 23, "hold_code": "HOLD_PermissionError", "reason": "V20_LIVE_MODULE_RETURNED_FAIL",
+        "utc": (NOW - timedelta(minutes=10)).isoformat(), "exception": "PRIVATE_PATH"})
+    return paths, logs
+
+
+def _cc10_alert(robot="V20_OBV"):
+    state = mon.initial_state()
+    mon.process_cycle(state, fleet(NOW - timedelta(minutes=30), ()), NOW - timedelta(minutes=30))
+    reports = fleet(NOW, ())
+    reports[robot].update(task_state="READY")
+    alert, = mon.process_cycle(state, reports, NOW)
+    return alert
+
+
+def _cc10_archive(path, robot, state, at):
+    raw = (json.dumps(dict(utc=at.isoformat(), robot=robot, state=state)) + "\n").encode()
+    stamp = at.strftime("%Y%m%dT%H%M%S.%fZ")
+    dst = path / "archive" / f"live-m15-{stamp}-{stamp}-1-{mon.sha256(raw).hexdigest()}.jsonl"
+    dst.parent.mkdir(exist_ok=True)
+    dst.write_bytes(raw)
+    return dst
+
+
+@pytest.mark.parametrize("robot", mon.ROBOTS)
+def test_cc10_interval_archives_exit_commands_versions_and_privacy(tmp_path, robot):
+    paths, logs = _cc10_case(tmp_path, robot)
+    name = robot.lower().replace("_", "-")
+    _cc10_archive(logs, name, "NO_FROZEN_SIGNAL", NOW - timedelta(minutes=35))
+    _cc10_archive(logs, name, "HALT_RISK", NOW - timedelta(minutes=20))
+    mon.append_jsonl(logs / "worker-exit.jsonl", {"robot": name, "utc": (NOW + timedelta(seconds=1)).isoformat()})
+    launcher = paths["v20"] / "pretrade-08/live-08/v20-08-live-launch.ps1"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_bytes(b"fixture")
+    before = {p: p.read_bytes() for p in paths["v20"].rglob("*") if p.is_file()}
+    alert = _cc10_alert(robot)
+    cli._enrich_alerts([alert], paths)
+    mail = mon.notification(alert, NOW)
+    for field in ("body", "body_html"):
+        brief = mail[field].split("Задание для профильного чата")[1]
+        assert brief.index("HALT_RISK") < brief.index("verified_start") < brief.index("HOLD_PermissionError")
+        assert "14:50:00 МСК" in brief and "15:00:00 МСК" in brief
+        assert all(x in brief for x in ("Shallow", "OBV", "Inside", "WAIT_NEXT_M15_OPEN",
+                                         "CC-10", mon.sha256(b"fixture").hexdigest()[:12]))
+        assert "PRIVATE_" not in brief and "NO_FROZEN_SIGNAL" not in brief and "Пробелы" not in brief
+    assert {p: p.read_bytes() for p in paths["v20"].rglob("*") if p.is_file()} == before
+
+
+def test_cc10_missing_and_untrusted_inputs_do_not_hide_alert(tmp_path):
+    paths, logs = _cc10_case(tmp_path)
+    _cc10_archive(logs, "v20-obv", "FAULT_HIDDEN", NOW - timedelta(minutes=20)).write_bytes(b"invalid")
+    (logs / "worker-exit.jsonl").write_bytes(b'{"token":"PRIVATE_RAW"}\n')
+    paths["audit"].unlink()
+    alert = _cc10_alert()
+    cli._enrich_alerts([alert], paths)
+    msg = mon.notification(alert, NOW)
+    for key in ("body", "body_html"):
+        assert "TASK_READY" in msg[key] and "Пробелы" in msg[key] and "архив" in msg[key]
+        assert "Время выхода процесса не подтверждено" in msg[key]
+        assert "PRIVATE_RAW" not in msg[key] and "FAULT_HIDDEN" not in msg[key]
+
+
+def test_cc10_investigation_survives_smtp_outage_restart_no_requery(tmp_path):
+    paths, logs = _cc10_case(tmp_path)
+    def run(at, fail=False):
+        reports = fleet(at, ())
+        reports["V20_OBV"].update(task_state="READY")
+        return cli.run_once(paths=paths, now=at, policy=dict(policy(), agent_enabled=True), refresh=None,
+                            receiver=lambda _: reports, smtp_factory=lambda *a, **k: FakeSMTP(fail_mail=450 if fail else False),
+                            starter=lambda *a: pytest.fail("diagnostics"))
+    assert len(run(NOW, True)["delivery"]["retry"]) == 1
+    queued, = paths["outbox"].glob("*.json")
+    original = mon.read_json(queued)
+    assert "HOLD_PermissionError" in original["body"]
+    (logs / "worker-exit.jsonl").unlink()
+    assert len(run(NOW + timedelta(minutes=30))["delivery"]["sent"]) == 1
+    sent = mon.read_json(paths["outbox"].parent / "sent" / queued.name)
+    assert (sent["body"], sent["message_id"]) == (original["body"], original["message_id"])
+    assert not run(NOW + timedelta(minutes=60))["delivery"]["sent"]
+    assert not paths["requests"].exists()
+
+
+def test_cc10_failure_to_collect_does_not_change_detection_or_mail(tmp_path, monkeypatch):
+    paths, _ = _cc10_case(tmp_path)
+    def unavailable(*a):
+        raise PermissionError("PRIVATE_DETAIL")
+    monkeypatch.setattr(cli, "_diagnosis", unavailable)
+    event = _cc10_alert()
+    cli._enrich_alerts([event], paths)
+    msg = mon.notification(event, NOW)
+    assert "Расширенная история недоступна" in msg["body"]
+    assert "PRIVATE_DETAIL" not in str(msg) and "TASK_READY" in msg["body_html"]
+
+
+def test_cc10_window_starts_before_first_fault_even_after_restart(tmp_path):
+    state = mon.initial_state()
+    before = NOW - timedelta(minutes=30)
+    assert not mon.process_cycle(state, fleet(before, ()), before)
+    fault = {"V20_OBV": report(NOW, result="FAULT", code="FAULT_TEST")}
+    assert not mon.process_cycle(state, fault, NOW)
+    mon.atomic_json(tmp_path / "state.json", state)
+    later = NOW + timedelta(minutes=30)
+    alert, = mon.process_cycle(mon.load_state(tmp_path / "state.json"),
+        {"V20_OBV": report(later, result="FAULT", code="FAULT_TEST")}, later)
+    assert mon.parse_time(alert["window_start"]) == before
+    assert mon.parse_time(alert["first_seen"]) == NOW
+    text = mon.incident_mail(alert)[1]
+    assert "15:00:00 МСК" in text and "15:30:00 МСК" in text
+    assert text.count("нет свежего снимка") == 2
+
+
+def test_cc10_mobile_summary_has_three_cards_without_delivery_internals():
+    daily, _ = daily_html_fixture()
+    html = daily["body_html"]
+    assert html.count('class="card robot"') == 3 and "<table" not in html
+    assert all(html.count(f"<h2>{robot}</h2>") == 1 for robot in ("Shallow", "OBV", "Inside"))
+    assert "Задача и переключатель" in html and "Последняя активность" in html
+    for field in ("body", "body_html"):
+        assert "QUEUED" not in daily[field] and "daily notification" not in daily[field]
+    assert daily["notification_status"] == "QUEUED"
+
+
+def test_cc10_damaged_tail_keeps_valid_rows_and_archives(tmp_path):
+    paths, logs = _cc10_case(tmp_path)
+    _cc10_archive(logs, "v20-obv", "HALT_RISK", NOW - timedelta(minutes=20))
+    with (logs / "live-m15.jsonl").open("ab") as stream:
+        stream.write(b'{"broken":\n')
+    for robot, code in (("v20-inside", "STOP_EXECUTED_FLAT"), ("v20-obv", "FAULT_PRIVATE_TOKEN"),
+                        ("v20-obv", "PRIVATE_DATA"), ("v20-obv", "NO_FROZEN_SIGNAL")):
+        mon.append_jsonl(logs / "live-m15.jsonl", dict(utc=NOW.isoformat(), robot=robot, state=code))
+    event = _cc10_alert()
+    cli._enrich_alerts([event], paths)
+    msg = mon.notification(event, NOW)
+    for field in ("body", "body_html"):
+        text = msg[field]
+        assert "HALT_RISK" in text and "NO_FROZEN_SIGNAL" in text and "Пробелы" in text
+        assert "повреждённые записи" in text and "неверный робот" in text
+        assert "PRIVATE" not in text and "STOP_EXECUTED_FLAT" not in text
+
+
+def test_cc10_archived_pause_and_process_exit_are_separate_facts(tmp_path):
+    paths, logs = _cc10_case(tmp_path)
+    at = NOW - timedelta(minutes=15)
+    stamp = at.strftime("%Y%m%dT%H%M%S.%fZ")
+    raw = (json.dumps(dict(schema="cc.v20.audit.v1", robot="v20-obv", action="pause", phase="finished",
+                           result="verified_pause", utc=at.isoformat())) + "\n").encode()
+    archive = paths["audit"].parent / "archive"
+    archive.mkdir()
+    (archive / f"v20-control-{stamp}-{stamp}-1-{mon.sha256(raw).hexdigest()}.jsonl").write_bytes(raw)
+    paths["audit"].write_bytes(b"")
+    event = _cc10_alert()
+    cli._enrich_alerts([event], paths)
+    text = mon.incident_mail(event)[1]
+    assert text.index("verified_pause") < text.index("HOLD_PermissionError")
+    assert "Причина не установлена" in text
+
+
+def test_cc10_stalled_collection_leaves_all_primary_alerts(tmp_path, monkeypatch):
+    paths, _ = _cc10_case(tmp_path)
+    waits = []
+
+    class BlockedReader:
+        def __init__(self, *, target, daemon):
+            assert daemon
+
+        def start(self):
+            pass
+
+        def join(self, timeout):
+            waits.append(timeout)
+
+    monkeypatch.setattr(cli.threading, "Thread", BlockedReader)
+    events = [_cc10_alert(robot) for robot in mon.ROBOTS]
+    cli._enrich_alerts(events, paths)
+    assert len(waits) == 1 and 0 <= waits[0] <= 2
+    for event in events:
+        assert "Расширенная история недоступна" in mon.notification(event, NOW)["body"]
+
+
+def test_cc10_full_daily_summary_fits_existing_outbox_reader(tmp_path):
+    state = mon.initial_state()
+    mon.process_cycle(state, fleet(NOW, ()), NOW)
+    history = [dict(at=NOW.isoformat(), type="SUPERSEDED", robot="V20_SHALLOW",
+                    kind="HALTED_UNEXPECTED", code="X" * 100, notification_status="DISABLED")] * 100
+    daily = mon.daily_event(state, history, NOW, include_html=True, notification_status="QUEUED")
+    path = tmp_path / "daily.json"
+    mon.atomic_json(path, mon.notification(daily, NOW))
+    assert mon.read_json(path, 131072)["body_html"].count("X" * 100) == 100
