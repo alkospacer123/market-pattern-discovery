@@ -611,13 +611,7 @@ def daily_event_id(now):
 
 
 def _daily_html(state, recent, displayed, active, suppressed, now, date,
-                notification_status, agent_status):
-    status = agent_status or {}
-    enabled = status.get("enabled")
-    receipt = status.get("receipt")
-    enabled_text = "UNKNOWN" if enabled is None else str(enabled).lower()
-    receipt_text = "UNKNOWN" if receipt is None else "present" if receipt else "absent"
-    agent_tone = "good" if enabled and receipt else "warn" if enabled else "muted"
+                notification_status):
     monitor = state["robots"].get(MONITOR, {}).get("assessment")
     monitor_id = state["robots"].get(MONITOR, {}).get("active_incident_id")
     monitor_incident = state["incidents"].get(monitor_id) if monitor_id else None
@@ -625,24 +619,19 @@ def _daily_html(state, recent, displayed, active, suppressed, now, date,
     content = [
         f'<div class="card"><div class="small">Control Center · 18:00 МСК</div>'
         f'<h1>Ежедневный отчёт · {_h(date)}</h1>'
-        f'<p class="small">Сформирован: {_h(_msk(now))}; детерминированный код, без участия ИИ.</p>'
+        f'<p class="small">Сформирован {_h(_msk(now))}</p>'
         '<table class="summary"><tr><th>События за 24 ч</th><th>Активные инциденты</th><th>Email DISABLED/OUTBOX_FULL</th></tr>'
         f'<tr><td>{len(recent)}</td><td>{len(active)}</td><td>{suppressed}</td></tr></table>'
         '<p class="small">00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.</p>'
         f'<p class="small">daily notification={_h(notification_status)}</p></div>',
-        '<div class="card"><h2>Мониторинг и диагностика</h2><table>',
+        '<div class="card"><h2>Мониторинг</h2><table>',
     ]
     if monitor:
-        content.append(f'<tr><th>Мониторинг</th><td>{_badge(monitor["kind"], monitor_tone)} '
+        content.append(f'<tr><th>Состояние</th><td>{_badge(monitor["kind"], monitor_tone)} '
                        f'<span class="code">{_h(monitor["code"])}</span></td></tr>')
     else:
-        content.append(f'<tr><th>Мониторинг</th><td>{_badge("НЕТ ДАННЫХ", "muted")}</td></tr>')
-    if status.get("retired"):
-        content.append('<tr><th>Диагностика</th><td>Python, без запуска ИИ</td></tr></table></div>')
-    else:
-        content.append(f'<tr><th>Агент</th><td>{_badge("agent_enabled=" + enabled_text, agent_tone)} '
-                       f'<span class="code">activation receipt={_h(receipt_text)}</span><br>'
-                       '<span class="small">Указано наличие receipt, не новая проверка активации.</span></td></tr></table></div>')
+        content.append(f'<tr><th>Состояние</th><td>{_badge("НЕТ ДАННЫХ", "muted")}</td></tr>')
+    content.append('</table></div>')
     content.append('<div class="card"><h2>Состояние роботов</h2><table>'
                    '<tr><th>Робот</th><th>Состояние / код</th><th>observed / heartbeat</th>'
                    '<th>Task / kill switch</th><th>Cycle</th></tr>')
@@ -681,7 +670,7 @@ def _daily_html(state, recent, displayed, active, suppressed, now, date,
         content.append('<table><tr><th>Время</th><th>Тип</th><th>Робот</th><th>Код</th><th>Email</th></tr>')
         for event in displayed:
             tone = "bad" if event["type"] == "ALERT" else "good" if event["type"] == "RECOVERY" else \
-                "warn" if event["type"] in ("SUPERSEDED", "AGENT_REQUEST") else "muted"
+                "warn" if event["type"] == "SUPERSEDED" else "muted"
             content.append(f'<tr><td>{_h(_msk(event["at"]))}</td><td>{_badge(event["type"], tone)}</td>'
                            f'<td>{_h(_ROBOT_LABELS.get(event["robot"], event["robot"]))}</td>'
                            f'<td class="code">{_h(event["kind"])}<br>{_h(event["code"])}</td>'
@@ -697,26 +686,20 @@ def daily_event(state, history, now, *, notification_status=None, agent_status=N
     state["daily_enqueued_date"] = date
     state["daily_delivery"] = None
     cutoff = now - timedelta(hours=24)
+    # Older callers may still pass agent_status. Do not expose it or count retired jobs.
     recent = [event for event in history
-              if event["type"] != "RECOVERY_OBSERVED" and parse_time(event["at"]) >= cutoff]
+              if event["type"] != "RECOVERY_OBSERVED" and not event["type"].startswith("AGENT_")
+              and parse_time(event["at"]) >= cutoff]
     active = [incident for incident in state["incidents"].values() if incident.get("active")]
     suppressed = (sum(event.get("notification_status") in ("DISABLED", "OUTBOX_FULL") for event in recent)
                   + int(notification_status in ("DISABLED", "OUTBOX_FULL")))
     displayed = recent[-MAX_DAILY_EVENTS:]
-    status = agent_status or {}
-    enabled = status.get("enabled")
-    receipt = status.get("receipt")
-    enabled_text = "UNKNOWN" if enabled is None else str(enabled).lower()
-    receipt_text = "UNKNOWN" if receipt is None else "present" if receipt else "absent"
     monitor = state["robots"].get(MONITOR, {}).get("assessment")
     monitor_text = f"{monitor['kind']} / {monitor['code']}" if monitor else "НЕТ ДАННЫХ"
     lines = [f"Control Center — ежедневный отчёт за {date} (18:00 МСК)", "",
              f"Сформирован: {_msk(now)}; событий за 24 ч: {len(recent)}; активных инцидентов: {len(active)}; email DISABLED/OUTBOX_FULL: {suppressed}",
-             "Отчёт сформирован детерминированным кодом, без участия ИИ.",
              "00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.",
-             f"Мониторинг: {monitor_text}",
-             "Диагностика средствами Python, без запуска ИИ" if status.get("retired") else
-             f"Агент: agent_enabled={enabled_text}; activation receipt={receipt_text}", ""]
+             f"Мониторинг: {monitor_text}", ""]
     for robot in ROBOTS:
         current = state["robots"].get(robot, {}).get("assessment")
         if not current:
@@ -747,7 +730,7 @@ def daily_event(state, history, now, *, notification_status=None, agent_status=N
               "body": "\n".join(lines) + "\n", "notification_status": notification_status}
     if include_html:
         result["body_html"] = _daily_html(state, recent, displayed, active, suppressed, now, date,
-                                         notification_status, agent_status)
+                                         notification_status)
     return result
 
 
