@@ -236,17 +236,29 @@ function identity-state{
     if(-not (Test-Path -LiteralPath $currentLauncher)){return 'MISSING'}
     $launcherState=installed-identity $launcherItem[0] $currentLauncher
     if($launcherState -notin @('OLD','NEW')){return 'MIXED'}
-    $old=$launcherState -ceq 'OLD';$new=$launcherState -ceq 'NEW'
-    foreach($item in @($release.files|Where-Object {$_.role -ceq 'DERIVED_BASE_PLUS_12'})){
-        $path=target 'v20_runtime' ([string]$item.source_path)
+    # Match the entire previous runtime. A shared module alone cannot prove coherence.
+    $previous=@()
+    if($launcherState -ceq 'OLD'){
+        $launcherBlob=raw-blob $currentLauncher
+        $previous=@($release.previous_runtime_sets|Where-Object {$_.launcher -ceq $launcherBlob})
+        if($previous.Count -ne 1){return 'MIXED'}
+    }
+    $modules=@($release.files|Where-Object {$_.role -ceq 'DERIVED_BASE_PLUS_12'})
+    need ($modules.Count -eq 2) 'PG10_2_RUNTIME_MANIFEST_INVALID'
+    foreach($item in $modules){
+        $path=target ([string]$item.install) ([string]$item.source_path)
         if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
         $actual=installed-identity $item $path
-        $old=$old -and $actual -in @('OLD','SHARED')
-        $new=$new -and $actual -in @('NEW','SHARED')
+        if($launcherState -ceq 'NEW'){
+            if($actual -notin @('NEW','SHARED')){return 'MIXED'}
+        }else{
+            if($actual -notin @('OLD','SHARED')){return 'MIXED'}
+            $moduleName=Split-Path $path -Leaf
+            $allowed=$previous[0].PSObject.Properties[$moduleName]
+            if($null -eq $allowed -or @($allowed.Value) -cnotcontains (raw-blob $path)){return 'MIXED'}
+        }
     }
-    if($new){return 'NEW'}
-    if($old){return 'OLD'}
-    return 'MIXED'
+    return $launcherState
 }
 function broker-flat-for-state([string]$state,[string]$transactionId){
     if($state -in @('OLD','NEW')){
@@ -275,6 +287,10 @@ function assert-restore-compatible($backup){
     $historyPresent=$false
     $archivesPresent=$false
     $private=Join-Path $cc 'data\private'
+    $requests=Join-Path $private 'cc07-requests'
+    if(Test-Path -LiteralPath $requests){
+        need (@(Get-ChildItem -LiteralPath $requests -Force -Filter '*.release.json').Count -eq 0) 'PG10_2_PENDING_CC_APPROVAL'
+    }
     foreach($folder in @((Join-Path $private 'cc07-requests'),(Join-Path $private 'cc07-release-history'))){
         if((Test-Path -LiteralPath $folder) -and @(Get-ChildItem -LiteralPath $folder -File).Count -gt 0){$historyPresent=$true}
     }
