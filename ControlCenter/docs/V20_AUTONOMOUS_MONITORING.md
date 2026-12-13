@@ -1,4 +1,25 @@
-# V20 Control Center — autonomous monitoring and engineering
+# Мониторинг V20 и почта без автоматического ИИ
+
+**12.12.2026 · CC-09 · SOURCE, до установки.** База `main` после #679 — `c7fc31b7b8c8c7a4f505b4077257c8d1d999f974`. По последнему выводу владельца на Intel установлен #675. Почта включена, автоматический агент выключен. Свежего подтверждения LIVE нет.
+
+## Рабочий режим CC-09
+
+Монитор читает экспорт V20 и журнал CC-07. Сохраняется действующее окно с 07:07 до 23:37 МСК в минуты 07 и 37, ежедневная сводка с 18:00. Ночной перерыв ограничивает полноту наблюдения. При непрерывном инциденте опрос обновляет состояние без повторного ALERT. Новое независимое событие обрабатывается без суточной квоты.
+
+- При свежем снимке Ready и ARMED первая проверка сообщает TASK_READY, даже если последний рабочий цикл старый. Приоритет имеет факт остановки задачи. Отсутствие локальных сведений о позиции ничего не говорит об отсутствии позиции у брокера.
+- Для ПАУЗЫ и СБРОСА используется результат завершённой команды нужного робота между наблюдениями. Подтверждённая Ready и HALTED после сброса обозначается STOPPED. При закрытии инцидента с HALTED письмо явно указывает, что новые входы запрещены. Защитная ошибка HALT остаётся тревогой даже при плановой паузе. Учитываются новые защитные HALT в доступных событиях после предыдущего наблюдения, даже если последний цикл уже обычный HALTED. Если между двумя снимками HALTED последней подтверждённой командой был СТАРТ, монитор сообщает о неожиданной остановке.
+- Для обслуживания через прямой V20 stop вне панели предусмотрена передача точного успешного вывода в `v20_monitor.py --confirm-planned-stop all|shallow|obv|inside` через stdin. Это разовая отметка оператора, сама торговую команду не выполняет. Нужен предшествующий ARMED и следующее обычное наблюдение HALTED_NO_NEW_ENTRIES в пределах 40 минут с каждой стороны отметки. При отсутствии доказательств монитор не угадывает причину остановки. Для кнопки ПАУЗА этот шаг не нужен. Пропуск опроса из-за ошибки экспорта сохраняет разовую отметку до наблюдения без продления 40 минут.
+- При обнаружении аварии Python формирует текстовое и HTML-письмо с кодом, временем, состоянием и заданием для человека. Первопричина может быть неизвестна. Сохраняются журнал, очередь писем и уведомления о восстановлении. Полноту архивных данных за интервал пока не обещаем.
+
+## Что исключено
+
+Штатный опрос не читает и не меняет очередь Diagnostics, не создаёт AGENT_REQUEST, не запускает задачу и не проверяет доступность Kimi. Старое значение `agent_enabled=true` не включает этот путь. Вход `engineering_agent.py` завершает работу с `CC09_AUTOMATIC_DIAGNOSTICS_RETIRED` без чтения очереди. Существующие вспомогательные функции, инструменты и материалы старого агента сохранены для совместимости и истории. Прежнюю активацию не выполнять. Задачи Windows, ручной профиль alkos и Remote Control не изменяются.
+
+---
+
+## Архив автоматического агента до CC-09
+
+> Исторический раздел. Прежние схемы управления, включение агента и инструкции по установке не применяются к CC-09. Даты и результаты относятся к указанным версиям.
 
 **10.12.2026 — #665 D2 MERGED / INSTALLED / PHYSICAL 11/11 PASS / AGENT_ACTIVATION_PASS.** Accepted source `1386ea28b9509bf806bd1534601e5ce76d86f96c`, merge `89b95686d4d587cf3754a337d04490dd94a8e681`. Installed worker and runbook read the incident from its actual cwd; the repository is `source/` and its root instructions are `source/AGENTS.md`. After `cd source`, paths are repository-root-relative. The runbook uses the host-recorded upstream MAIN only, without re-resolving moving MAIN or autonomous GitHub operations; applicable COC checks, including fresh-context where prescribed, remain mandatory. Dynamic prompt suffix retains only incident facts. The canonical `recovery/kimi/KIMI_CODE_GLOBAL_AGENTS.md` is deployed byte-identically at `C:\Control Center\data\engineering\home\kimi\AGENTS.md`; `KIMI_CODE_HOME` points to that directory. Global file identity and routing are confirmed, but actual model compliance with global rules is not separately proven by file-copy smoke. Owner terminal confirms stock verifier exit 0 / approved=true at 15:11:11 MSK, all eleven checks, then `email_enabled=true`, `agent_enabled=true`. No other installed components, ACL or permanent Tasks changed. See [STATUS](../STATUS.md) and [JOURNAL](../JOURNAL.md) for hashes, backup and evidence; natural post-#665 incident acceptance is pending.
 
@@ -170,4 +191,3 @@ The existing deterministic monitor package now includes `panel/deployment/v20_li
 - D2 prompt construction starts from the actual incident cwd, resolves root instructions as `source/AGENTS.md`, switches to repository-root-relative paths after `cd source`, retains the fixed upstream MAIN without autonomous re-resolution, and checks production/GitHub prohibitions and fresh-context/COC readiness without a duplicated `Never merge` suffix.
 
 Physical readiness for the current host_nonadmin agent is 11/11 PASS (#665, owner terminal, 10.12.2026); activation is confirmed. Earlier AppContainer results remain historical. Natural post-#665 incident-to-PR behavior and actual instruction compliance have not yet been observed. See [STATUS](../STATUS.md)/[JOURNAL](../JOURNAL.md); Merge, installation and activation require separate owner approval.
-

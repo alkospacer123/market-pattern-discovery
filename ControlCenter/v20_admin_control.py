@@ -17,9 +17,9 @@ import secrets
 import subprocess
 
 ROBOTS = ("v20-shallow", "v20-obv", "v20-inside")
-ACTIONS = ("start", "pause", "stop", "restart", "recover")
+ACTIONS = ("start", "pause", "reset", "stop", "restart", "recover")
 OPERATOR = Path(r"C:\Control Center\cc07-operator\cc07-v20-operator.ps1")
-OPERATOR_BLOB = "e069aa88bb7e32df10453db494773169ededf075"
+OPERATOR_BLOB = "7cbd99346c1064aadc99f587a72cf3b36e8a233f"
 RELEASE = Path(r"C:\Control Center\data\private\cc07-v20-release.json")
 GATEWAY_POLICY = Path(r"C:\Control Center\data\private\cc07-gateway-policy.json")
 HEX = re.compile(r"[a-f0-9]{32}\Z")
@@ -101,56 +101,79 @@ def _request_events(request_id):
     return events
 
 
-def _release_request():
-    if not RELEASE.exists():
-        return None
-    if RELEASE.is_symlink() or RELEASE.stat().st_size > 1024:
+def _approval_path(request_id):
+    return _request_file(request_id).with_suffix(".release.json")
+
+
+def _release_request(path=None):
+    path = path or RELEASE
+    if path.is_symlink():
         raise ValueError("CC07_RELEASE_RECOVERY_INVALID")
-    row = json.loads(RELEASE.read_text(encoding="ascii"))
+    if not path.exists():
+        return None
+    if path.stat().st_size > 1024:
+        raise ValueError("CC07_RELEASE_RECOVERY_INVALID")
+    row = json.loads(path.read_text(encoding="ascii"))
     request_id = row.get("request_id") if type(row) is dict else None
     if type(request_id) is not str or not HEX.fullmatch(request_id):
         raise ValueError("CC07_RELEASE_RECOVERY_INVALID")
     return row
 
 
-def recovery_status():
-    """Durable crash follow-up; never repeats or clears the original command."""
-    pending = []
-    release = _release_request()
-    release_id = release.get("request_id") if release is not None else None
+def _pending(robot=None):
+    """Old CC-07 approvals and new individual approvals share the existing journal."""
     folder = _private_folder("cc07-requests")
-    for path in sorted(folder.glob("*.jsonl")):
-        request_id = path.name[:-6]
-        if not HEX.fullmatch(request_id):
-            raise ValueError("CC07_REQUEST_JOURNAL_NAME_INVALID")
-        events = _request_events(request_id)
-        if not events or any(row["phase"] == "resolved" for row in events):
+    approvals = {}
+    for path in [RELEASE, *folder.glob("*.release.json")]:
+        row = _release_request(path)
+        if row is None:
             continue
-        finished = [row for row in events if row["phase"] == "finished"]
-        decision = finished[-1].get("decision") if finished else None
-        known = decision in {"EXECUTED", "ALREADY_HALTED", "REFUSED_PREFLIGHT"}
-        if not known or release_id == request_id:
-            pending.append((request_id, decision or "INTERRUPTED"))
-    if release_id is not None and all(request_id != release_id for request_id, _ in pending):
-        events = _request_events(release_id)
-        if not any(row["phase"] == "resolved" for row in events):
-            pending.append((release_id, "RELEASE_RECOVERY_REQUIRED"))
-    if not pending:
+        key = row["request_id"]
+        if key in approvals or path not in (RELEASE, _approval_path(key)):
+            raise ValueError("CC07_RELEASE_RECOVERY_INVALID")
+        approvals[key] = row
+    ids = {p.stem for p in folder.glob("*.jsonl")} | approvals.keys()
+    for key in sorted(ids):
+        events = _request_events(key)
+        approval = approvals.get(key)
+        finished = next((e.get("decision") for e in reversed(events) if e["phase"] == "finished"), None)
+        if not approval and (any(e["phase"] == "resolved" for e in events)
+                             or finished in {"EXECUTED", "ALREADY_HALTED", "REFUSED_PREFLIGHT"}):
+            continue
+        prepared = next((e for e in events if e["phase"] == "prepared"), None) or approval or {}
+        owner, action = prepared.get("robot"), prepared.get("action")
+        if approval and (approval.get("robot"), approval.get("action")) != (owner, action):
+            raise ValueError("CC07_RELEASE_RECOVERY_MISMATCH")
+        # Never route a damaged or unidentified release to an arbitrary robot.
+        if owner in ROBOTS and robot is not None and owner != robot:
+            continue
+        phase = finished or ("INTERRUPTED" if events else "RELEASE_RECOVERY_REQUIRED")
+        yield {"request_id": key, "phase": phase, "robot": owner, "action": action,
+               "uncertain": (not events or any(e["phase"] == "dispatched" for e in events))
+                            and finished not in ("EXECUTED", "ALREADY_HALTED", "REFUSED_PREFLIGHT")}
+
+
+def recovery_status(robot=None):
+    """Without a robot the installer still checks the entire fleet."""
+    first = next(_pending(robot), None)
+    if first is None:
         return {"decision": "RECOVERY_CLEAR"}
-    request_id, phase = sorted(pending)[0]
-    return {"decision": "RECOVERY_REQUIRED", "request_id": request_id, "phase": phase}
+    return {"decision": "RECOVERY_REQUIRED", "request_id": first["request_id"], "phase": first["phase"]}
 
 
 def _archive_release(request_id):
-    release = _release_request()
-    if release is None:
-        return
-    if release["request_id"] != request_id:
+    source = _approval_path(request_id)
+    if not source.exists():
+        source = RELEASE
+        legacy = _release_request()
+        if not legacy or legacy["request_id"] != request_id:
+            return
+    if _release_request(source)["request_id"] != request_id:
         raise ValueError("CC07_RELEASE_RECOVERY_ID_MISMATCH")
     destination = _private_folder("cc07-release-history") / (request_id + ".json")
     if destination.exists() or destination.is_symlink():
         raise ValueError("CC07_RELEASE_HISTORY_EXISTS")
-    os.rename(RELEASE, destination)
+    os.rename(source, destination)
 
 
 def resolve_recovery(request_id, typed):
@@ -165,7 +188,7 @@ def resolve_recovery(request_id, typed):
         return {"decision": "ALREADY_RESOLVED", "request_id": request_id}
     if status.get("request_id") != request_id:
         return {"decision": "REFUSED_RECOVERY_ORDER", "request_id": request_id}
-    release = _release_request()
+    release = _release_request(_approval_path(request_id)) or _release_request()
     events = _request_events(request_id)
     prepared = next((row for row in events if row["phase"] == "prepared"), None)
     if prepared is None and type(release) is dict and release.get("request_id") == request_id:
@@ -283,7 +306,8 @@ def _set_release_owner(path):
             kernel.LocalFree(sid)
 
 
-def _release(robot, action, request_id, actor_sid):
+def _release(robot, action, request_id, actor_sid, *, reconcile=False):
+    path = _approval_path(request_id)
     if not RELEASE.parent.is_dir() or RELEASE.parent.is_symlink():
         raise ValueError("CC07_PRIVATE_UNAVAILABLE")
     now = datetime.now(timezone.utc)
@@ -293,19 +317,21 @@ def _release(robot, action, request_id, actor_sid):
         "actor_sid": actor_sid, "issued_utc": now.isoformat(),
         "expires_utc": (now + timedelta(seconds=90)).isoformat(),
     }
+    if reconcile:
+        row["reconcile"] = True
     data = (json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
     if len(data) > 1024:
         raise ValueError("CC07_RELEASE_SIZE")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    fd = os.open(RELEASE, flags, 0o600)
+    fd = os.open(path, flags, 0o600)
     try:
         with os.fdopen(fd, "wb") as out:
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
-        _set_release_owner(str(RELEASE))
+        _set_release_owner(str(path))
     except BaseException:
-        RELEASE.unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
         raise
 
 
@@ -319,14 +345,25 @@ def submit(robot, action, typed):
         return {"decision": "REFUSED_CONFIRMATION"}
     if not admin_ready():
         return {"decision": "REFUSED_ADMIN_OPERATOR_NOT_READY"}
+    from cc.v20_file_gate import file_gate
     try:
-        pending = recovery_status()
+        # Cover the interval before the child takes the controller mutex as well.
+        with file_gate(RELEASE.parent / "cc09-submit.lock") as acquired:
+            if not acquired:
+                return {"decision": "BUSY"}
+            pending = list(_pending(robot))
+            if pending and (action != "reset" or any(
+                    r["robot"] != robot or r["action"] not in ACTIONS for r in pending)):
+                return {"decision": "RECOVERY_REQUIRED", "phase": pending[0]["phase"],
+                        "request_id": pending[0]["request_id"]}
+            return _dispatch(robot, action, typed, pending)
     except (OSError, ValueError, TypeError, KeyError):
         return {"decision": "RECOVERY_REQUIRED", "phase": "DURABLE_STATE_UNTRUSTED"}
-    if pending["decision"] != "RECOVERY_CLEAR":
-        return pending
+
+
+def _dispatch(robot, action, typed, pending):
     request_id = secrets.token_hex(16)
-    if not HEX.fullmatch(request_id):
+    if not HEX.fullmatch(request_id) or _request_file(request_id).exists() or _approval_path(request_id).exists():
         return {"decision": "REFUSED_REQUEST_ID"}
     release_created = False
     dispatched = False
@@ -334,7 +371,8 @@ def submit(robot, action, typed):
     try:
         _request_event(request_id, "prepared", robot=robot, action=action)
         if action != "pause":
-            _release(robot, action, request_id, _actor_sid())
+            _release(robot, action, request_id, _actor_sid(),
+                     reconcile=any(r["uncertain"] for r in pending))
             release_created = True
             _request_event(request_id, "release_created", robot=robot, action=action)
         args = ["powershell.exe", "-noprofile", "-executionpolicy", "bypass",
@@ -347,25 +385,38 @@ def submit(robot, action, typed):
             text=True, capture_output=True, timeout=180, check=False,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if result.returncode == 0:
-            if "cc07_result=verified_" + action in result.stdout.splitlines():
-                outcome = {"decision": "EXECUTED", "request_id": request_id}
-            elif (action == "pause"
-                    and "cc07_result=already_halted_no_change" in result.stdout.splitlines()):
-                outcome = {"decision": "ALREADY_HALTED", "request_id": request_id}
-        if (outcome["decision"] == "FAILED_UNKNOWN" and action == "recover"
-                and result.returncode != 0):
-            stderr = getattr(result, "stderr", "") or ""
-            if isinstance(stderr, str):
-                for code in RECOVER_PREFLIGHT_CODES:
-                    if code in stderr:
-                        outcome = {"decision": "REFUSED_PREFLIGHT",
-                                   "code": code, "request_id": request_id}
-                        break
+        lines = result.stdout.splitlines()
+        markers = [line for line in lines if line.startswith("cc07_result=")]
+        if result.returncode == 0 and markers == ["cc07_result=verified_" + action]:
+            if action == "reset":
+                states = [line for line in lines if line.startswith("cc09_state=")]
+                if states in (["cc09_state=READY_HALTED"], ["cc09_state=RUNNING_HALTED"]):
+                    outcome.update(decision="EXECUTED", state=states[0].split("=")[1])
+            else:
+                outcome["decision"] = "EXECUTED"
+        elif (result.returncode == 0 and action == "pause"
+              and markers == ["cc07_result=already_halted_no_change"]):
+            outcome["decision"] = "ALREADY_HALTED"
+        elif result.returncode == 3 and not markers:
+            # Only the pinned controller emits this nonce-bound marker BEFORE its first write.
+            prefix = "cc09_refused=" + request_id + ":"
+            refusals = [line[len(prefix):] for line in lines if line.startswith(prefix)]
+            if len(refusals) == 1 and re.fullmatch("cc07_[a-z0-9_]+", refusals[0]):
+                outcome.update(decision="REFUSED_PREFLIGHT", code=refusals[0])
+        elif action == "recover" and result.returncode != 0 and not markers:
+            code = (getattr(result, "stderr", "") or "").strip()
+            if code in RECOVER_PREFLIGHT_CODES:
+                outcome.update(decision="REFUSED_PREFLIGHT", code=code)
     except (OSError, ValueError, subprocess.SubprocessError):
         outcome = {"decision": "FAILED_UNKNOWN" if dispatched else "REFUSED_PREFLIGHT",
                    "request_id": request_id}
     try:
+        if action == "reset" and outcome["decision"] == "EXECUTED":
+            for previous in pending:
+                old_id = previous["request_id"]
+                _archive_release(old_id)
+                _request_event(old_id, "resolved", robot=robot, action=previous["action"],
+                               resolution="VERIFIED_HALTED_NO_RETRY", reset_id=request_id)
         _request_event(request_id, "finished", robot=robot, action=action,
                        decision=outcome["decision"])
         if release_created and outcome["decision"] != "FAILED_UNKNOWN":

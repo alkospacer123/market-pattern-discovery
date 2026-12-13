@@ -152,7 +152,7 @@ def prune_incidents(state, keep=128):
         state["incidents"].pop(incident["incident_id"], None)
 
 
-def reconcile_state(state, outbox_root, requests_root):
+def reconcile_state(state, outbox_root, requests_root=None):
     outbox_root = Path(outbox_root)
     daily_date = state.get("daily_enqueued_date")
     if daily_date and state.get("daily_delivery") not in ("DISABLED", "OUTBOX_FULL"):
@@ -162,8 +162,8 @@ def reconcile_state(state, outbox_root, requests_root):
             previous = parse_time(daily_date + "T00:00:00+00:00").date() - timedelta(days=1)
             state["daily_enqueued_date"] = previous.isoformat()
     for incident in state["incidents"].values():
-        request_path = Path(requests_root) / (incident["incident_id"] + ".json")
-        if (not incident.get("active") and incident.get("agent_requested")
+        request_path = Path(requests_root) / (incident["incident_id"] + ".json") if requests_root else None
+        if (request_path and not incident.get("active") and incident.get("agent_requested")
                 and request_path.exists()
                 and read_json(request_path, 131072).get("status") in ("QUEUED", "RUNNING", "COMPLETED")):
             cancel_agent_request(requests_root, incident["incident_id"])
@@ -172,7 +172,7 @@ def reconcile_state(state, outbox_root, requests_root):
             if not any((outbox_root.parent / folder / name).exists()
                        for folder in ("outbox", "sent", "unknown", "failed")):
                 incident["alerted"] = False
-        if incident.get("agent_requested") and not (Path(requests_root) /
+        if requests_root and incident.get("agent_requested") and not (Path(requests_root) /
                 (incident["incident_id"] + ".json")).exists():
             incident["agent_requested"] = False
     prune_incidents(state)
@@ -225,42 +225,102 @@ def evidence(robot, report, now):
             "assessment_at": utc_text(now)}
 
 
-def assessment(robot, kind, code, report, now, *, healthy=False, alert_after=2, agent_after=2):
+def assessment(robot, kind, code, report, now, *, healthy=False, alert_after=2):
     result = evidence(robot, report, now)
-    result.update(kind=kind, code=code, healthy=healthy, alert_after=alert_after, agent_after=agent_after)
+    result.update(kind=kind, code=code, healthy=healthy, alert_after=alert_after)
     return result
 
 
-def assess_report(robot, report, now, previous=None, control_events=()):
+STOP_CONFIRM_TTL = timedelta(minutes=40)
+
+
+def ordinary_stop(report, now):
+    if (not confirmed_halted(report, now) or report["engine_state"] != "HALTED"
+            or report["status"] != "HALTED" or report["last_error_code"] != "NONE"):
+        return False
+    last = report["events"][-1]
+    return (last["result"] == "HALTED" and last["code"] == "HALTED_NO_NEW_ENTRIES"
+            and not any(item["result"] == "FAULT" for item in report["events"]))
+
+
+def matches_operator_stop(previous, report, now, confirmation):
+    if not confirmation or not previous or previous.get("kill_switch") != "ARMED":
+        return False
+    try:
+        at = parse_time(confirmation)
+        return (ordinary_stop(report, now)
+                and at - STOP_CONFIRM_TTL <= parse_time(previous["assessment_at"]) < at
+                and at <= report["heartbeat_at"] <= report["observed_at"] <= now <= at + STOP_CONFIRM_TTL)
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return False
+
+
+def _last_control(robot, control_events, previous, report):
+    observed = report.get("observed_at")
+    if not observed:
+        return None
+    lower = previous.get("observed_at") if previous else None
+    matching = []
+    for row in control_events:
+        if row.get("robot") != robot.lower().replace("_", "-") or row.get("phase") != "finished":
+            continue
+        at = parse_time(row["utc"])
+        if (not lower or parse_time(lower) < at) and at <= observed:
+            matching.append((at, row["result"]))
+    return max(matching, default=(None, None))[1]
+
+
+def assess_report(robot, report, now, previous=None, control_events=(), stop_confirmation=None):
     if report.get("reason") != "LOCAL_REPORT":
         return assessment(robot, "SOURCE", report.get("reason", "SOURCE_UNAVAILABLE"),
                           report, now)
     last = report.get("events", ())[-1:]
     latest = last[0] if last else None
     pulse = heartbeat_health(report, now)
+    control = _last_control(robot, control_events, previous, report)
     if confirmed_halted(report, now):
-        was_armed = previous and previous.get("kill_switch") == "ARMED"
-        expected = False
-        if was_armed:
-            before = parse_time(previous["observed_at"]) - timedelta(seconds=5)
-            after = report["observed_at"] + timedelta(seconds=60)
-            expected = any(event.get("robot") == robot.lower().replace("_", "-")
-                           and event.get("phase") == "finished"
-                           and event.get("result") == "verified_pause"
-                           and before <= parse_time(event["utc"]) <= after
-                           for event in control_events)
-        if (was_armed and not expected) or previous and previous.get("kind") == "HALTED_UNEXPECTED":
-            return assessment(robot, "HALTED_UNEXPECTED", "UNEXPECTED_HALTED",
-                              report, now, alert_after=1, agent_after=1)
+        # A protective fault always takes priority over an operator event.
+        if latest["result"] == "FAULT":
+            return assessment(robot, "HALTED_UNEXPECTED", latest["code"], report, now, alert_after=1)
+        # A protective HALT can be followed by ordinary halted cycles before polling.
+        # Only use evidence newer than the last observation, never replay old faults.
+        lower = previous.get("observed_at") if previous else None
+        if lower:
+            since = parse_time(lower)
+            for item in reversed(report["events"]):
+                if (item["result"] == "FAULT" and item["code"].startswith("HALT_")
+                        and since < item["at"] <= report["observed_at"]):
+                    return assessment(robot, "HALTED_UNEXPECTED", item["code"], report, now, alert_after=1)
+        if not control and matches_operator_stop(previous, report, now, stop_confirmation):
+            return assessment(robot, "HALTED", "HALTED_NO_NEW_ENTRIES", report, now,
+                              healthy=True) | {"operator_stop_at": stop_confirmation}
+        # A successful START can fall entirely between two HALTED observations.
+        was_armed = control == "verified_start" or previous and previous.get("kill_switch") == "ARMED"
+        continuing = previous and previous.get("kind") == "HALTED_UNEXPECTED"
+        expected = control in ("verified_pause", "verified_reset_running_halted")
+        if (was_armed or continuing) and not expected:
+            code = previous["code"] if continuing else "UNEXPECTED_HALTED"
+            return assessment(robot, "HALTED_UNEXPECTED", code, report, now, alert_after=1)
         return assessment(robot, "HALTED", "HALTED_NO_NEW_ENTRIES", report, now, healthy=True)
+    # A fresh observation of a stopped task can contain a legitimately old cycle.
+    if (report.get("task_state") == "READY" and report.get("kill_switch") == "HALTED"
+            and report.get("status") not in ("STALE", "FAULT")
+            and not (latest and latest["result"] == "FAULT")
+            and report.get("last_error_code") == "NONE"
+            and (control in ("verified_reset_ready_halted", "verified_stop")
+                 or not control and previous and previous.get("kind") == "STOPPED")):
+        return assessment(robot, "STOPPED", "OPERATOR_HALTED", report, now, healthy=True)
+    if (report.get("status") != "STALE" and report.get("task_state") == "READY"
+            and report.get("kill_switch") == "ARMED"):
+        return assessment(robot, "TASK", "TASK_READY", report, now, alert_after=1)
     if report.get("status") == "FAULT" or latest and latest["result"] == "FAULT":
         code = report.get("last_error_code")
         if code in (None, "NONE", "UNKNOWN") and latest:
             code = latest["code"]
         return assessment(robot, "FAULT", code or report.get("status_reason", "FAULT"),
-                          report, now, alert_after=2, agent_after=2)
+                          report, now, alert_after=2)
     if report.get("status") == "STALE" or pulse == "STALE":
-        return assessment(robot, "HEARTBEAT", report.get("status_reason", "STALE_LOCAL_REPORT"),
+        return assessment(robot, "HEARTBEAT", "STALE_LOCAL_REPORT",
                           report, now)
     if report.get("task_state") != "RUNNING" and report.get("kill_switch") == "ARMED":
         return assessment(robot, "TASK", "TASK_" + report.get("task_state", "UNKNOWN"),
@@ -351,12 +411,6 @@ def process_assessment(state, current, now):
                        "robot": robot, "incident_id": incident["incident_id"],
                        "kind": incident["kind"], "code": incident["code"], "at": utc_text(now),
                        "evidence": current})
-    if incident["count"] >= current.get("agent_after", 2) and not incident["agent_requested"]:
-        incident["agent_requested"] = True
-        events.append({"event_id": "agent:" + incident["incident_id"], "type": "AGENT_REQUEST",
-                       "robot": robot, "incident_id": incident["incident_id"],
-                       "kind": incident["kind"], "code": incident["code"], "at": utc_text(now),
-                       "evidence": current})
     robots[robot] = {"assessment": current, "active_incident_id": incident["incident_id"]}
     return events
 
@@ -370,8 +424,15 @@ def process_cycle(state, reports, now, *, refresh_error=None, control_events=())
         for robot in ROBOTS:
             if robot not in reports:
                 continue
-            previous = state["robots"].get(robot, {}).get("assessment")
-            current = assess_report(robot, reports[robot], now, previous, control_events)
+            # process_assessment replaces this row on observation. An unavailable
+            # export must not consume a one-shot confirmation or extend its TTL.
+            row = state["robots"].get(robot, {})
+            current = assess_report(robot, reports[robot], now, row.get("assessment"),
+                                    control_events, row.get("operator_stop_at"))
+            if current.get("operator_stop_at"):
+                events.append({"event_id": "planned:" + robot + ":" + current["operator_stop_at"],
+                               "type": "PLANNED_STOP", "robot": robot, "kind": current["kind"],
+                               "code": current["code"], "at": utc_text(now), "evidence": current})
             events.extend(process_assessment(state, current, now))
     # Capture only assessments from this cycle. Missing or failed reports are
     # explicitly unknown; never substitute a stale previous assessment.
@@ -379,7 +440,7 @@ def process_cycle(state, reports, now, *, refresh_error=None, control_events=())
                      if not refresh_error and robot in reports else None)
              for robot in ROBOTS}
     for event in events:
-        if event["type"] == "AGENT_REQUEST":
+        if event["type"] == "ALERT":
             event["fleet_context"] = fleet
     return events
 
@@ -431,7 +492,13 @@ def _email_page(title, content):
             f"<div class=\"container\">{content}</div></body></html>")
 
 
+def _closed_halted(event):
+    return event["type"] == "RECOVERY" and event["evidence"].get("kill_switch") == "HALTED"
+
+
 def _incident_title(event):
+    if _closed_halted(event):
+        return "ТРЕВОГА ЗАКРЫТА · HALTED · НОВЫЕ ВХОДЫ ЗАПРЕЩЕНЫ"
     return "ВОССТАНОВЛЕНИЕ" if event["type"] == "RECOVERY" else \
         "ИНЦИДЕНТ ЗАМЕНЁН" if event["type"] == "SUPERSEDED" else "АВАРИЯ"
 
@@ -444,15 +511,27 @@ def _assessment_tone(current, incident=None):
             and incident.get("code") == current.get("code")):
         return "bad"
     if current.get("healthy") is True:
-        return "muted" if current.get("kind") == "HALTED" else "good"
+        return "muted" if current.get("kind") in ("HALTED", "STOPPED") else "good"
     if current.get("kind") in ("UNKNOWN", "SOURCE") and not incident:
         return "muted"
     return "warn"
 
 
+def _investigation(event):
+    ev = event.get("evidence") or {}
+    return (f"Разбери инцидент {event['incident_id']} у {event['robot']} от {_msk(event['at'])}. "
+            f"CC зафиксировал {event['kind']} / {event['code']}. "
+            f"Task и переключатель — {ev.get('task_state') or 'UNKNOWN'} / {ev.get('kill_switch') or 'UNKNOWN'}. "
+            f"Последний heartbeat — {_msk(ev.get('heartbeat_at'))}. "
+            "Причина не установлена. Сопоставь журнал команд, циклы и ошибки за этот период. "
+            "Отдели подтверждённые факты от версий, укажи пробелы в данных и предложи проверяемое решение. "
+            "Только анализ, без управления роботами и установки.")
+
+
 def _incident_html(event):
     title = _incident_title(event)
-    tone = "good" if event["type"] == "RECOVERY" else "warn" if event["type"] == "SUPERSEDED" else "bad"
+    tone = "warn" if _closed_halted(event) or event["type"] == "SUPERSEDED" else (
+        "good" if event["type"] == "RECOVERY" else "bad")
     evidence = event.get("evidence") or {}
     robot = event["robot"]
     label = _ROBOT_LABELS.get(robot, robot)
@@ -484,6 +563,9 @@ def _incident_html(event):
             content.append(f'<tr><td>{_h(_msk(item.get("at")))}</td><td>{_h(item.get("cycle"))}</td>'
                            f'<td>{_h(item.get("result"))}</td><td class="code">{_h(item.get("code"))}</td></tr>')
         content.append("</table></div>")
+    if event["type"] == "ALERT":
+        content.append('<div class="card"><h2>Задание для профильного чата</h2>'
+                       f'<p>{_h(_investigation(event))}</p></div>')
     content.append('<div class="card small">Локальное наблюдение V20/CC, не подтверждение FINAM FLAT, '
                    "заявок или SLTP.<br>Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось.</div>")
     return _email_page(f"{title} · {label}", "".join(content))
@@ -502,8 +584,12 @@ def incident_mail(event):
              f"Цикл: {evidence.get('cycle')} · последний код: {evidence.get('last_error_code')}", "",
              "Это локальное наблюдение V20/CC, не подтверждение FINAM FLAT, заявок или SLTP.",
              "Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось."]
-    return ("CC RECOVERY" if event["type"] == "RECOVERY" else "CC INCIDENT" if event["type"] == "SUPERSEDED" else "CC ALERT") + \
-        f" {robot} {event['code']}", "\n".join(lines) + "\n"
+    if event["type"] == "ALERT":
+        lines.extend(["", "Задание для профильного чата", _investigation(event)])
+    label = {"RECOVERY": "CC RECOVERY", "SUPERSEDED": "CC INCIDENT"}.get(event["type"], "CC ALERT")
+    if _closed_halted(event):
+        label = "CC HALTED"
+    return f"{label} {robot} {event['code']}", "\n".join(lines) + "\n"
 
 
 def _daily_slot(now):
@@ -544,16 +630,19 @@ def _daily_html(state, recent, displayed, active, suppressed, now, date,
         f'<tr><td>{len(recent)}</td><td>{len(active)}</td><td>{suppressed}</td></tr></table>'
         '<p class="small">00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.</p>'
         f'<p class="small">daily notification={_h(notification_status)}</p></div>',
-        '<div class="card"><h2>Мониторинг и агент</h2><table>',
+        '<div class="card"><h2>Мониторинг и диагностика</h2><table>',
     ]
     if monitor:
         content.append(f'<tr><th>Мониторинг</th><td>{_badge(monitor["kind"], monitor_tone)} '
                        f'<span class="code">{_h(monitor["code"])}</span></td></tr>')
     else:
         content.append(f'<tr><th>Мониторинг</th><td>{_badge("НЕТ ДАННЫХ", "muted")}</td></tr>')
-    content.append(f'<tr><th>Агент</th><td>{_badge("agent_enabled=" + enabled_text, agent_tone)} '
-                   f'<span class="code">activation receipt={_h(receipt_text)}</span><br>'
-                   '<span class="small">Указано наличие receipt, не новая проверка активации.</span></td></tr></table></div>')
+    if status.get("retired"):
+        content.append('<tr><th>Диагностика</th><td>Python, без запуска ИИ</td></tr></table></div>')
+    else:
+        content.append(f'<tr><th>Агент</th><td>{_badge("agent_enabled=" + enabled_text, agent_tone)} '
+                       f'<span class="code">activation receipt={_h(receipt_text)}</span><br>'
+                       '<span class="small">Указано наличие receipt, не новая проверка активации.</span></td></tr></table></div>')
     content.append('<div class="card"><h2>Состояние роботов</h2><table>'
                    '<tr><th>Робот</th><th>Состояние / код</th><th>observed / heartbeat</th>'
                    '<th>Task / kill switch</th><th>Cycle</th></tr>')
@@ -626,6 +715,7 @@ def daily_event(state, history, now, *, notification_status=None, agent_status=N
              "Отчёт сформирован детерминированным кодом, без участия ИИ.",
              "00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.",
              f"Мониторинг: {monitor_text}",
+             "Диагностика средствами Python, без запуска ИИ" if status.get("retired") else
              f"Агент: agent_enabled={enabled_text}; activation receipt={receipt_text}", ""]
     for robot in ROBOTS:
         current = state["robots"].get(robot, {}).get("assessment")
@@ -744,11 +834,12 @@ def read_control_events(path, tail_bytes=65536):
         try:
             row = json.loads(line, object_pairs_hook=_pairs)
             if (row.get("schema") == "cc.v20.audit.v1" and row.get("phase") == "finished"
-                    and row.get("result") in ("verified_pause", "verified_stop")
+                    and row.get("result") in ("verified_pause", "verified_stop", "verified_start",
+                                              "verified_reset_ready_halted", "verified_reset_running_halted")
                     and row.get("robot") in ("v20-shallow", "v20-obv", "v20-inside")):
                 parse_time(row["utc"])
                 result.append(row)
-        except (ValueError, UnicodeError, AttributeError):
+        except (ValueError, UnicodeError, AttributeError, KeyError, TypeError):
             continue
     return result
 

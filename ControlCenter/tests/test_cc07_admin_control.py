@@ -19,7 +19,7 @@ def test_intel_only_and_stock_operator_pin():
     source = Path(__file__).resolve().parents[1] / "v20_admin_control.py"
     text = source.read_text(encoding="utf-8")
     for marker in ("URIU-PC", "IsUserAnAdmin", "cc07-v20-operator.ps1",
-                   "e069aa88bb7e32df10453db494773169ededf075",
+                   "7cbd99346c1064aadc99f587a72cf3b36e8a233f",
                    "cc07-gateway-policy.json", "powershell.exe",
                    "cc.v20.release.v1", "O_EXCL", "CC07_RELEASE_SIZE",
                    "cc.v20.command-journal.v1", "RECOVERY_REQUIRED", "resolve_recovery",
@@ -81,12 +81,12 @@ def test_start_release_matches_exact_action_and_is_removed(tmp_path, monkeypatch
     monkeypatch.setattr(admin.secrets, "token_hex", lambda n: "b" * 32)
     saved = []
     def fake_run(args, **kwargs):
-        saved.append(json.loads(release.read_text(encoding="utf-8")))
+        saved.append(json.loads(admin._approval_path(args[-1]).read_text(encoding="utf-8")))
         return SimpleNamespace(returncode=0, stdout="cc07_result=verified_start\n")
     monkeypatch.setattr(admin.subprocess, "run", fake_run)
     result = admin.submit("v20-shallow", "start", "cc07 start v20-shallow")
     assert result["decision"] == "EXECUTED"
-    assert not release.exists()
+    assert not admin._approval_path(result["request_id"]).exists()
     archived = release.parent / "cc07-release-history" / ("b" * 32 + ".json")
     assert json.loads(archived.read_text(encoding="ascii"))["action"] == "start"
     assert saved[0]["actor_sid"] == "S-1-5-21-1-2-3-4"
@@ -119,7 +119,7 @@ def test_no_success_on_ambiguous_exit(tmp_path, monkeypatch):
                         SimpleNamespace(returncode=1, stdout="cc07_result=verified_stop\n"))
     result = admin.submit("v20-shallow", "stop", "cc07 stop v20-shallow")
     assert result["decision"] == "FAILED_UNKNOWN"
-    assert release.exists()
+    assert admin._approval_path(result["request_id"]).exists()
     assert not (release.parent / "cc07-release-history" / (result["request_id"] + ".json")).exists()
     assert admin.recovery_status()["decision"] == "RECOVERY_REQUIRED"
 
@@ -133,7 +133,7 @@ def test_recover_exact_release_single_dispatch_and_no_retry(tmp_path, monkeypatc
     monkeypatch.setattr(admin.secrets, "token_hex", lambda n: "c" * 32)
     calls = []
     def fake_run(args, **kwargs):
-        calls.append((args, kwargs, json.loads(release.read_text(encoding="utf-8"))))
+        calls.append((args, kwargs, json.loads(admin._approval_path(args[-1]).read_text(encoding="utf-8"))))
         return SimpleNamespace(returncode=0, stdout="cc07_result=verified_recover\n")
     monkeypatch.setattr(admin.subprocess, "run", fake_run)
     outcome = admin.submit("v20-shallow", "recover", "cc07 recover v20-shallow")
@@ -142,7 +142,7 @@ def test_recover_exact_release_single_dispatch_and_no_retry(tmp_path, monkeypatc
     assert calls[0][2]["action"] == "recover"
     assert calls[0][0][-4:] == ["-action", "recover", "-requestid", "c" * 32]
     assert calls[0][1]["input"] == "cc07 recover v20-shallow " + "c" * 32 + "\n"
-    assert not release.exists()
+    assert not admin._approval_path(outcome["request_id"]).exists()
 
 
 @pytest.mark.parametrize("stderr,expected", [
@@ -169,19 +169,20 @@ def test_recover_reports_only_proven_preflight_codes(tmp_path, monkeypatch, stde
         assert "code" not in result
     assert len(calls) == 1
     if expected == "REFUSED_PREFLIGHT":
-        assert not release.exists()
+        assert not admin._approval_path(result["request_id"]).exists()
     else:
-        assert release.exists()
+        assert admin._approval_path(result["request_id"]).exists()
         assert admin.recovery_status()["decision"] == "RECOVERY_REQUIRED"
 
 
-@pytest.mark.parametrize("action", ["start", "stop", "restart", "recover"])
+@pytest.mark.parametrize("action", ["start", "stop", "restart", "recover", "reset"])
 def test_every_release_action_assigns_trusted_owner(tmp_path, monkeypatch, action):
     release = tmp_path / (action + ".json")
     calls = []
     monkeypatch.setattr(admin, "RELEASE", release)
     monkeypatch.setattr(admin, "_set_release_owner", lambda path: calls.append(path))
     admin._release("v20-shallow", action, "a" * 32, "S-1-5-21-1-2-3-4")
+    release = admin._approval_path("a" * 32)
     assert calls == [str(release)]
     assert json.loads(release.read_text(encoding="ascii"))["action"] == action
 
@@ -230,12 +231,34 @@ Set-Acl -LiteralPath $env:PG_TEST_ROOT -AclObject $acl
     admin._set_release_owner(str(dacl_path))
     after = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", dacl_command], text=True, env=environment)
     assert before == after
-    for index, action in enumerate(("start", "stop", "restart", "recover"), 1):
+    for index, action in enumerate(("start", "stop", "restart", "recover", "reset"), 1):
         release = tmp_path / (action + ".json")
         monkeypatch.setattr(admin, "RELEASE", release)
         admin._release("v20-shallow", action, f"{index:032x}", "S-1-5-21-1-2-3-4")
+        release = admin._approval_path(f"{index:032x}")
         checked = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
                                   "-File", str(trust), "-Path", str(release)],
                                  env=environment, capture_output=True, text=True, check=False)
         assert checked.returncode == 0, checked.stdout + checked.stderr
         assert "CONTROLLER_TRUST=PASS" in checked.stdout
+
+def test_cc09_controller_matches_adapter():
+    from hashlib import sha1
+    data = (Path(__file__).parents[1] / "controller/cc07-v20-operator.ps1").read_bytes()
+    assert sha1(b"blob " + str(len(data)).encode() + bytes([0]) + data).hexdigest() == admin.OPERATOR_BLOB
+
+
+@pytest.mark.parametrize("wrong_id,expected", [(True, "FAILED_UNKNOWN"), (False, "REFUSED_PREFLIGHT")])
+def test_preflight_marker_is_bound_to_attempt(tmp_path, monkeypatch, wrong_id, expected):
+    monkeypatch.setattr(admin, "RELEASE", tmp_path / "legacy.json")
+    monkeypatch.setattr(admin, "admin_ready", lambda: True)
+    monkeypatch.setattr(admin, "_actor_sid", lambda: "S-1-5-21-1-2-3-4")
+
+    def preflight(args, **kw):
+        key = "0"*32 if wrong_id else args[-1]
+        return SimpleNamespace(returncode=3, stdout="cc09_refused=" + key + ":cc07_cycle_stale")
+
+    monkeypatch.setattr(admin.subprocess, "run", preflight)
+    answer = admin.submit("v20-obv", "start", "cc07 start v20-obv")
+    assert answer["decision"] == expected
+    assert (admin.recovery_status("v20-obv")["decision"] == "RECOVERY_REQUIRED") == wrong_id

@@ -4,7 +4,7 @@
 param(
  [ValidateSet('preview','execute')][string]$mode='preview',
  [ValidateSet('v20-shallow','v20-obv','v20-inside')][string]$robot='v20-shallow',
- [ValidateSet('start','pause','stop','restart','recover')][string]$action='pause',
+ [ValidateSet('start','pause','stop','restart','recover','reset')][string]$action='pause',
  [string]$requestid=''
 )
 $ErrorActionPreference='Stop'
@@ -12,7 +12,7 @@ Set-StrictMode -Version Latest
 $operator='c:\v20lab\pretrade-08\live-08\v20-08-live-operator.ps1'
 $launcher='c:\v20lab\pretrade-08\live-08\v20-08-live-launch.ps1'
 $audit='c:\control center\data\control-audit'
-$release='c:\control center\data\private\cc07-v20-release.json'
+$releaseRoot='c:\control center\data\private\cc07-requests'
 function need([bool]$ok,[string]$code){if(-not $ok){throw $code}}
 function pin([string]$path,[string]$sha){
  need (test-path -literalpath $path -pathtype leaf) 'cc07_script_missing'
@@ -54,9 +54,29 @@ function proof([bool]$allowArmedHalted=$false,[bool]$allowStoppedStart=$false) {
  $code=@($lines | where-object {$_ -match ('^v20_08_5_'+$robot+'_cycle_code=')})
  $banner=@($lines | where-object {$_ -ceq 'NO_ORDER_NO_CANCEL_NO_FINAM_API_NO_SQLITE_OPEN_NO_TASK_MUTATION_NO_REARM=YES'})
  need ($banner.count -eq 1) 'cc07_stock_readonly_banner_missing'
+ # A reset only restricts entry. Do not require a live heartbeat from a dead Task.
+ if($action -ceq 'reset'){
+  need ($task.count -eq 1 -and $task[0] -cmatch '=(Running|Ready)$') 'cc07_reset_task_unknown'
+  need ($switch.count -eq 1 -and $switch[0] -cmatch '=(HALTED|ARMED)$') 'cc07_switch_unknown'
+  need ($age.count -eq 1 -and $age[0] -match '=-?[0-9]{1,10}$') 'cc07_cycle_age_unknown'
+  need ($cycle.count -eq 1 -and $cycle[0] -cmatch '=(PASS|PENDING|HALTED|FAIL|UNKNOWN)$') 'cc07_cycle_unverified'
+  $seconds=[long](([string]$age[0]).split('=')[-1])
+  need ($seconds -ge -5) 'cc07_cycle_age_unknown'
+  $limit=if($code.count -eq 1 -and $code[0] -match '=MOEX_CLOSED_PROTECTED_MONITOR$'){180}else{90}
+  $kind=if($task[0] -match '=Ready$'){'READY'}elseif($seconds -gt $limit){'STALE'}else{'RUNNING'}
+  $sw=([string]$switch[0]).split('=')[-1]
+  $partial=($checkexit -eq 1 -and ($lines -join '|') -match 'V20_08_5_HEALTH_PARTIAL')
+  $normal=($checkexit -eq 0 -and $kind -eq 'RUNNING' -and $sw -eq 'ARMED' -and $cycle[0] -match '=(PASS|PENDING)$')
+  need ($normal -or $partial) 'cc07_reset_stock_untrusted'
+  return ($kind+'_'+$sw)
+ }
  # RECOVER is explicit one-shot operator action, never a journal reset.
  # The stock V20 ARM independently enforces the durable halt and broker gate.
- if($allowStoppedStart -and $action -ceq 'recover' -and $task.count -eq 1 -and
+ # START may also use the existing, independently FLAT-gated recovery path.
+ $failedStart=($action -ceq 'start' -and $cycle.count -eq 1 -and $cycle[0] -match '=FAIL$' -and
+   $code.count -eq 1 -and ($task.count -eq 1 -and ($task[0] -match '=Running$' -or $code[0] -notmatch '=HALT_V20_LIVE_POST_FILL_RISK_HALTED$')) -and
+   $code[0] -notmatch '_(UNKNOWN|UNTRUSTED)$' -and $switch.count -eq 1 -and $switch[0] -match '=HALTED$')
+ if($allowStoppedStart -and ($action -ceq 'recover' -or $failedStart) -and $task.count -eq 1 -and
     [string]$task[0] -match '=(Ready|Running)$'){
   need ($switch.count -eq 1 -and [string]$switch[0] -match '=HALTED$') 'cc07_recovery_switch_not_halted'
   need ($checkexit -eq 1 -and ($lines -join '|') -match 'V20_08_5_HEALTH_PARTIAL') 'cc07_recovery_stock_check_untrusted'
@@ -153,7 +173,40 @@ function settle([string]$target){
 }
 function flat {
  $rows=@(& powershell.exe -noprofile -noninteractive -executionpolicy bypass -file $launcher -mode readonly -robot $robot 2>&1)
- need ($lastexitcode -eq 0 -and ($rows -join '|') -match 'v20_08_4_positions=0' -and ($rows -join '|') -match 'v20_08_4_active_orders=0') 'cc07_broker_flat_not_proven'
+ $exitCode=$lastexitcode
+ $positions=@($rows -match '^v20_08_4_positions=')
+ $orders=@($rows -match '^v20_08_4_active_orders=')
+ need ($exitCode -eq 0 -and $positions.count -eq 1 -and $positions[0] -ceq 'v20_08_4_positions=0' -and
+       $orders.count -eq 1 -and $orders[0] -ceq 'v20_08_4_active_orders=0') 'cc07_broker_flat_not_proven'
+}
+function reset-preflight([string]$before,[bool]$uncertain){
+ if($uncertain -or $before -like 'STALE_*'){flat}
+}
+function reset-robot([string]$before){
+ # No ARM or RESTART here. For a stalled worker, preserve the two FLAT proofs.
+ if($before -like '*_ARMED'){
+  $result=@(& powershell.exe -noprofile -noninteractive -executionpolicy bypass -file $operator -mode stop -robot $robot 2>&1)
+  need ($lastexitcode -eq 0 -and $result.count -eq 1 -and
+        [string]$result[0] -ceq ('v20_08_5_'+$robot+'=HALTED_NEW_ENTRIES_WORKER_UNTOUCHED')) 'cc07_reset_halt_unconfirmed'
+ }
+ $current=proof
+ need ($current -in @('STALE_HALTED','READY_HALTED','RUNNING_HALTED')) 'cc07_reset_switch_unconfirmed'
+ if($current -ceq 'STALE_HALTED'){
+  need ($before -like 'STALE_*') 'cc07_reset_new_stale'
+  flat
+  $current=proof
+  if($current -ceq 'STALE_HALTED'){
+   stop-scheduledtask -taskname $robot -taskpath '\' -erroraction stop
+   for($wait=0;$wait -lt 10;$wait++){
+    $current=proof
+    if($current -ceq 'READY_HALTED'){break}
+    start-sleep -seconds 1
+   }
+   need ($current -ceq 'READY_HALTED') 'cc07_task_still_running'
+  }
+ }
+ need ($current -in @('READY_HALTED','RUNNING_HALTED')) 'cc07_reset_state_unknown'
+ return $current
 }
 function audit([string]$phase,[string]$result){
  $log=join-path $audit 'v20-control.jsonl'
@@ -178,14 +231,20 @@ function audit-history {
  }
 }
 function release {
+ need ($requestid -cmatch '^[0-9a-f]{32}$') 'cc07_invalid_request_id'
+ $release=join-path $releaseRoot ($requestid+'.release.json')
  trusted $release
  $r=get-content -literalpath $release -raw -encoding utf8 | convertfrom-json
  need ($r.schema -ceq 'cc.v20.release.v1' -and $r.approved -ceq $true -and $r.robot -ceq $robot -and $r.action -ceq $action -and $r.request_id -ceq $requestid -and $r.actor_sid -ceq $sid) 'cc07_no_matching_release'
+ $script:reconcile=($r.psobject.properties.name -contains 'reconcile' -and $r.reconcile -eq $true)
  $now=[datetimeoffset]::utcnow
  $issued=[datetimeoffset]::parse([string]$r.issued_utc)
  $expires=[datetimeoffset]::parse([string]$r.expires_utc)
  need ($issued -le $now.addseconds(30) -and $expires -ge $now -and $expires -le $issued.addminutes(5)) 'cc07_release_expired'
 }
+$entered=$false
+$reconcile=$false
+try {
 need ($env:os -ceq 'Windows_NT' -and $env:computername -ceq 'URIU-PC') 'cc07_wrong_host'
 pin $operator '06a855a449420a23c9017528e58acfa4aaaf8282'
 # Known launcher blobs retain the pinned worker contract; BASE+16 adds safe exit diagnostics.
@@ -210,6 +269,11 @@ need ($sid -ceq $taskSid) 'cc07_operator_sid_mismatch'
 $state=proof ($mode -eq 'execute' -and $action -eq 'pause') ($action -in @('start','recover'))
 if($action -eq 'recover'){need ($state -ceq 'RECOVERY_HALTED') 'cc07_recovery_not_required'}
 if($mode -eq 'preview'){
+ if($action -eq 'reset'){
+  write-output ('cc07_preview=pass robot='+$robot+' action=reset state='+$state)
+  write-output 'cc07_no_finam_no_arm_no_task_mutation=yes'
+  return
+ }
  $previewTask=if($state -ceq 'READY_HALTED'){'ready'}elseif($state -ceq 'RECOVERY_HALTED'){'recovery'}else{'running'}
   $previewSwitch=if($state -in @('READY_HALTED','RECOVERY_HALTED')){'HALTED'}else{$state}
   write-output ('cc07_preview=pass robot='+$robot+' action='+$action+' task='+$previewTask+' switch='+$previewSwitch)
@@ -243,10 +307,32 @@ try{
  $state=proof ($action -eq 'pause') ($action -in @('start','recover'))
  if($action -eq 'recover'){need ($state -ceq 'RECOVERY_HALTED') 'cc07_recovery_not_required'}
  if($action -ne 'pause'){release}
+ if($action -eq 'reset' -and $reconcile){
+  # Do not settle an unknown result over a surviving operator process.
+  $others=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
+   where-object {$_.ProcessId -ne $PID -and $_.CommandLine -match '(?i)(cc07-v20-operator|v20-08-live-operator|v20-08-live-launch)\.ps1' -and
+                 $_.CommandLine -match ('(?i)-robot\s+["'']?('+$robot+'|all)\b')})
+  # The registered Task itself keeps one launcher in -mode run alive.
+  # Only the exact stock worker is exempt. Any second match still blocks.
+  $workerArgs='-noprofile -noninteractive -executionpolicy bypass -file "'+$launcher+'" -mode run -robot '+$robot
+  $workerPattern='^(?:"(?:[^"]*\\)?powershell\.exe"|(?:[^\s"]*\\)?powershell\.exe)\s+'+[regex]::Escape($workerArgs)+'$'
+  need ($others.count -eq 0 -or ($others.count -eq 1 -and
+        [string]$others[0].CommandLine -match $workerPattern)) 'cc07_command_in_progress'
+ }
+ if($action -eq 'reset'){reset-preflight $state $reconcile}
+ if($action -eq 'start' -and $state -eq 'RECOVERY_HALTED'){flat}
  if($action -in @('stop','restart','recover') -or
     ($action -eq 'start' -and $state -eq 'READY_HALTED')){flat}
  audit 'began' 'preflight_pass'
+ $entered=$true
  try{
+  if($action -eq 'reset'){
+   $verified=reset-robot $state
+   audit 'finished' ('verified_reset_'+$verified.ToLowerInvariant())
+   write-output ('cc09_state='+$verified)
+   write-output 'cc07_result=verified_reset'
+   return
+  }
   if($action -eq 'pause' -and $state -ceq 'HALTED'){
    audit 'finished' 'already_halted_no_change'
    write-output 'cc07_result=already_halted_no_change'
@@ -276,4 +362,15 @@ try{
 }finally{
  if($locked){$mutex.releasemutex()}
  $mutex.dispose()
+}
+
+}catch{
+ # A failed postflight can never be labelled a refusal, even if its code is identical.
+ if(-not $entered -and $mode -ceq 'execute' -and $requestid -cmatch '^[a-f0-9]{32}$'){
+  $reason=$_.Exception.Message
+  if($reason -cnotmatch '^cc07_[a-z0-9_]+$'){$reason='cc07_preflight_unavailable'}
+  write-output ('cc09_refused='+$requestid+':'+$reason)
+  exit 3
+ }
+ throw
 }
