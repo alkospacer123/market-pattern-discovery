@@ -521,6 +521,32 @@ $script:extra=''
 $script:flats=0
 need ((exercise-reset) -ceq 'READY_HALTED') 'stale worker'
 need ($script:stops -eq 1 -and $script:flats -eq 2) 'stop guard'
+# Unknown previous command: the registered Task is a worker, not a second operator.
+$begin=$source.IndexOf(' if($action -eq ''reset'' -and $reconcile){')
+$end=$source.IndexOf(' if($action -eq ''reset''){reset-preflight')
+$guard=$source.Substring($begin,$end-$begin)
+$reconcile=$true
+$launcher='c:\v20lab\pretrade-08\live-08\v20-08-live-launch.ps1'
+$worker='"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -noprofile -noninteractive -executionpolicy bypass -file "'+$launcher+'" -mode run -robot '+$robot
+$pending=$worker.Replace('launch.ps1','operator.ps1').Replace('mode run','mode start')
+function Get-CimInstance {
+ foreach($cmd in $script:mockProcesses){[pscustomobject]@{ProcessId=-1;CommandLine=$cmd}}
+}
+foreach($scenario in 'worker','other','operator','arm','all','mixed','duplicate','wrong-path'){
+ $script:mockProcesses=switch($scenario){
+  'worker' {$worker}
+  'other' {$pending.Replace($robot,'v20-inside')}
+  'operator' {$pending}
+  'arm' {$worker.Replace('mode run','mode arm')}
+  'all' {$pending.Replace($robot,'all')}
+  'mixed' {$worker;$pending}
+  'duplicate' {$worker;$worker}
+  'wrong-path' {$worker.Replace('pretrade-08','another')}
+ }
+ $refused=$false
+ try{Invoke-Expression $guard}catch{if($_.Exception.Message -ne 'cc07_command_in_progress'){throw};$refused=$true}
+ need ($refused -eq ($scenario -notin @('worker','other'))) ('process check '+$scenario)
+}
 'CC09_OFFLINE_PASS'
 '''
     path = tmp_path / "cc09.ps1"

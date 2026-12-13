@@ -312,7 +312,12 @@ try{
   $others=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
    where-object {$_.ProcessId -ne $PID -and $_.CommandLine -match '(?i)(cc07-v20-operator|v20-08-live-operator|v20-08-live-launch)\.ps1' -and
                  $_.CommandLine -match ('(?i)-robot\s+["'']?('+$robot+'|all)\b')})
-  need ($others.count -eq 0) 'cc07_command_in_progress'
+  # The registered Task itself keeps one launcher in -mode run alive.
+  # Only the exact stock worker is exempt. Any second match still blocks.
+  $workerArgs='-noprofile -noninteractive -executionpolicy bypass -file "'+$launcher+'" -mode run -robot '+$robot
+  $workerPattern='^(?:"(?:[^"]*\\)?powershell\.exe"|(?:[^\s"]*\\)?powershell\.exe)\s+'+[regex]::Escape($workerArgs)+'$'
+  need ($others.count -eq 0 -or ($others.count -eq 1 -and
+        [string]$others[0].CommandLine -match $workerPattern)) 'cc07_command_in_progress'
  }
  if($action -eq 'reset'){reset-preflight $state $reconcile}
  if($action -eq 'start' -and $state -eq 'RECOVERY_HALTED'){flat}

@@ -1720,3 +1720,52 @@ def test_only_alert_has_a_copyable_investigation_request():
         assert "Причина не установлена" in body
     recovered, = mon.process_cycle(state, {"V20_SHALLOW": report(NOW)}, NOW)
     assert "Задание для профильного чата" not in mon.incident_mail(recovered)[1]
+
+
+def test_planned_stop_survives_busy_export_but_does_not_extend_window(tmp_path):
+    for delay, expected in ((38, 0), (41, 3)):
+        (tmp_path / str(delay)).mkdir()
+        paths = after_armed(tmp_path / str(delay))
+        at = BEFORE_STOP + timedelta(minutes=22)
+        cli.confirm_planned_stop(paths, "all", STOP_LINES, at)
+        path = paths["monitor"] / "state.json"
+        state = mon.load_state(path)
+        mon.process_cycle(state, {}, FIRST_HALT, refresh_error="MANUAL_REFRESH_BUSY")
+        mon.atomic_json(path, state)
+        later = at + timedelta(minutes=delay)
+        result = offline_cycle(paths, later, fleet(later))
+        assert sum(x.startswith("alert:") for x in result["events"]) == expected
+        assert not any("operator_stop_at" in row for row in mon.load_state(path)["robots"].values())
+        assert not list(paths["requests"].glob("*.json"))
+
+
+def test_verified_start_between_halted_polls_then_unexpected_halt():
+    state = mon.initial_state()
+    mon.process_cycle(state, fleet(BEFORE_STOP), BEFORE_STOP)
+    controls = [{"robot": "v20-obv", "phase": "finished", "result": "verified_start",
+                 "utc": STOP_TIME.isoformat()}]
+    events = mon.process_cycle(state, fleet(FIRST_HALT), FIRST_HALT, control_events=controls)
+    assert [(e["robot"], e["type"], e["code"]) for e in events] == [
+        ("V20_OBV", "ALERT", "UNEXPECTED_HALTED")]
+    assert not mon.process_cycle(state, fleet(MORNING), MORNING, control_events=controls)
+    state = mon.initial_state()
+    mon.process_cycle(state, fleet(BEFORE_STOP), BEFORE_STOP)
+    controls.append(dict(controls[0], result="verified_pause",
+                         utc=(STOP_TIME + timedelta(minutes=2)).isoformat()))
+    assert not mon.process_cycle(state, fleet(FIRST_HALT), FIRST_HALT, control_events=controls)
+
+
+def test_protective_halt_before_last_cycle_survives_verified_pause():
+    for fault_at, expected in ((BEFORE_STOP - timedelta(seconds=1), []),
+                               (FIRST_HALT - timedelta(seconds=30), ["HALT_RISK"])):
+        state = mon.initial_state()
+        mon.process_cycle(state, fleet(BEFORE_STOP, ()), BEFORE_STOP)
+        reports = fleet(FIRST_HALT)
+        controls = [{"robot": r.lower().replace("_", "-"), "phase": "finished",
+                     "result": "verified_pause", "utc": STOP_TIME.isoformat()} for r in mon.ROBOTS]
+        row = reports["V20_OBV"]
+        row["events"] = ({"at": fault_at, "cycle": 9, "code": "HALT_RISK",
+                          "result": "FAULT"}, *row["events"])
+        events = mon.process_cycle(state, reports, FIRST_HALT, control_events=controls)
+        assert [e["code"] for e in events if e["type"] == "ALERT"] == expected
+        assert not mon.process_cycle(state, fleet(MORNING), MORNING, control_events=controls)

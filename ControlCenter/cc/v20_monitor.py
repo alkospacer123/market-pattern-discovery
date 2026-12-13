@@ -282,10 +282,20 @@ def assess_report(robot, report, now, previous=None, control_events=(), stop_con
         # A protective fault always takes priority over an operator event.
         if latest["result"] == "FAULT":
             return assessment(robot, "HALTED_UNEXPECTED", latest["code"], report, now, alert_after=1)
+        # A protective HALT can be followed by ordinary halted cycles before polling.
+        # Only use evidence newer than the last observation, never replay old faults.
+        lower = previous.get("observed_at") if previous else None
+        if lower:
+            since = parse_time(lower)
+            for item in reversed(report["events"]):
+                if (item["result"] == "FAULT" and item["code"].startswith("HALT_")
+                        and since < item["at"] <= report["observed_at"]):
+                    return assessment(robot, "HALTED_UNEXPECTED", item["code"], report, now, alert_after=1)
         if not control and matches_operator_stop(previous, report, now, stop_confirmation):
             return assessment(robot, "HALTED", "HALTED_NO_NEW_ENTRIES", report, now,
                               healthy=True) | {"operator_stop_at": stop_confirmation}
-        was_armed = previous and previous.get("kill_switch") == "ARMED"
+        # A successful START can fall entirely between two HALTED observations.
+        was_armed = control == "verified_start" or previous and previous.get("kill_switch") == "ARMED"
         continuing = previous and previous.get("kind") == "HALTED_UNEXPECTED"
         expected = control in ("verified_pause", "verified_reset_running_halted")
         if (was_armed or continuing) and not expected:
@@ -407,7 +417,6 @@ def process_assessment(state, current, now):
 
 def process_cycle(state, reports, now, *, refresh_error=None, control_events=()):
     events = []
-    confirmations = {r: v.pop("operator_stop_at", None) for r, v in state["robots"].items()}
     if refresh_error:
         events.extend(process_assessment(state, monitor_failure(refresh_error, now), now))
     else:
@@ -415,8 +424,11 @@ def process_cycle(state, reports, now, *, refresh_error=None, control_events=())
         for robot in ROBOTS:
             if robot not in reports:
                 continue
-            previous = state["robots"].get(robot, {}).get("assessment")
-            current = assess_report(robot, reports[robot], now, previous, control_events, confirmations.get(robot))
+            # process_assessment replaces this row on observation. An unavailable
+            # export must not consume a one-shot confirmation or extend its TTL.
+            row = state["robots"].get(robot, {})
+            current = assess_report(robot, reports[robot], now, row.get("assessment"),
+                                    control_events, row.get("operator_stop_at"))
             if current.get("operator_stop_at"):
                 events.append({"event_id": "planned:" + robot + ":" + current["operator_stop_at"],
                                "type": "PLANNED_STOP", "robot": robot, "kind": current["kind"],
