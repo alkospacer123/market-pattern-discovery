@@ -396,6 +396,7 @@ def process_assessment(state, current, now):
         incident_id = _incident_id(robot, current["kind"], current["code"], utc_text(now))
         incident = {"incident_id": incident_id, "robot": robot, "kind": current["kind"],
                     "code": current["code"], "first_seen": utc_text(now), "last_seen": utc_text(now),
+                    "window_start": (previous.get("assessment") or {}).get("assessment_at"),
                     "count": 0, "active": True, "alerted": False, "agent_requested": False,
                     "closed_at": None, "closed_reason": None, "evidence": current}
         state["incidents"][incident_id] = incident
@@ -442,6 +443,9 @@ def process_cycle(state, reports, now, *, refresh_error=None, control_events=())
     for event in events:
         if event["type"] == "ALERT":
             event["fleet_context"] = fleet
+            incident = state["incidents"][event["incident_id"]]
+            event["first_seen"] = incident["first_seen"]
+            event["window_start"] = incident.get("window_start")
     return events
 
 
@@ -452,22 +456,21 @@ body{margin:0;background:#f3f5f7;color:#17202a;font-family:Arial,Helvetica,sans-
 .container{max-width:640px;margin:0 auto;padding:12px}
 .card{background:#ffffff;border:1px solid #d9dfe6;border-radius:8px;padding:12px;margin:10px 0}
 h1{font-size:20px;line-height:1.25;margin:4px 0 10px}h2{font-size:16px;margin:0 0 8px}
-p{margin:6px 0}.small{font-size:11px;color:#52606d}.robot-id{font-size:8px;word-break:normal}
+p{margin:6px 0}.small{font-size:13px;color:#52606d}
+.item{border-top:1px solid #89939d;padding:10px 0}.card{line-height:1.45;overflow-wrap:anywhere;word-wrap:break-word}
+.brief{font-size:15px}.code{font-size:13px}
 .code{font-family:Consolas,monospace;word-break:break-word}
 .reason{font-family:Consolas,monospace;font-size:17px;font-weight:bold;word-break:break-word;margin:8px 0}
 .badge{display:inline-block;padding:2px 6px;border-radius:4px;font-size:12px;font-weight:bold}
 .good{background:#e7f6ec;color:#176b35}.warn{background:#fff4ce;color:#7a5300}
 .bad{background:#fde8e8;color:#a61b1b}.muted{background:#eceff1;color:#455a64}
-table{border-collapse:collapse;width:100%;table-layout:fixed}
-th,td{padding:5px;border-bottom:1px solid #e2e6ea;text-align:left;vertical-align:top;font-size:12px;word-wrap:break-word}
-th{font-weight:bold}.summary td{border-bottom:0;padding:4px}
 @media(prefers-color-scheme:dark){
 body{background:#111418!important;color:#e6e9ed!important}.card{background:#1b2027!important;border-color:#38404a!important}
-th,td{border-color:#38404a!important}.small{color:#b0bac5!important}
+.small{color:#b0bac5!important}
 .good{background:#123c28!important;color:#7ee2a5!important}.warn{background:#4a3a10!important;color:#ffd978!important}
 .bad{background:#4b1f24!important;color:#ff9d9d!important}.muted{background:#2c333b!important;color:#c4ccd5!important}
 }
-@media(max-width:480px){.container{padding:6px}.card{padding:8px}h1{font-size:18px}th,td{font-size:11px;padding:3px}}
+@media(max-width:480px){.container{padding:6px}.card{padding:8px}h1{font-size:18px}}
 """
 
 
@@ -480,7 +483,7 @@ def _badge(value, tone):
 
 
 def _detail(label, value):
-    return f"<tr><th>{_h(label)}</th><td>{_h(value)}</td></tr>"
+    return f'<p><span class="small">{_h(label)}</span><br>{_h(value)}</p>'
 
 
 def _email_page(title, content):
@@ -517,15 +520,61 @@ def _assessment_tone(current, incident=None):
     return "warn"
 
 
+def _explanation(code):
+    return {
+        "WEEKEND_NO_NEW_ENTRIES": "Выходной, новых входов нет",
+        "MOEX_CLOSED_PROTECTED_MONITOR": "Рынок закрыт, работает наблюдение",
+        "WAIT_NEXT_M15_OPEN": "Ожидание следующей свечи M15",
+        "NO_FROZEN_SIGNAL": "Нет сигнала для входа",
+        "HALTED_NO_NEW_ENTRIES": "Новые входы запрещены",
+        "OPERATOR_HALTED": "Остановлен оператором",
+        "UNEXPECTED_HALTED": "Запрет входов без подтверждённой команды",
+        "TASK_READY": "Задача остановлена при разрешённых входах",
+        "STALE_LOCAL_REPORT": "Данные робота устарели",
+        "READONLY_EXPORT_PASS": "Данные прочитаны",
+        "SESSION_ENTRY_LIMIT_REACHED": "Достигнут лимит входов на сессию",
+        "BROKER_FLAT_NO_ACTIVE_STOP": "По локальной записи нет позиции и активного стопа",
+        "BROKER_RECONCILED_PROTECTION_PASS": "Робот сообщил о проверке защиты",
+        "LOCAL_EXPOSURE_DATA_MISSING": "Нет локальных данных о позиции и защите",
+        "HALT_RISK": "Защитная остановка по риску",
+        "LOCAL_HEALTH_GATES_PASS": "Локальные проверки пройдены",
+        "READONLY_EXPORT_UNAVAILABLE": "Источник данных недоступен",
+    }.get(code, "Код наблюдения")
+
+
 def _investigation(event):
     ev = event.get("evidence") or {}
-    return (f"Разбери инцидент {event['incident_id']} у {event['robot']} от {_msk(event['at'])}. "
-            f"CC зафиксировал {event['kind']} / {event['code']}. "
-            f"Task и переключатель — {ev.get('task_state') or 'UNKNOWN'} / {ev.get('kill_switch') or 'UNKNOWN'}. "
-            f"Последний heartbeat — {_msk(ev.get('heartbeat_at'))}. "
-            "Причина не установлена. Сопоставь журнал команд, циклы и ошибки за этот период. "
-            "Отдели подтверждённые факты от версий, укажи пробелы в данных и предложи проверяемое решение. "
-            "Только анализ, без управления роботами и установки.")
+    context = event.get("diagnosis") or {}
+    lines = [
+        f"Разбери инцидент {event['incident_id']} у {event['robot']}.",
+        f"Первое обнаружение — {_msk(event.get('first_seen') or event['at'])}. "
+        f"Тревога — {_msk(event['at'])}. Точный момент сбоя не установлен.",
+        f"{event['kind']} / {event['code']}. {_explanation(event['code'])}.",
+        f"Task и переключатель — {ev.get('task_state') or 'UNKNOWN'} / {ev.get('kill_switch') or 'UNKNOWN'}.",
+        f"Наблюдение — {_msk(ev.get('observed_at'))}. Последний heartbeat — {_msk(ev.get('heartbeat_at'))}.",
+        f"Цикл {ev.get('cycle') if ev.get('cycle') is not None else '—'}. "
+        f"Последний код ошибки — {ev.get('last_error_code') or 'UNKNOWN'}.",
+    ]
+    recent = ev.get("events") or []
+    if recent:
+        last = recent[-1]
+        lines.append(f"Последняя запись в снимке — {_msk(last.get('at'))}, "
+                     f"{last.get('result')} / {last.get('code')}.")
+    lines.extend(["", "Состояние роботов при том же опросе"])
+    for robot in ROBOTS:
+        row = (event.get("fleet_context") or {}).get(robot)
+        detail = (f"{row.get('task_state') or 'UNKNOWN'} / {row.get('kill_switch') or 'UNKNOWN'}, "
+                  f"{row.get('code') or 'UNKNOWN'}"
+                  if row else "нет свежего снимка")
+        lines.append(f"{_ROBOT_LABELS[robot]} — {detail}")
+    lines.extend(["", *context.get("lines", ["Расширенная история недоступна."])])
+    if not context.get("timeline") and recent:
+        lines.extend(f"{_msk(item.get('at'))} · {item.get('code')}" for item in recent)
+    lines.extend(["", "Причина не установлена. Проверь последовательность команд, циклов и выхода процесса. "
+                  "Отдели подтверждённые факты от версий, перечисли недостающие данные и предложи "
+                  "исправление с проверкой на копии. Состояние FINAM не подтверждено. "
+                  "Только анализ, без управления роботами и установки."])
+    return "\n".join(lines)
 
 
 def _incident_html(event):
@@ -537,35 +586,35 @@ def _incident_html(event):
     label = _ROBOT_LABELS.get(robot, robot)
     content = [
         f'<div class="card"><div class="small">Control Center · {_h(title)}</div>'
-        f'<h1>{_h(label)}</h1><div class="small code">{_h(robot)}</div>'
+        f'<h1>{_h(label)}</h1>'
         f'<p>{_badge(event["kind"], tone)}</p><div class="reason">{_h(event["code"])}</div></div>',
-        '<div class="card"><h2>Диагностика</h2><table>',
+        '<div class="card"><h2>Диагностика</h2>',
         _detail("Время события", _msk(event["at"])),
-        _detail("Incident ID", event["incident_id"]),
-        _detail("observed_at", _msk(evidence.get("observed_at"))),
-        _detail("heartbeat_at", _msk(evidence.get("heartbeat_at"))),
-        _detail("Task", evidence.get("task_state")),
-        _detail("kill switch", evidence.get("kill_switch")),
-        _detail("Cycle", evidence.get("cycle")),
+        _detail("Номер инцидента", event["incident_id"]),
+        _detail("Проверка", _msk(evidence.get("observed_at"))),
+        _detail("Последняя активность", _msk(evidence.get("heartbeat_at"))),
+        _detail("Задача", evidence.get("task_state")),
+        _detail("Переключатель", evidence.get("kill_switch")),
+        _detail("Цикл", evidence.get("cycle")),
         _detail("Последний код", evidence.get("last_error_code")),
     ]
-    for key, label_text in (("positions_local", "positions_local (не broker proof)"),
-                            ("stops_local", "stops_local (не broker proof)"),
-                            ("unresolved_local", "unresolved_local (не broker proof)")):
+    for key, label_text in (("positions_local", "Позиции по локальным данным"),
+                            ("stops_local", "Стопы по локальным данным"),
+                            ("unresolved_local", "Неурегулированные операции по локальным данным")):
         if key in evidence:
             content.append(_detail(label_text, evidence.get(key)))
-    content.append("</table></div>")
+    content.append("</div>")
     diagnostics = list(evidence.get("events") or ())[-5:]
     if diagnostics:
-        content.append('<div class="card"><h2>Последние события цикла</h2><table>'
-                       "<tr><th>Время</th><th>Cycle</th><th>Результат</th><th>Код</th></tr>")
+        content.append('<div class="card"><h2>Последние события цикла</h2>')
         for item in diagnostics:
-            content.append(f'<tr><td>{_h(_msk(item.get("at")))}</td><td>{_h(item.get("cycle"))}</td>'
-                           f'<td>{_h(item.get("result"))}</td><td class="code">{_h(item.get("code"))}</td></tr>')
-        content.append("</table></div>")
+            content.append(f'<div class="item">{_h(_msk(item.get("at")))}<br>'
+                           f'Цикл {_h(item.get("cycle"))} · {_h(item.get("result"))}<br>'
+                           f'<span class="code">{_h(item.get("code"))}</span></div>')
+        content.append("</div>")
     if event["type"] == "ALERT":
         content.append('<div class="card"><h2>Задание для профильного чата</h2>'
-                       f'<p>{_h(_investigation(event))}</p></div>')
+                       f'<div class="brief">{_h(_investigation(event)).replace(chr(10), "<br>")}</div></div>')
     content.append('<div class="card small">Локальное наблюдение V20/CC, не подтверждение FINAM FLAT, '
                    "заявок или SLTP.<br>Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось.</div>")
     return _email_page(f"{title} · {label}", "".join(content))
@@ -617,65 +666,55 @@ def _daily_html(state, recent, displayed, active, suppressed, now, date,
     monitor_incident = state["incidents"].get(monitor_id) if monitor_id else None
     monitor_tone = _assessment_tone(monitor, monitor_incident)
     content = [
-        f'<div class="card"><div class="small">Control Center · 18:00 МСК</div>'
-        f'<h1>Ежедневный отчёт · {_h(date)}</h1>'
+        '<div class="card"><div class="small">Control Center · 18:00 МСК</div>'
+        f'<h1>Ежедневный отчёт<br>{_h(date)}</h1>'
         f'<p class="small">Сформирован {_h(_msk(now))}</p>'
-        '<table class="summary"><tr><th>События за 24 ч</th><th>Активные инциденты</th><th>Email DISABLED/OUTBOX_FULL</th></tr>'
-        f'<tr><td>{len(recent)}</td><td>{len(active)}</td><td>{suppressed}</td></tr></table>'
-        '<p class="small">00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.</p>'
-        f'<p class="small">daily notification={_h(notification_status)}</p></div>',
-        '<div class="card"><h2>Мониторинг</h2><table>',
+        f'<p>Активных инцидентов <b>{len(active)}</b> · Событий за 24 ч <b>{len(recent)}</b></p>'
+        f'<p>Пропущено из-за отключения почты или полной очереди <b>{suppressed}</b></p>'
+        '<p class="small">С 00:00 до 07:00 МСК опросов нет. За этот период возможны пропуски.</p></div>',
+        '<div class="card"><h2>Мониторинг</h2>',
     ]
     if monitor:
-        content.append(f'<tr><th>Состояние</th><td>{_badge(monitor["kind"], monitor_tone)} '
-                       f'<span class="code">{_h(monitor["code"])}</span></td></tr>')
+        content.append(f'<p>{_badge(monitor["kind"], monitor_tone)} {_h(_explanation(monitor["code"]))}</p>'
+                       f'<p class="small code">{_h(monitor["code"])}</p>')
     else:
-        content.append(f'<tr><th>Состояние</th><td>{_badge("НЕТ ДАННЫХ", "muted")}</td></tr>')
-    content.append('</table></div>')
-    content.append('<div class="card"><h2>Состояние роботов</h2><table>'
-                   '<tr><th>Робот</th><th>Состояние / код</th><th>observed / heartbeat</th>'
-                   '<th>Task / kill switch</th><th>Cycle</th></tr>')
+        content.append('<p>Нет данных</p>')
+    content.append('</div><h2>Состояние роботов</h2>')
     for robot in ROBOTS:
-        current = state["robots"].get(robot, {}).get("assessment")
-        label = _ROBOT_LABELS.get(robot, robot)
-        content.append(f'<tr><td><strong>{_h(label)}</strong><br><span class="small robot-id">{_h(robot)}</span></td>')
+        item = state["robots"].get(robot, {})
+        current = item.get("assessment")
+        content.append(f'<div class="card robot"><h2>{_h(_ROBOT_LABELS[robot])}</h2>')
         if not current:
-            content.append(f'<td>{_badge("НЕТ ДАННЫХ", "muted")}</td><td>—</td><td>—</td><td>—</td></tr>')
+            content.append('<p>Нет данных</p></div>')
             continue
-        incident_id = state["robots"].get(robot, {}).get("active_incident_id")
-        incident = state["incidents"].get(incident_id) if incident_id else None
-        tone = _assessment_tone(current, incident)
-        content.append(f'<td>{_badge(current["kind"], tone)}<br><span class="code">{_h(current["code"])}</span></td>'
-                       f'<td>{_h(_msk(current.get("observed_at")))}<br><span class="small">heartbeat: {_h(_msk(current.get("heartbeat_at")))}</span></td>'
-                       f'<td>{_h(current.get("task_state"))}<br>{_h(current.get("kill_switch"))}</td>'
-                       f'<td>{_h(current.get("cycle"))}</td></tr>')
-    content.append('</table></div><div class="card"><h2>Активные инциденты</h2>')
+        tone = _assessment_tone(current, state["incidents"].get(item.get("active_incident_id")))
+        content.append(f'<p>{_badge(current["kind"], tone)} {_h(_explanation(current["code"]))}</p>'
+                       f'<p class="small code">{_h(current["code"])}</p>'
+                       f'<p>Задача и переключатель · {_h(current.get("task_state"))} / {_h(current.get("kill_switch"))}</p>'
+                       f'<p>Цикл {_h(current.get("cycle"))}</p>'
+                       f'<p class="small">Проверка · {_h(_msk(current.get("observed_at")))}</p>'
+                       f'<p class="small">Последняя активность · {_h(_msk(current.get("heartbeat_at")))}</p></div>')
+    content.append('<div class="card"><h2>Активные инциденты</h2>')
     if not active:
         content.append(f'<p>{_badge("НЕТ АКТИВНЫХ ИНЦИДЕНТОВ", "good")}</p>')
-    else:
-        content.append('<table><tr><th>Последнее наблюдение</th><th>Робот</th><th>Код</th><th>Count</th></tr>')
-        for incident in active:
-            tone = "bad" if incident.get("alerted") else "warn"
-            content.append(f'<tr><td>{_h(_msk(incident.get("last_seen")))}</td>'
-                           f'<td>{_h(_ROBOT_LABELS.get(incident["robot"], incident["robot"]))}</td>'
-                           f'<td>{_badge(incident["kind"], tone)}<br><span class="code">{_h(incident["code"])}</span></td>'
-                           f'<td>{_h(incident.get("count"))}</td></tr>')
-        content.append('</table>')
+    for incident in active:
+        tone = "bad" if incident.get("alerted") else "warn"
+        content.append(f'<div class="item"><b>{_h(_ROBOT_LABELS.get(incident["robot"], incident["robot"]))}</b> '
+                       f'{_badge(incident["kind"], tone)}<p class="code">{_h(incident["code"])}</p>'
+                       f'<p>Наблюдений {_h(incident.get("count"))} · {_h(_msk(incident.get("last_seen")))}</p></div>')
     content.append('</div><div class="card"><h2>События за 24 часа</h2>')
     if not displayed:
-        content.append('<p class="small">Нет событий.</p>')
-    else:
-        if len(displayed) < len(recent):
-            content.append(f'<p class="small">Показаны последние {len(displayed)} из {len(recent)}; полная история сохранена в JSONL.</p>')
-        content.append('<table><tr><th>Время</th><th>Тип</th><th>Робот</th><th>Код</th><th>Email</th></tr>')
-        for event in displayed:
-            tone = "bad" if event["type"] == "ALERT" else "good" if event["type"] == "RECOVERY" else \
-                "warn" if event["type"] == "SUPERSEDED" else "muted"
-            content.append(f'<tr><td>{_h(_msk(event["at"]))}</td><td>{_badge(event["type"], tone)}</td>'
-                           f'<td>{_h(_ROBOT_LABELS.get(event["robot"], event["robot"]))}</td>'
-                           f'<td class="code">{_h(event["kind"])}<br>{_h(event["code"])}</td>'
-                           f'<td>{_h(event.get("notification_status"))}</td></tr>')
-        content.append('</table>')
+        content.append('<p class="small">Нет зарегистрированных событий.</p>')
+    if len(displayed) < len(recent):
+        content.append(f'<p class="small">Показаны последние {len(displayed)} из {len(recent)}.</p>')
+    for event in displayed:
+        label = _ROBOT_LABELS.get(event["robot"], event["robot"])
+        status = event.get("notification_status")
+        note = {"OUTBOX_FULL": " · очередь заполнена", "DISABLED": " · почта отключена"}.get(status, "")
+        kind = {"ALERT": "Тревога", "RECOVERY": "Восстановление", "SUPERSEDED": "Смена инцидента",
+                "PLANNED_STOP": "Плановая остановка", "DAILY": "Сводка"}.get(event["type"], event["type"])
+        content.append(f'<div class="item">{_h(_msk(event["at"]))}<br><b>{_h(label)}</b> · {_h(kind)}{note}'
+                       f'<br><span class="code">{_h(event["code"])}</span></div>')
     content.append('</div><div class="card small">Позиции, заявки, SLTP и финансовый результат отчётом не подтверждаются.'
                    '<br>Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось.</div>')
     return _email_page(f"Control Center · Daily {date}", "".join(content))
@@ -697,7 +736,8 @@ def daily_event(state, history, now, *, notification_status=None, agent_status=N
     monitor = state["robots"].get(MONITOR, {}).get("assessment")
     monitor_text = f"{monitor['kind']} / {monitor['code']}" if monitor else "НЕТ ДАННЫХ"
     lines = [f"Control Center — ежедневный отчёт за {date} (18:00 МСК)", "",
-             f"Сформирован: {_msk(now)}; событий за 24 ч: {len(recent)}; активных инцидентов: {len(active)}; email DISABLED/OUTBOX_FULL: {suppressed}",
+             f"Сформирован {_msk(now)} · событий за 24 ч: {len(recent)} · активных инцидентов: {len(active)}",
+             f"Пропущено из-за отключения почты или полной очереди: {suppressed}",
              "00:00–07:00 МСК — мониторинг отключён; непрерывное покрытие за 24 ч не подтверждается.",
              f"Мониторинг: {monitor_text}", ""]
     for robot in ROBOTS:
@@ -705,7 +745,7 @@ def daily_event(state, history, now, *, notification_status=None, agent_status=N
         if not current:
             lines.append(f"{robot}: НЕТ ДАННЫХ")
             continue
-        lines.extend([f"{robot}: {current['kind']} / {current['code']}",
+        lines.extend([f"{_ROBOT_LABELS[robot]}: {current['kind']} / {current['code']} · {_explanation(current['code'])}",
                       f"  observed_at={_msk(current.get('observed_at'))} heartbeat_at={_msk(current.get('heartbeat_at'))}",
                       f"  Task={current.get('task_state')} switch={current.get('kill_switch')} cycle={current.get('cycle')}"])
     lines.extend(["", "Активные инциденты:"])
@@ -720,7 +760,7 @@ def daily_event(state, history, now, *, notification_status=None, agent_status=N
     if len(displayed) < len(recent):
         lines.append(f"  Показаны последние {len(displayed)} из {len(recent)}; полная история сохранена в JSONL.")
     for event in displayed:
-        suffix = " email=" + event["notification_status"] if event.get("notification_status") else ""
+        suffix = " email=" + event["notification_status"] if event.get("notification_status") in ("DISABLED", "OUTBOX_FULL") else ""
         lines.append(f"  {_msk(event['at'])} {event['type']} {event['robot']} {event['kind']} {event['code']}{suffix}")
     lines.extend(["", "Позиции, заявки, SLTP и финансовый результат этим отчётом не подтверждаются.",
                   "Автоматических торговых действий, ARM/HALT, Merge и установки не выполнялось."])
