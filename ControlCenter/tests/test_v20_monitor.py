@@ -145,7 +145,8 @@ def test_daily_report_is_deterministic_and_deduplicated():
     assert mon.daily_due(state, due)
     event = mon.daily_event(state, [], due)
     assert event["event_id"] == "daily:2026-12-06"
-    assert "без участия ИИ" in event["body"]
+    assert "Мониторинг" in event["body"]
+    assert "агент" not in event["body"].lower()
     assert "kimi" not in event["body"].lower()
     assert not mon.daily_due(state, due)
 
@@ -1034,6 +1035,32 @@ def daily_html_fixture():
     return event, state
 
 
+def assert_daily_without_agent(document):
+    for field in ("body", "body_html"):
+        text = document[field].lower()
+        assert "мониторинг" in text
+        for token in ("агент", "agent", "activation receipt", "kimi", "python",
+                      "участия ии", "запуска ии", "детерминированн"):
+            assert token not in text, token
+
+
+def test_daily_ignores_legacy_jobs_before_counts_and_display_limit():
+    from copy import deepcopy
+    alert = {"type": "ALERT", "at": NOW.isoformat(), "robot": "V20_OBV",
+             "kind": "TASK", "code": "TASK_READY", "notification_status": "QUEUED"}
+    jobs = [dict(alert, type="AGENT_REQUEST", notification_status="DISABLED")
+            for _ in range(mon.MAX_DAILY_EVENTS)]
+    history = [alert, *jobs, dict(alert, type="AGENT_LAUNCH", notification_status="OUTBOX_FULL")]
+    original = deepcopy(history)
+    clean = mon.daily_event(mon.initial_state(), [alert], NOW, include_html=True)
+    for status in (None, {"retired": True}, {"enabled": False, "receipt": True}):
+        daily = mon.daily_event(mon.initial_state(), history, NOW, agent_status=status, include_html=True)
+        assert daily == clean
+        assert_daily_without_agent(daily)
+        assert all("TASK_READY" in daily[key] for key in ("body", "body_html"))
+    assert history == original
+
+
 def test_daily_html_has_required_sections_colors_and_msk():
     event, state = daily_html_fixture()
     html = event["body_html"]
@@ -1041,15 +1068,16 @@ def test_daily_html_has_required_sections_colors_and_msk():
     assert event["event_id"] == "daily:2026-12-06"
     for value in ("Shallow", "OBV", "Inside", "ARMED", "HALTED", "FAULT", "FAULT_DAILY",
                   "heartbeat", "Task / kill switch", "Активные инциденты", "События за 24 часа",
-                  "MONITOR_OK", "READONLY_EXPORT_PASS", "agent_enabled=true", "activation receipt=absent"):
+                  "MONITOR_OK", "READONLY_EXPORT_PASS"):
         assert value in html, value
     assert 'class="badge good">ARMED' in html
     assert 'class="badge muted">HALTED' in html
     assert 'class="badge bad">FAULT' in html
-    assert 'class="badge warn">agent_enabled=true' in html
+    assert "Мониторинг" in html
     assert "06.12.2026 18:00:00 МСК" in html
     assert ".000000" not in html and ".000000" not in plain
-    assert "Активные инциденты" in plain and "agent_enabled=true" in plain
+    assert "Активные инциденты" in plain
+    assert_daily_without_agent(event)
     assert "http://" not in html and "https://" not in html and "<script" not in html
     assert "body_html" not in mon.daily_event(state, [], NOW)
 
@@ -1108,8 +1136,7 @@ def test_run_once_daily_html_is_only_in_outbox_not_state_or_history(tmp_path):
     assert len(sent) == 1
     document = mon.read_json(sent[0])
     assert "Control Center" in document["body_html"]
-    assert "без запуска ИИ" in document["body_html"]
-    assert "activation receipt" not in document["body_html"]
+    assert_daily_without_agent(document)
     assert "body_html" not in document["body"]
     state = mon.load_state(paths["monitor"] / "state.json")
     assert state["pending_history"] == []

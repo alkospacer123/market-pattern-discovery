@@ -380,7 +380,6 @@ def run_once(now=None, *, refresh=refresh_once, receiver=acquire, starter=start_
                 enabled=policy.get("email_enabled"), reserved=[path for path, _ in planned])
             daily = daily_event(state, history, now,
                                 notification_status=placeholder["notification_status"],
-                                agent_status={"retired": True},
                                 include_html=True)
             events.append(daily)
             if daily_planned:
