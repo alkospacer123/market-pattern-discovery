@@ -2,7 +2,7 @@
 
 [Паспорт](../recovery/PROJECT_PASSPORT_CONTROL_CENTER.md) · [SOURCE map](docs/V20_START_HERE_SOURCE_MAP.md) · [CC-07](docs/V20_CC07_COMMAND_CONTRACT.md) · [CC-08](docs/V20_CC08_OPERATIONS.md) · [Данные и тесты](docs/V20_DATA_SECURITY_TESTS.md) · [Журнал](JOURNAL.md) · [COC](../recovery/CRITICAL_OPERATIONS_CONTRACT.md)
 
-**13.12.2026 · [CC-10](docs/V20_AUTONOMOUS_MONITORING.md) · INSTALLED 2/2, опрос 3/3 PASS.** После [#682](https://github.com/alkospacer123/market-pattern-discovery/pull/682) на Intel обновлены две части монитора из `c3b73233c00a7f3a3147dac8c64e1c2593aa4419`. В 21:37 МСК подтверждены MONITOR_OK и READONLY_EXPORT_PASS. Активных инцидентов у трёх роботов в этом опросе нет. Почта включена, агент выключен. Очередь прежняя, новых запусков Diagnostics не обнаружено. FINAM не проверялся. [Разбор POLL_REVIEW и подтверждения](JOURNAL.md).
+**14.12.2026 · [CC-10](docs/V20_AUTONOMOUS_MONITORING.md) · INSTALLED 2/2, опрос 3/3 PASS, ежедневная сводка получена.** После [#682](https://github.com/alkospacer123/market-pattern-discovery/pull/682) на Intel обновлены две части монитора из `c3b73233c00a7f3a3147dac8c64e1c2593aa4419`. 13 декабря в 21:37 МСК подтверждены MONITOR_OK и READONLY_EXPORT_PASS. Активных инцидентов у трёх роботов в этом опросе нет. Почта включена, агент выключен. Очередь прежняя, новых запусков Diagnostics не обнаружено. FINAM не проверялся. [Разбор POLL_REVIEW и подтверждения](JOURNAL.md).
 
 **13.12.2026 · CC-09 · INSTALLED 6/6.** По выводу владельца на Intel установлен [выпуск e1e5b72b986c](https://github.com/alkospacer123/market-pattern-discovery/commit/e1e5b72b986c231f964ccae575fbef98fa024465) после #678 и #680. Штатный опрос 3/3 подтверждён. Владелец получил ежедневное письмо. Приёмка CC-09 без торговых действий завершена. Состояние LIVE этим не подтверждается.
 
@@ -21,7 +21,7 @@
 
 ## Что осталось по CC-10
 
-Проверить получение и вид сводки 14.12 в 18:00 МСК. Во время приёмки опроса получено `DAILY=NOT_DUE INBOX_NOT_CHECKED`. Доставка аварийного письма на Intel также не проверена. Не вызывать реальную аварию для проверки.
+Доставка сводки 14 декабря и отображение трёх карточек подтверждены. Для одного из состояний PENDING выведено общее пояснение «Код наблюдения». Стоит уточнить подпись при следующей правке писем. Доставка аварийного письма остаётся отдельной проверкой. Не вызывать реальную аварию для проверки.
 
 ---
 
