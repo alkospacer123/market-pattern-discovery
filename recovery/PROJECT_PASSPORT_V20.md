@@ -7,6 +7,7 @@
 ## Канонические источники по задаче
 
 - [STATUS](../V20_TradingSystem_M15/STATUS.md) и [JOURNAL](../V20_TradingSystem_M15/JOURNAL.md) — текущий срез, решения и ссылки на доказательства.
+- [Манифест поставки](../V20_TradingSystem_M15/V20-08/pg10-2-release-manifest.json) и [порядок PG10.2](../V20_TradingSystem_M15/R088_ARCHITECTURE_AND_SAFETY_20261122.md#поставка-и-восстановление-pg102) — актуальные версии файлов пакета, установка и ограничения отката. Решение о независимом восстановлении всей системы принимается отдельно по [ROADMAP, III](../ROADMAP.md#iii-независимый-recovery).
 - [V20 AGENTS](../V20_TradingSystem_M15/AGENTS.md) и [R088 release](../V20_TradingSystem_M15/V20-08/LIVE_RELEASE_R088_20261120_RU.md) — действующий торговый контракт и эксплуатационные инварианты; не дублировать параметры здесь.
 - [Start Here / карта](../V20_TradingSystem_M15/KIMI_START_HERE_R088.md) и [архитектура](../V20_TradingSystem_M15/R088_ARCHITECTURE_AND_SAFETY_20261122.md) — BASE→ordered patches→DERIVED, source paths, risk/safety и зависимости.
 - [COC](CRITICAL_OPERATIONS_CONTRACT.md) — критические операции; [общий AGENTS](../AGENTS.md) — Git, полномочия; [HANDOFF](kimi/EXAM_AND_HANDOFF.md) — передача.
