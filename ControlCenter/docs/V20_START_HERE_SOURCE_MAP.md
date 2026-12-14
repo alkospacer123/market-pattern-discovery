@@ -1,17 +1,18 @@
 # V20 · карта источников Control Center
 
-**13.12.2026 · CC-09 установлен на Intel.** Версия `e1e5b72b986c`, шесть компонентов. Результаты приёмки приведены в [статусе CC](../STATUS.md).
+**14.12.2026 · [Текущий состав CC](../STATUS.md).** Панель и управление — CC-09. Два файла мониторинга и почты — CC-10. Даты и результаты проверок указаны в [журнале](../JOURNAL.md).
 
 ## С чего начать
 
-Прочитать общие инструкции, [STATUS](../STATUS.md), последнюю запись [JOURNAL](../JOURNAL.md) и [план](V20_CONTROL_CENTER_ROADMAP.md). Для эксплуатации использовать [команды](V20_CC07_COMMAND_CONTRACT.md) и [порядок приёмки](V20_CC08_OPERATIONS.md).
+Прочитать [общие инструкции](../../AGENTS.md), [STATUS](../STATUS.md), последнюю запись [JOURNAL](../JOURNAL.md) и [план](V20_CONTROL_CENTER_ROADMAP.md). Для эксплуатации использовать [команды](V20_CC07_COMMAND_CONTRACT.md) и [порядок приёмки](V20_CC08_OPERATIONS.md). Для разбора писем и времени опроса открыть [мониторинг](V20_AUTONOMOUS_MONITORING.md). Для передачи между исполнителями см. [профиль CC](../../recovery/kimi/CONTROL_CENTER.md).
 
 | Вопрос | Источник в ControlCenter |
 | --- | --- |
 | Кнопки, подтверждение и сообщение о результате | `v20_app.py`, функции controls и send_control |
 | Разделение по роботам, допуск и архив | `v20_admin_control.py`, функции _pending, submit и _dispatch |
 | Действия и контрольное чтение | `controller/cc07-v20-operator.ps1`, функции proof, reset-preflight, reset-robot, settle |
-| Задача, цикл, пауза, письмо | `cc/v20_monitor.py`, функции assess_report, process_cycle, incident_mail |
+| Задача, цикл, пауза, письмо | `cc/v20_monitor.py`, функции assess_report, process_assessment, process_cycle, incident_mail, daily_event |
+| Сбор хронологии ALERT и обозначение пропусков | `v20_monitor.py`, функции _enrich_alerts и _diagnosis |
 | Опрос, почтовая очередь и обслуживание | `v20_monitor.py`, функции run_once и confirm_planned_stop |
 | Завершение прежнего Diagnostics без работы | `autonomous/engineering_agent.py`, функция main |
 
