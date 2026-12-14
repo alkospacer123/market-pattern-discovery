@@ -18,6 +18,142 @@ ROOT = Path(__file__).resolve().parents[3]
 RELEASE = ROOT / "V20_TradingSystem_M15" / "V20-08"
 MANIFEST_PATH = RELEASE / "pg10-2-release-manifest.json"
 HISTORICAL_CC_BLOBS = {
+    # BASE+12 ControlCenter/v20_admin_control.py
+    "7d324a3fdec616e6050aed3a7d3b5c24ee9f9c8f": (
+        b'c-p-?TX)(>((n8VjrK*F0Ks<R$#|CUI|N9~4goLVc(RU<j*uFou~4&W$qqZ4|Grgy(OrNu+4VyrwYsaTs_WWS=(^tTw>m#*w!86y'
+        b'77hHJ_VKi%y}us8kiCsa_>0CO>O5$4OF}!Mp%#+J_5!9wq3wFXy=KSJnucDqYd0FhFI(Spya>QJYsyHVF__|$mhCt+4kB$7M8wxz'
+        b'vi0e1LxQNSE!ISvM<KB{z87iRkUE4hZ4<MoVf!%b?zAP*>_8(vd9)+qHZ`9*whvn@0i-KX_gKWS`$Y?=cH;#uePWvD!VZ8~v+-^;'
+        b'>3z^5`apsvCy>!NbchDzENu3mc}yd&2f(%EPK(y?x}k3DleRV?k0eAIX)BC_c0<?o#ww&6&9YW;6o<sJG;gz|VFWk^G_oU)2CUJL'
+        b'V-9;1(_KJ4@-{?GR_{#>|8<EU+2ZkEG$3Nh+GcCtTdEaoZJ#KxzcU)BXUfF%tsP~jU%{)I5)$>qhy&-xlGk`CIo@c@rf;W<xz^PT'
+        b'{qeNZg6({tKIu)3ztZKSdW6FV&gy2P*I$gL6S0Ivb{OG|tsOIh4<I&M{68egw~#m#*a=IgSHoFvF`dC$MAQiN{>A4$4Wf|xS|5&$'
+        b'gr6O!^HWQSop|Gz$dUGzon#<cZ^zTO08T$YJwJQ>^XV&MuN-oIes*%UI_aEth_gC5ef`EcJ#)^;t5>U6dSf;m4}0_BJ{;hf?9bcK'
+        b'L&-}~2tgKYM%s7`fWrIUVtCX0WL-_iqyDGofxCyNCwtf0Qc#?of_ORn4Zwt??a<BE^9caEwOgxB>*u>a&Q8C6{s+vNj|Rm#^VTg+'
+        b'd13tjg?ut!@VSk@pq??JkuSCrX+q~6>Jp~eA&hRk2!)^P|B|d|h#I$(nvePdt3a;X07oc<Z!bZQK`Z0nA)rqIsJrL8+RFC)7#9Ov'
+        b'joB*#3QbnNcfUp<T*b`x+rakz^y6@5UCoB?#-sO_3#&gJ47nIJH2BkzF_x5-oyDHK$XQ#UTNa2Ups6=2ry;JEvnKE_Seg(FNZr(s'
+        b'{4@4IEG0aPh87|YPtMNqN%bQ8o>-FD>IukBYvVDrc-1p-J2CA5f*cK?$gV?%gdre(3@Buqq!(v^C^THMg0l}+Ubx}b$_VL_MooFf'
+        b'<^>1itu#Ii_B7JGK$F%145pZ-#-$Aqi|{YBJ&?1HwjYxrVrhVf0ffXnYc%=T8;=Gcl6)=!3mOQNHC=n5V84JDeB~HOj4i1)){6Qr'
+        b'35~$s5Q*y+WEgx)SCb0e76Xb7#8iy5J!ZLHXqZSxI>dJ1dx8hUJV?dWZ1fS7-MXIiKK4fA-rMm|k|MAI93(O?HAFD;sl9o?t;rW~'
+        b'RTh2dF2b0YSrp~8EQ;yS^HF>^9S=asDj6=|D#oICfQ`0R+=$2*&rJm(+HG?m&|M<N;Byg6d<28lUd6r-66LJRK=$A}8~*)zIA2(!'
+        b'K{c+$bLYa+k~=Wn1Wsr6L($<z)Yr`-ePFnPC^NUIZNbHY2mbNLl}CJ+CE^sV;UH`IBCw-RFvs<r$Y5Y}Hg*>fYlCw@bG)$wxAi-O'
+        b'7y;P3#}jaU>GEy{frK~mFOHn93Jls{X$%z*wBd^hazMc}1B(q);@&M%z#*cSL2HV9XuI)d%Rt4Snh^Aak@Y}!j0+#U6A)H(rL1e{'
+        b'O?1!~x@jT{KZ6r$lK>5jq1(*yJUx+Bp9BW(U~2!TopxTmIr@bEHocxrdSh$&aX496^U*&N-SO>v1_)Euo?17v>16y#`?q-O&xXB)'
+        b'dg)zV4JQM5yN3`oib8`jz<FxDh3Ibf3GnYoc&-2jkwReLX*R_cFoB+T<fJIvrI-U*F#idnSYoU|Fa&)+bW>t4a%UwdozC}>Ilr9F'
+        b'7C_Euq3Fav*k;9cfdkt}WW4}`*^BH9$A{RN&!`e%R@SehL^d&n(Ynpe5X+epp>DT#YA&CbH9f*;!XP*%5JC9QV&1<9h{5^m*JtO?'
+        b'mV>;y3(|lHi2->1wb+gyqaMQfa)|`@+Ep@%fd=ErL%RD4a}@gtom25ss<>P=d}_PEO#8{q%>ddBVe;rxV(U=Ti|Q(lD@2fO5J?Dv'
+        b'xh2rK<m@pA2jQeACt#)TbxRe#Vm-GCsLH9KE(q{5jtRrHS<yJFKXGbpdkbgea)xEig!sx0#j9tF$6`9Q#=Y75Vcs7In5km$NL&fN'
+        b'kvc7;Tg3yl(mugtOD<58iz2VaOHvP6#W7Uz)s_r;KNX!^Q5w~5nE6@}`4Sl=p;zokd|tOkauU}q<rrlc(r7?4OZR`-yYDAo90MRI'
+        b'4>S|b+fkex8D!mqIJB2O(VP&{VvJxQIc>#TNced|5|S;k!F~Y75Ifr;gESuVd+#3Yt0uLujp;i#m>{lrd6AeKDM-SI7Gx?rLGoKB'
+        b'fR#K~pd=rW*9ER8!Q!FdrlAZPH}GiDz=adnkb&X7PnU-NqY8L(@|}?mZbdO1y}f9i-({WNk%#*Xt)28f3@dC!V%_(+vLa$~4W=By'
+        b'4u$wu8n!#F+vWEP)PIDmMp%5xExxokdDJ1<iM${tsf)l1qcuU^+~UF#0FnL_HdL$hl!Y#FJcb!dH-UNEI=K^ap*{+!NcPN&0{)2%'
+        b'x|>1+JpRy!zYY7>i{Sv{vfdctpus2WvNx6^kUL+`hl4bU*1s0{C&2O>yHs?u&LqzzsS?VT=K|#fGk~U#CX3;0c727In2Ej5Y?2jx'
+        b'8*k`*KO3U|(9KTfyw7Z9A@vfM%sK86AO)%<Kz~wf$_!CEasC$!8!EzRmSYKzwgixp=lLTQj|+q*q4WXjOde$^QvvFw{wx06cJ3O7'
+        b'fhMT&E4aj1UF3F<Ou7(TeN_(D4xP34NR&}5+lPaOGj9=5D2mJ|OuNk@d6$oWzQN%PtPi94hu)%pDeaL9puj0aLT~F#Fh`}ehQNV_'
+        b'yV^7}O^Y&6lXwHwB|HACL|##HIhrq~K*;bnc$mu#AxQ`cnsgN~G_xC-i8tl4p4<lIbQ=A>oBG$DIA~A>yf(+Xal8z)R}nZWBCqv9'
+        b'Ra}Cyhc_IVf&ds;$MZcwWP?Lo;3c|n&929`=v#>N$-b-ZdC*xypcBED-t5Cmyo!Ih4C#ZoaaUCZiC|W%_?^GSs{<8LT~Q5$rR)tp'
+        b'j3!ocT|AjCEN)b#wuyj)`}RTzqBa)qw<&O8Pzt(x02^h=XT$k){Bf^Ne$8)uC^a~e4GFps)DLF|w?C-fM|<{dh}R9==>{0r8pnHH'
+        b'wNy8o+<+uUlE9Rfg}WOW&~jwcxEH_Fhix@}F@v*Qn~R#&=UkTf+;bQWhLgo;q2w@k8H>T2+(RObUy%*@VKF;3M&EdK`z`o_Z6Hp>'
+        b'StRaprO`<*aFgrY;_YretCdXU@qq$*ByRob<lSfnHXi6XDAD^|nwU_3VVFh_O+i~XcU)cZU$ZJp=PP4AOHYi@qBsB5n%|7TIa$5y'
+        b'!DwOiCIjp3Z2IeP#yLLekH$dYWD0MK*{6KkRCf2p>HByg9Xtshy^sc2jLl@v;9t<Y@QaKf(ouL|NX`{9*Pnj4g7|cX5kGFEo9!4P'
+        b'CA_-ERoAo8b?d5MwukR*U#e053QiVGQ3hBsk`trtC-6VM--a;S_s>q-BX-S5*b92-4UA&GQrs;APVpZdGQTS0o;o{P;ihYWE<yB@'
+        b'wLEWM?!cuPrFitD)9Gk`<u@Zs6CTb^e>#729M)L;HJ17k5<adwkenL=PU)T&zAp989h|i^+iUX0_3pX3#$(A<OOM$4FWP`|+`~A~'
+        b'q9@98DJ*C@YdZ)amC=~DiT%h92#uL9y)`$Tyr7xC+{hP7EAKesXw`b7V(1K7vOX%T-F6#NR6=fdQ-sMEhioIwkoU69Oib0(dQlX5'
+        b'%Q#Z+3y>)J_$%4*C$mOYg{D-*91xYv;GOqPG<or}#jkGB(_nK1b~4Zvk9xcS%XvP05=GTCzEPo#s(0iRG6};Sh_o!`xkeIpGhjPr'
+        b'1W5_M4QFKB>Q8HGZ#;-Wc@_R;3@XAORuunp7_Z~M4A%NxrJYK%W_!!~8)zJD<4Bea@U+yUw}CT{x+k3jaIhrX<($kU1c-fGkc`rc'
+        b've`MNhzO!vF204>?a|eIh`J3RkP8+VBDo8TT)?x<Acl>6JQTw;bJvu(oNLDkngKNexfLHg#liV#ki8@kpKnj@%!-_5AMW$IGFJ*x'
+        b'9XTUW5^_Nz5A@(Yjxy0DYsq^+#Jl<m<}&?myN~wP11?EhdgBFy@fehekDr}_RDh^hzKxC#@y=8zAs`1`FRvBj``0=!%CzzIXkf_I'
+        b'^C*lR6s?TDS)zVrVcE*i$Moq+w2UYc+JhU2S0U~(^h@u4UHm$pPTrfv{kSjfEf%xUTkuo!XKWvP=-?3s-!U;Atc+21(*?Ng2`|8c'
+        b'7k>Yo9j_n<1wV98`q(8^O?NVfN!$wbX+LTwX7;?=?@82;Lo7#MNef|z_d-IFd(Yab*tP>xVP=BMC2TkzW|#HR+Fe3u?UNkr!jikX'
+        b'H5Hq@oleKu>0@m6dKZ$K4aQd=r=!7L^@<AcVtz&=+I<>8x);GAfdiU*?t;QUH+8%9Z{~|xQz^pLlwXD!1@PwG5gY8IU9Ox$t}V}F'
+        b'fxT<{cwCg3dK|_4JdUNEj=*kA=|j9t#FAUQLwq~PNv?EvhqpNbzn=Sh%py)ssyj!r5Mh;YE9$p-kmnUE>P|%{`rTmyj-Y%_q6tLr'
+        b'?wmL=#u%euMUOriNlERy5b<vqxI2tu1#NtLkuD%3%JxXc*^HMu3R}u=SV86)YF+N3Zk6`vtD(<ZC#~15v(wh=SFiNsAeXz4tPI%Q'
+        b'tSp$M9#aGZ@*U#XjJq^Uvj&%<UK(}w8e2j-Upk%BHwDZ%*S-^O2_MnDC!>DMS<hX39UYZQY+&F7!RVaK2wt<2<a?35xW#v(fdp7a'
+        b'<U|zR^$EDyI>%~o9FWJSW(L|eB#$2D_l6~K#T<sXCArSbk%+TA;+;B%R@w$bb~tk}FR)P3omwEQV$+qOC@>52>&6u=-%s3Y=HQ*&'
+        b'$yuj!Oy>>WkPlPdSEL9fozEpv`;3x-xi$~Io7xEq0Q|#H6omAq|CYK)B=~%4v!7pLiJ7fb=DUNwgCt~5wv)sESS0rzY6)Y!P2zSV'
+        b'5561?N>i1)_VB7#B_SR+yoF|vd_QY5SLI6b=;}t1iZ;>mr|;1&8i@A6+Frj*bI2dbE~>xiB55vC7uvkXFufPK;08KP%jLE4g}Pi;'
+        b'_r(_pk810JDU5`5Vwre`l^$a;aV@|aJ^&%PHpO%~`Lg9b*J7T540w_L_Q7CSL~>d8=Z<NXA$<KG_ccDNwdWf;8Hd01$It9zOzM0G'
+        b'S{ZrY9CjJHd>M8#>Q772Do5ieuTFR`BDx+q<)v>cKW1yAFs?cn`2;XG0nHlpihBz*pb~vKQQp+Og*ik12tt@*rc^EtxSq+L`h3%L'
+        b'axPN&S-jkMQBm~^HO^^3ROdUtqvKNki)L?@-hGT-97uBL214Wz^vnx1S2i8lPDmM!@}IJ_Gu24hU<JDt8>cF2Fh`a%<OPw%7wKPf'
+        b'TgfK<!d`!-u%mVps|wo*1{QWp$}|UmMew}J&DZ~Oi8rSwX$M$!!FTUv@==$^M|5MTo(p|&Jwxwc%@@L7EN0hp?5{~!BGJuNpMN-_'
+        b'`YhL#TL$GX!P?yET5IyfI62RCt{l_!x4&Sh8vFHJDcKSw|9m=@^a$jKr9Pq;%<b{6$Ln0zlV2y(o5Ll)+`;cF?<IxiedWDegd#N$'
+        b'k3#(NEpK3tiAl1T`(`0NEpjZEcpWZQ=9V8xlpS&xcB^mc6A5{(O%)Sb0fh(yZ9ad4QHNJFMR5klmb<OZm|m_3=q<Snoq^I&6QOLt'
+        b'8RJp`ja04`@k=v_Us^JNNg1lEu1S7%o3i2VsB=%n??@))<TZCFb%mK6RmkHem})Gn2y0p{ipzK<&yGy}rMf<&iZX8?w9iyt@=&-y'
+        b'06jdE=&C3rMHo23!<8Xcl5a+n!SselB`K7g4wS1o-BQW})6_51aB>$6uD9|aZp<_Wfa|I+*_4x$I^&RSoZM>`k}ClpTmDtYMWV@-'
+        b'RV{2I$q^!dq^y2R7*GpKqxVGLPtG&wDK~!}qzdVg;7a{U1=}e)G*jBuZ*&_~lvmg73bX*VkP!kIO0dK#{*z$*BANwwE2&<T5kM3R'
+        b'rGW#P9iQB+`SAia4sir9xT^j^=|$xM;)R1;Cw91~tzOn0NV)fRe+5*TG29o{<A2ABX7+Chg7$DYHp$qXdGc5cQI2%1ys<Ggb-Z=?'
+        b'Sn|J<OHR73pWShjZP4ykXhXq<<y|dGdzA+LP}ZP=$3N6w^d|z#?-UNnuuVd1{0Eu!Y_0'
+    ),
+    # BASE+12 ControlCenter/controller/cc07-v20-operator.ps1
+    "62635924eafce66313f1020ecf1258c23c3e44f4": (
+        b'c-rk-ZFk!?vi`1LfwR?FiYFqMvLs7#j_$4MD6LN%+m)R3#qs5VNYG+Kky?_nqjmh>@5}(8NLhC5rrUn$hr}WQ41mGBJTn-6!wwHE'
+        b'r^mwB7fS*E#X0*49+I1kB}<X=JV_7O$@u+v!otNeNpqH@EaI!!o3kKI7HpcQf-j;lw`<?P1HTeJ%aT><36{js+GZySTc(M>^71f='
+        b'VWKSOQN;1#U!%!eb`$3FWR<f_EICXk823D}%z5kyyLNH7@FS6b2P+EWtA=@5!%mAvja|IwQRqYesmL3~G8NaMxG|cB_$0hlE)4VX'
+        b'BFj@4bXi{{z8G%0Y>&O(bF6F*Yf5lDJ|(kj^$S)T`W0enGE4Gdb<j3N*kPIjg(Y8Q0{&)svV=dW&<&~Zl53Hc>2hMvP>%tU#f;+L'
+        b'D;OF2L&K<<wfZ<slXOJg&r%VHQ~;}n#uO*1!Tc7SNa*EnVb{!hFVYOzehh2N@>*S=>Co^FKENg-KKlTi$y4qN%jtiJ!fX1A`*Zph'
+        b'J?b&`GHV&Nx;%XGED~~zBEVOEnA2!4iSsmxm<M7f(htBuuHRYI3woy_5<C+R_FtyqHEiyK=Q%wK=Trmi-?Ah&Y5`14f)@+nH!fyL'
+        b'5?$7lkIjO;9`MP$4TFXiCpm*A^ERKS$ql2HySojAWf(V#VN0IRH$*@b%-b5x!5YYE3)>lN9@fbtdZ^1+_<z1$3I?kTOlIJ^-ONkF'
+        b'W$rG*ECYImrbJ7UYi=~I;Anx|Vkgxg0fjSdp2LD>ApaS&W<2)UMVQz@2vZdemj?$asv78962`f?wFK1$OQ_FzHXk<r$*w@RL9G}*'
+        b'gKqpLyqsB<oY}O2?xJDp6@zqSx%d?39*Lj$H*=VU3n6OE^56||t2!$-;_eqb_vS{e%5*D<K?sB0yuY|4?q`3q|55fgh)KYIR3Q##'
+        b'P0}}?d=7cK0?K~%5T3?#J%=LU;=8|;*XpGUlxCq1J`dT=y=aK@!rvX!77T`F8@eSou}Fa#;B3+`U)x}XVlQ0s$kwky^rc}CiuBU7'
+        b'uX(hB^9W=1ZNr#aEvsv_`rruU&-R|x?R1P{eMH<{#fo9Lx|`tz>|nohxtS9EWR@wDNITEg(0!4HSMwbAegoZL(iu4H=MVP5ivIr5'
+        b'-kir*04P#A<|NL3FQJ@&6vU2f9xiJPPE2rbj>jMXN-%vKl1{pU@r^pLO*G~IPdy+MWClI}=~fp-wgMH&7?HDA>ZEo;{kNB`<gtEZ'
+        b'D$|FZ<ZSu6@Yq@=K<>XJ7Rn(>;V8tyrSnaVyBfQzSj;p*V<|lyA(T<N5dIH5f<eQ2z@rQpQ)))!uoV6j!HH@&88GA<b^<W%S`>ir'
+        b'EV&WsbS|O@Cs`z@d)_>Z0Py9$NK=+4EXOmCVO)I01R|A;5FS$730xS?ZnHza%vY%Za>Dy)A#h{>3YUNjR{%;=b_k~t#=tLNDAEG-'
+        b'6b5US&jk~o06Q@>dW@_dvOHM98Uc2B9~q!NA18Xr;)Ko8g!^(`Y{9dSuu2=Wi?Cs`%7(kaRSm4)8YSc*?4?&{U>`WDZ1^o0?j^D-'
+        b'Lw1q<hLZ-ap|If3I7A48sP7u(i%=_2T_#cJt=Vk7<QWJO^)5ggvk=Nk9x;oMD3gGc?fuU`TPDs<jmV5)#TS5#1aK@-w7z{{69p4M'
+        b'p6XE;3)}>4hJDt0r`^wO;RW0~n6;h*E3r2XgYGu~4@J?r?!v;+p|FPWe}K?jr|))M<Aq%M3&W-1hDoF{kQQ(L6~q()MGnG|ub>5^'
+        b'T`(6(>}Q&wxAvm1At}deVi=ixB`ueTD1u;kz*as^5+Rsza_XK=UX3R%{5Tw)9FC9i*XyH`(OY+Pc7zYpACHgD$L{Ib_yix%N7Fa%'
+        b'+jr-q^P^LGF&RVnHvDBgHSRX}LoUGf5-?L_Hd_V4Ky3uq%YD>tS9UDHfN$7je0WN6W(L~41U&$aM(CH#LBI<gkbzPYCIlP6IQtD^'
+        b'O%QAb(UpK06zH6TQINX-e$QbTW0s;@Ff1Y_2$7NX@K-6HMToAVoJ<Fph>t+{3StVNMm}NNNET+D?5$*|4(U`IigcL^^cwV&ZQ?rY'
+        b'a^YO+Gd6~e2{32<d9sSZI9!=^gS?VrtQ6~eBsb(_hYG<TM#tylS3sx0J+#KP(h(P2k2@!~U~DET3`ltvEl<{O0Hm1l8A$3`-fO}9'
+        b'VGPs#;GT^p=SQRC9g~s(5cvwWDJDi~eq@8xUS*iv;OEz)qhoW&HZgJzK`zuL-6VAb4i?pynp2t^6#bEzp|vuv^}iR6HMqQOHG6kE'
+        b'rbVl<ia*AHTgux5HQl8b#W3tp(gzg1NA_NvEy@VG>Lgu&7ThE$N-y=#*bHbd1e1MHXHUjIx#N@b$<cVqc#x9<%|keuH1v2RDItr{'
+        b'6@#u7N_RGTHyzuIAkaoR_0pRR;I>l8Fb0Pr38Ai|)MPSIgn1vqlyn15h{QsGU&VPi^TU7~Q7#pcn1xg%^D4nQu>p0CQa6to#hv>$'
+        b'%zK>2DJA<Wa#=Znd)lftqE7%kmvR&c4Izfvk{;8}fNOcf08@QowJuE>q?KC^W!4p7fvz$k#Y^DYz_~9jv`=CxEf(B1yAy!jlt7%J'
+        b'K}-Q$EW%I1w>+L{t0>{m2L5KOA?z!g#KfHl#C5Mi#J@544B?x$B#34e4XPx9W;M&h2n}zr%0SpwG0d1m*RUgPR0~)`EPnhzpX%vI'
+        b'=|Sb+;s5BbO!s1B{mQNXfKIxXx9w)%L9M*UFxvKxV@AfM0?;QIHsykTai!=O2(4l3GDkW+KRv^=!8L4_Gcwlf9K@nXVFti}xzatG'
+        b'og#>xo`X3AsJX6@LeNs=(0|D(n&fn7Bkc9@=p4PDPKCmFWy1U~xT2lz<`GvzEBNCbOeR<Mr}`H?r*tehB`_}!dGvLz<!m&aeg^3C'
+        b'>geSA&%6ChF*6D0E|>PZ+{%lGX4vv8&+!ir_@HezXl1Mt*)pK_m-m4EBy05eDiwpju*~iG5Xu3;T_(G(+78K7Z12pprxhbynzJ+x'
+        b'jFF7Ual^m3qr*3_{qd_Qz~kd%cXaZ~MN0r-`lfyK)9C2j{cdvl1|T(d!yq0yl?JQEv&re{YiNDj>bm2fVbD)U=O^Ro)K#niSPevx'
+        b'I5wW0PVoS$<iScn`|HW+uYk;{8_x1(JU*j^x$jQSkB)UWdZQ42nF;~;^U3IB`t}I>sV+!qGXC-1(PUieDT$n(ygr(|CHxNqCQi@6'
+        b'-JFjP&)YEO?09sDvO=3Z8UI|&boj&g@C^(o`u_M1e!wch&>p=$f-$u8)8m4#TRp!YpS!4f_j;O77mO#!B2KZvQ*ThsAcW6y48p<7'
+        b'g<$AWAJCWsu+qjHgom;fvo+&Oi0{$;k<o8TIvQma*IUv_kioae;8VT^+yz7<DZ@n|Qo_^<`~kWVcw4gn&(`86V<Z=C?D5h2G0B@0'
+        b'^T`o}d&&#m<1;ctYW;mCKcdJEvjBKJ-weGy9slee9-mG@0+ejPueYZsN9U)L`VKMRS@uOoKYCU5@@mP?_M`<2)LCxmL2f9OEk%a='
+        b'Ydq}dA>gfwr<ERd;|_k8$7yJnQ}SxNe9iN*Ew&toi!dJ|Z26-P{I&%ckA!XDY>w`WD7siwb*~yjKLi%4y;m{i9z&Uzm*+qVTXHwW'
+        b'L2h$KqPWr^l|9gkhRXAeM2?u8z#L(W_!$#-DvVS3TP6X~7AcXYoL|fS<AGL@x_BmBD$7)X%^-H9phAb_C9L+><C!Nd^AATg%1-=^'
+        b'YW_wwRaEn3!T75kZn44#9d5D0l2xN*62Kl2M0j7O3VtxA226!1Ao6ugT1g77Ax36N<SPqE)TEVWCzNzb1yv^Ha|oXEl*d^pjiy9W'
+        b'j02Wh(WPFniX=KiJE^r}_~+V6ZON2_+Icor5>GW_(umScdgI>BpPEkX*{qtT%J!Y-MaLyO&v80sMrEc|i$P7hsj~Ac-&$rO&m&RJ'
+        b'x20DiH|ZMky96%*eTJaz^yK&#mdr4<MKxp!U?;K8Zpp0tMlvwP2m;kaLMTS5FVZISu)a){p*5MR%xWsp1f8M0&SI5Q2b(UQfu(sa'
+        b'7R!9-ywpDdR^+U;S3JLXL3~x$g{*#+<U_*uC1%4rRR^Q?sF;VbhSUi6CQU%AB&Wy$Xy(CKWT=PdAZH*DUw3Ws36%&Jy8t-{praC)'
+        b'by*2g+%i9OPR*yfKz$v3rza>_fzsQmURIa(w2I{s`v#39hFe)A#FAMWq;(5v`67|B>;!O*cwzltxO&yaZtCh)UtjIMef?q$4&A2i'
+        b'FefTT>)=+&bY(-wc=8~*6PF|#2Wo+mH(4%nN9M&aI*luwqawRfP0yTTZNR4TFk3~WgY_u68sZXUjgKthqa|3ncmvDr5Fmj_JX8z>'
+        b'L_j>Gf1sy3d1k{4TD$NszrD?X+Y3H~9oRtKritw9mhp0xd&3JXvCPATNP++a;qu@B-a?FG=ZRc%!$=JCrK*^8Lw~rbo_r}QH|2@F'
+        b'ROOcH4i6ub)Xi`J{P&XhFqG_gDY-CI+`uJc-Qn;8&N#PMdC(UzoHR1*;2;(^4OKybWht{Yu%ban_!;;F1}V=I3poWAAX$J5%rf)E'
+        b'g@~_1(D()TK1l=p4qb**ZS7E3Hpxdl4e+n2TTnRRJzt`EFW$;R7F`Kcyw2u4#onL^I13spHIq#p8??cu)1<$4B;u=lZobrgf@qb^'
+        b'WtEM&DJoEnewcv_i-vi3Ps}WN(X=K_4Zxj?bcaas)SH7eKQ2gev@*3yoa8%rQ`87i1sPdAtm~pel^sQ8a-7ol&nyEVp|8tN_(D`2'
+        b'C62f8b#Y-q_Z3<RtPlQe|Lz?A-@p4{)1O~=zSH-It-U+zf?EMS?suRAsZq(JB3E3+6gP~ovCf!WLa|L0meMv8iW#>yN$Y;SiXypo'
+        b'EwK#6*QDxKB4ggtpS!!l4%fX^iq~>qul$M-vGZALR|B84>Wb8<LSU4)LQ2#-v^&Fxr_>{@l;3R43nHR4880<SmkYz6+R}QdpkA3U'
+        b'U5^Y#OkuFpE>eXG2&7mErrM-Skqzp%9#twhD5?+isKVyyq1y13hf5=;%Wy+qi&>nwB+dxt)p{|z5u<H>z~(}8m}M*B@9070l^eH`'
+        b'+Onq$Bhjn@w7_fmrwmkG)kv*{L`|l2(E4-VR|ulfc68C58cEq8?6v(G2TMXYei6o4G1};s?hT0zt{gysLro9n`XI^FA*<Rr_vBok'
+        b'E;gfa2YP8NO$By*H#vG|ogEgMEiv949G6jBVku*B*>3dPp10@tLA%Xo+z*`opgWs&_GZDL>-2rm=d(`NbNX;ZI!|4|lvxDW_<+f8'
+        b'9bmPx5EEjnAV7;o*ac>bp$Sd*!o~7@d%0%+QqKh(!k1VMEHeDC<5j{itdOA^<LNAfI16k!UI?o>ni@KV5X<4B2xegvh7-bhHW648'
+        b'rlyNzySAzAE&;7?8#QJO9I@BxwPt>2uj{nBv;A2w@Owem?~6fCwA(GwpY3<N8Ga~Xi2c5pac9=u+v85ZGiY}^1K#!gf$;Yof3Mf-'
+        b'_r0Fuc+}Yuytlt6dhJ<nU+e?<Zl^yGd$U=$v)A|b_u7LV-xu93b?%5>XVCZez*q&&pzZjM5UtrP*l%~*{eHXG?gnix0=0~mFFKt2'
+        b'JwE7rzSr;c_WNF|-)gnmEw9aer#J9>{=lKm?Z9dEcu(xZbOSz^wFXXaCWO=L_B<haJ-^-dJNx@Sb#4XS_Mo%pv^k&cdp&Qj9rS$e'
+        b'4Z6P9622G=yne40>~-n$5Ck#1%3g1zpz1nQP&TlC%C<I4dj%1dEJ>}&az3<<XwLi<z-@fPEc~A&TH7UjK^D{a0Mbtv?8+=*Dqa$r'
+        b'!g{s~DN4)2dC?+iZ#o5k`NA^H+s6mUyu!``>=>(oF`iaH>2X3PmeBJ!1CT79S<hV<gpEm68!igDl}e-0EtS>RWxkjKLm0l$aYFI&'
+        b'(pG^PHp%aTOsYVaZ)H4p?~@|4ChM3tLyM+cz1~vhdAs7_UfBd)WvD6y2;GqQX2JTSDvA-*1BT9&^{-A-x^FRW4Gg5#hR&rvzM@;b'
+        b'12q7i)z!)!WpU)RQ(5;}q9z$snYnqNI*?aCC2=_#DH9mBR2j00oYiDQGIZ)&u;N~g>5sTxDE`AMS=;)e%p7>Di&S4!R}U_(GHKzQ'
+        b'rEP{E5V_+Yx@6MniQ!sghEA|-+*Anw6j=2_mdRYIzt-ig)9jRs*c8HaH*f;PRojfm>`L*X(7NZEAX6_~w*zVjV?dYUF=De-80E4X'
+        b'20-Y@A<Q7HD_l9f-3W25K!b#2!Mn+{Pbe!w$ww;v$>%)BToL*{tat(khQvWRIn%K^mBq0HuWx~r9GEecZoYr>ON+7an+9Lq81qP1'
+        b'v%Wh5r-=v8Bk+rMMUw$2Ya?*0u*qGmuCp{l+9@kbUP&(Tr<Mk=%IhTzKn=7Iet>AxM-Eg+AFU6tw<cSh35`)ku4vTPCP^HG>4Id@'
+        b'mDOM<H6Whi6NJfgSqFG!(~C-w+%&!iyuzaohcb>hr0@FN!$Y772*Ch%Ca=HMX9+c#SfhwlHxO0(hKD(@tl^k4ImSx!a{L?v8hz?o'
+        b'B+4!;nX00bOT7$zt*GWHwz^nAKTs3Qrd(nCZv3Iyk#a-}FN)i|hdznIK`KHgNZV-*I&G&@4IlAq2zkl9Bk-!k<}%u?Lr6TNE}!qm'
+        b'I@=X|(6<_V#G({@=!N(ztQiF@s8|+?Fssh+cltc`Uv+xy3ySy>b8OH}9sEpO@z@~msPdNRE{x(clI^uhYWl+Zfoow+JU{~nung$)'
+        b'h}@{o(1Kr(P@M7uI~<A1WIZ}ec@bGHL7sk!Y4u@w&GHl~UpJ#0r5}Y$-+dVB?3AmOeeV90uVyxTdEnET2eY@;FBl3;x4Gch-mc_`'
+        b'DkQ>cO>`~jLNHqT2e$s>0K%;lY%iX06Wva%+=Kf3fKuABGKi8r@F=t9$?|JaIo=x3rO6)w@i(b4B55n>MIBL<G1bBtDj6=7#+0rw'
+        b'H@<AQery9ZgRTkXZGzg6yd2n2Dy}GY5GyZxOWpLn1NJ0SP*i-}ZByJfNcT<Cu8HKzOSfkCXTg8>G`?ZzK5pUZ%?FUGQudt#HWx_u'
+        b'jf$%Jae*3sJU})PAXg+@@O&#w_TsUT>!f^}&HzgzDZQn6tK71(kMw{!VW!>}X<~q@{|{p>Ln#'
+    ),
     "ef2fa2cd6b0ddfefc920548995274f123c5884bf": (
         b'c-oa&U3c5K5q;OMK$#cvL}Fz-n-'
         b'8aMk0LXP&N`AS%gJVw93F}UEv_koB|zKSZT@@j0Hi3&vaRaDA;H05FqpY>2eB+`IPCRbu^?I|Sx;o?ihVxpvk#Xe3<bI3#akwo2('
@@ -223,6 +359,22 @@ def old_launcher_bytes():
     return data
 
 
+def previous_runtime(manifest, work, count, diagnostics):
+    """Derive the exact old worker pair and matching launcher from reviewed patches."""
+    modules = build_derived(manifest, work, patch_count=count)
+    launcher = canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1")
+    if count == 9:
+        return old_launcher_bytes(), modules
+    if not diagnostics:
+        launcher = launcher_without_worker_exit_logging(launcher)
+    for row in manifest["files"]:
+        if row["package_path"] in modules:
+            pin = row["raw_git_blob"].encode()
+            assert launcher.count(pin) == 1
+            launcher = launcher.replace(pin, identities(modules[row["package_path"]])[1].encode())
+    return launcher, modules
+
+
 def historical_installed_bytes(manifest, work):
     derived = build_derived(manifest, Path(work) / "base-plus-nine", patch_count=9)
     result = {}
@@ -280,27 +432,9 @@ def base12_installed_bytes(manifest, work):
                 b"        Start-ScheduledTask")
             assert identities(data)[1] == "83cc20df33abadf0895bb42bf9508de8ab45c08e"
         elif row["role"] == "CC_ADMIN":
-            data = canonical(ROOT / row["package_path"]).replace(
-                b"e069aa88bb7e32df10453db494773169ededf075",
-                b"62635924eafce66313f1020ecf1258c23c3e44f4")
-            assert identities(data)[1] == "7d324a3fdec616e6050aed3a7d3b5c24ee9f9c8f"
+            data = historical_cc_bytes("7d324a3fdec616e6050aed3a7d3b5c24ee9f9c8f")
         elif row["role"] == "CC_CONTROLLER":
-            data = canonical(ROOT / row["package_path"]).replace(
-                b"# Known launcher blobs retain the pinned worker contract; BASE+16 adds safe exit diagnostics.",
-                b"# Known launcher blobs: reviewed changes affect only pinned finam_live.py / finam_execution.py hashes.").replace(
-                b",\n '99f61a4c1caaaa4a1ae83e495aecd0fcdb9b45da'", b"").replace(
-                b",\n '39ce25658c39eb017a4ffdca1fcd304f3609a592'", b"").replace(
-                b",\n 'b4b9e2cb249075ef0e7a9b3923d6d510958f5295'", b"").replace(
-                b",\n 'a1c867e79e96cfd0804ca38b199774ac4a9261cf'", b"").replace(
-                b"pin $operator '06a855a449420a23c9017528e58acfa4aaaf8282'",
-                b"pin $operator '83cc20df33abadf0895bb42bf9508de8ab45c08e'").replace(
-                b" # recover Ready/HALTED; a stopped START retains the separate FINAM FLAT gate.",
-                b" # recover Ready/HALTED, and FINAM FLAT is separately required.").replace(
-                b" if($action -ne 'pause'){release}\n"
-                b" if($action -in @('stop','restart','recover') -or\n"
-                b"    ($action -eq 'start' -and $state -eq 'READY_HALTED')){flat}",
-                b" if($action -ne 'pause'){release;flat}")
-            assert identities(data)[1] == "62635924eafce66313f1020ecf1258c23c3e44f4"
+            data = historical_cc_bytes("62635924eafce66313f1020ecf1258c23c3e44f4")
         elif row["role"] == "R070_LINKED_SLTP":
             data = canonical(ROOT / row["package_path"])
             data = data.replace(
@@ -447,6 +581,32 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("6e6443369f90686d98ebedb8d36d49022e0f100c", launcher)
         self.assertIn("dd55f201b3e9a92ce5fa3f927289f5a5ef89366d", launcher)
         self.assertIn(by_role["LAUNCHER"]["filtered_git_blob"], controller)
+        # Reconstruct the accepted launcher/module triples, including BASE+9 CRLF.
+        sets = {}
+        with tempfile.TemporaryDirectory() as work:
+            for n, diagnostics in ((9, False), (11, False), (12, False), (13, False),
+                                   (14, False), (14, True)):
+                previous, modules = previous_runtime(
+                    manifest, Path(work) / f"{n}-{diagnostics}", n, diagnostics)
+                pins = {}
+                for path, data in modules.items():
+                    blob = identities(data)[1]
+                    self.assertIn(blob.encode(), previous)
+                    pins[Path(path).name] = [blob]
+                    if n == 9:
+                        pins[Path(path).name].append(identities(data.replace(b"\n", b"\r\n"))[1])
+                sets[identities(previous)[1]] = pins
+        self.assertEqual(len(manifest["previous_runtime_sets"]), len(sets))
+        self.assertEqual(set(by_role["LAUNCHER"]["accepted_installed_filtered"]), set(sets))
+        for row in manifest["previous_runtime_sets"]:
+            self.assertEqual(row, {"launcher": row["launcher"], **sets[row["launcher"]]})
+        for row in manifest["files"]:
+            if row["role"] == "DERIVED_BASE_PLUS_12":
+                used = {v for pair in sets.values() for v in pair[Path(row["source_path"]).name]}
+                if row["raw_git_blob"] in used:
+                    self.assertIn(row["raw_git_blob"], row["accepted_installed_old_raw"])
+        self.assertIn(by_role["CC_ADMIN"]["raw_git_blob"], by_role["CC_ADMIN"]["restore_history_compatible_raw"])
+        self.assertIn(by_role["OPERATOR"]["raw_git_blob"], controller)
         self.assertIn(by_role["CC_CONTROLLER"]["filtered_git_blob"], admin)
         self.assertIn(by_role["CC_EXPORTER"]["filtered_git_blob"], manual)
         self.assertIn(by_role["CC_HISTORY"]["filtered_git_blob"], manual)
@@ -895,6 +1055,11 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
             package = root / "package"
             materialize_package(manifest, package, root / "build")
             old = base12_installed_bytes(manifest, root / "old-build")
+            launcher16, modules16 = previous_runtime(manifest, root / "build16", 14, True)
+            self.assertEqual(identities(launcher16)[1], "39ce25658c39eb017a4ffdca1fcd304f3609a592")
+            (root / "launcher16.ps1").write_bytes(launcher16)
+            for path, data in modules16.items():
+                (root / Path(path).name).write_bytes(data)
             old_targets = root / "old-targets"
             for source, data in old.items():
                 path = old_targets / source
@@ -1232,6 +1397,67 @@ foreach($path in $oldBytes.Keys){
 }
 need ($script:forbiddenCalls -eq 0) 'ARM_OR_HALT_OBSERVED'
 Write-Output 'PG10_2_BASE12_OLD_NEW_ROLLBACK_RECOVER=PASS_COHERENT_SHARED_EXECUTION'
+# Real PG10.2 files and history, with scheduler, broker and CC process calls simulated.
+foreach($item in $items){
+ $path=target ([string]$item.install) ([string]$item.source_path)
+ $src=Join-Path $env:PG_PACKAGE ([string]$item.package_path).Replace('/','\')
+ [IO.File]::WriteAllBytes($path,[IO.File]::ReadAllBytes($src))
+}
+$cc10=snapshot-code
+$launcher16Path=Join-Path $stage 'v20-08-live-launch.ps1'
+$live16Path=Join-Path $runtime 'finam_live.py'
+$exec16Path=Join-Path $runtime 'finam_execution.py'
+$exec16Item=@($manifest.files|Where-Object {$_.source_path -like '*/finam_execution.py'})[0]
+[IO.File]::Copy((Join-Path $root 'launcher16.ps1'),$launcher16Path,$true)
+[IO.File]::Copy((Join-Path $root 'finam_live.py'),$live16Path,$true)
+[IO.File]::Copy((Join-Path $root 'finam_execution.py'),$exec16Path,$true)
+need ((installed-identity $exec16Item $exec16Path) -ceq 'SHARED') 'BASE16_EXECUTION_NOT_SHARED'
+need ((identity-state) -ceq 'OLD') 'BASE16_FALSE_MIXED'
+[IO.File]::WriteAllBytes($exec16Path,$oldBytes[$exec16Path])
+need ((identity-state) -ceq 'MIXED') 'BASE16_ACCEPTED_BASE12_EXECUTION'
+[IO.File]::WriteAllBytes($exec16Path,$cc10[$exec16Path])
+[IO.File]::WriteAllBytes($launcher16Path,$oldBytes[$launcher16Path])
+[IO.File]::WriteAllBytes($live16Path,$oldBytes[$live16Path])
+need ((identity-state) -ceq 'MIXED') 'BASE12_ACCEPTED_SHARED_EXECUTION'
+[IO.File]::Copy((Join-Path $root 'launcher16.ps1'),$launcher16Path,$true)
+[IO.File]::Copy((Join-Path $root 'finam_live.py'),$live16Path,$true)
+foreach($version in @(16,17)){
+ if($version -eq 17){
+  [IO.File]::WriteAllBytes($launcher16Path,$cc10[$launcher16Path])
+  [IO.File]::WriteAllBytes($live16Path,$cc10[$live16Path])
+  verify-installed $true
+ }
+ $before=snapshot-code
+ $point=Join-Path $root ('cc10-backup-'+$version)
+ $calls=$script:brokerCalls
+ & $env:PG_FULL_INSTALLER -mode check -PackageRoot $env:PG_PACKAGE
+ need ($script:brokerCalls -eq $calls) 'CHECK_CALLED_BROKER'
+ & $env:PG_FULL_INSTALLER -mode install -PackageRoot $env:PG_PACKAGE -BackupRoot $point
+ need ($script:brokerCalls -gt $calls) 'COHERENT_FLAT_CHECK_SKIPPED'
+ $receipt=Get-Content -LiteralPath (Join-Path $point 'transaction.json') -Raw|ConvertFrom-Json
+ need ($receipt.coherent_before -eq $true -and $receipt.status -ceq 'COMPLETED') 'CC10_ROLLBACK_NOT_ELIGIBLE'
+ assert-code-unchanged $cc10
+ if($version -eq 17){
+  $approval=Join-Path $cc 'data\private\cc07-requests\00000000000000000000000000000007.release.json'
+  [IO.File]::WriteAllText($approval,'{}')
+  $saved=snapshot-directory $point
+  $blocked=$false
+  try{& $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $point}catch{$blocked=$_.Exception.Message -match 'PG10_2_PENDING_CC_APPROVAL'}
+  need $blocked 'CC10_PENDING_APPROVAL_IGNORED'
+  assert-directory-unchanged $point $saved
+  assert-code-unchanged $cc10
+  [IO.File]::Delete($approval)
+ }
+ & $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $point
+ assert-code-unchanged $before
+ assert-history-unchanged $durable
+ & $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $point
+ assert-code-unchanged $before
+ assert-history-unchanged $durable
+}
+need ($script:forbiddenCalls -eq 0) 'CC10_UNEXPECTED_ARM_HALT'
+foreach($path in $oldBytes.Keys){[IO.File]::WriteAllBytes($path,$oldBytes[$path])}
+Write-Output 'PG10_2_BASE16_BASE17_CC10_RECOVERY=PASS'
 $unknownId='00000000000000000000000000000001'
 $unknownPath=Join-Path $cc ('data\private\cc07-requests\'+$unknownId+'.jsonl')
 write-known-request $unknownId 'FAILED_UNKNOWN'
@@ -1416,6 +1642,7 @@ run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2'
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PG10_2_BASE12_OLD_NEW_ROLLBACK_RECOVER=PASS_COHERENT_SHARED_EXECUTION", result.stdout)
             self.assertIn("PG10_2_BASE12_HISTORY_APPEND_PRESERVATION=PASS", result.stdout)
+            self.assertIn("PG10_2_BASE16_BASE17_CC10_RECOVERY=PASS", result.stdout)
             self.assertIn("PG10_2_BASE12_PENDING_UNKNOWN_HISTORY_GUARDS=PASS", result.stdout)
             self.assertIn("PG10_2_BASE12_MIXED_UNKNOWN_GUARDS=PASS", result.stdout)
             self.assertIn("PG10_2_OPTIONAL_HISTORY_ABSENT_ROLLBACK_RECOVER=PASS", result.stdout)
