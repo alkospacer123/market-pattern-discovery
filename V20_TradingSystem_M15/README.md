@@ -1,4 +1,4 @@
-> **Действующий вход 27.11.2026 — FULL_PARITY_OWNER_ADMITTED:** проверь актуальный MAIN/рабочий ref, [общий AGENTS](../AGENTS.md), [STATUS](STATUS.md) и последние релевантные [JOURNAL](JOURNAL.md); затем [паспорт V20](../recovery/PROJECT_PASSPORT_V20.md), [R088 release](V20-08/LIVE_RELEASE_R088_20261120_RU.md), [проектный AGENTS](AGENTS.md) и применимый COC. Старые разделы ниже — датированные свидетельства; не авторизуют LIVE.
+> **Вход в проект** — [STATUS](STATUS.md), последние относящиеся к задаче записи [JOURNAL](JOURNAL.md), [общий AGENTS](../AGENTS.md) и [профиль V20](AGENTS.md) на проверенном ref. Выбор исходников, проверок и применимого COC — [Start Here](KIMI_START_HERE_R088.md).
 
 # V20 Trading System M15 — R088 LIVE source и исторические исследования
 
@@ -8,7 +8,7 @@
 
 ## Начните здесь — GPT / Kimi Chat / Kimi Code
 
-**[KIMI START HERE](KIMI_START_HERE_R088.md)** — порядок чтения и пять состояний. Затем [архитектура / карта патчей / риски / safety](R088_ARCHITECTURE_AND_SAFETY_20261122.md), [offline reproducibility / исторический протокол экзамена](R088_OFFLINE_EXAM_20261122.md) (использовать необходимые тесты, не повторять квалификацию), [инвентаризация 79 Markdown и разбор противоречий](V20_DOCUMENTATION_AUDIT_20261122.md). [R088 release](V20-08/LIVE_RELEASE_R088_20261120_RU.md) сохраняет замороженный контракт и исторические доказательства; актуальные установки — STATUS/JOURNAL. Общие правила — [AGENTS](AGENTS.md) и [паспорт V20](../recovery/PROJECT_PASSPORT_V20.md).
+[Паспорт](../recovery/PROJECT_PASSPORT_V20.md) связывает действующие документы. Октябрьские спецификации, план 8/24 и инструкции приёмки ниже отражают историю разработки. Для эксплуатации см. [диагностику](KIMI_START_HERE_R088.md#диагностика-остановки) и [порядок установки и восстановления](R088_ARCHITECTURE_AND_SAFETY_20261122.md#поставка-и-восстановление-pg102).
 
 ## Исторические решения и результаты V20-03/V20-04 (не новое LIVE-разрешение)
 
