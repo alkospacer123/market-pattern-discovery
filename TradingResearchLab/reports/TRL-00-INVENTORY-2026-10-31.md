@@ -4,6 +4,8 @@
 **Статус:** PARTIAL — инвентаризация начата, наличие основных ресурсов подтверждено; полный реестр V1–V24 и сквозная проверка котировок не завершены.  
 **Режим:** только GitHub GET/read; торговая логика, FINAM, LIVE-данные и настройки не менялись.
 
+> **Архивный срез 31.10.2026.** Покрытие и ограничения описаны на дату проверки. Для новых работ сверить [порядок выбора данных](../research/RESEARCH_METHODOLOGY.md) и фактическую доступность источников.
+
 ## 1. Контрольные версии проверенных репозиториев
 
 | Репозиторий | Ветка | Проверенный SHA | Назначение | Ограничение |
@@ -18,9 +20,9 @@
 
 **2.1.** [`market-pattern-data/forever/`](https://github.com/alkospacer123/market-pattern-data/tree/main/forever): в каталогах **CNYRUBF, GLDRUBF, IMOEXF, USDRUBF** физически присутствуют **M5, M15, M30, H1** — всего **16 CSV**. Один файл `CNYRUBF_H1.csv` проверен построчно в начале: заголовок `Ticker;Datetime;Open;High;Low;Close;Volume`, первая запись 2022-04-26. Полный диапазон и качество остальных файлов пока **NOT VERIFIED**.
 
-**2.2.** [`market-pattern-data/futures_quarterly/`](https://github.com/alkospacer123/market-pattern-data/tree/main/futures_quarterly): каталоги **BR, CNY, GD, MIX, NG, Si**, у каждого обнаружены **H1 и M30** — всего **12 CSV**. Отдельно не проверены охват и непрерывность каждого ряда.
+**2.2.** [`market-pattern-data/futures_quarterly/`](https://github.com/alkospacer123/market-pattern-data/tree/f8486b446cf3d5f9f3cba6dfec32bdef8fd184c8/futures_quarterly): каталоги **BR, CNY, GD, MIX, NG, Si**, у каждого обнаружены **H1 и M30** — всего **12 CSV**. Отдельно не проверены охват и непрерывность каждого ряда.
 
-**2.3.** [`market-pattern-data/2026/`](https://github.com/alkospacer123/market-pattern-data/tree/main/2026): каталоги **CNY и Si**; обнаружены квартальные файлы M1, M5, M15, M30, H1 с именами 2023_Q1–2026_Q2 (не все кварталы присутствуют), а также D1_2023_2026. Имя файла не доказывает фактический временной охват.
+**2.3.** [`market-pattern-data/2026/`](https://github.com/alkospacer123/market-pattern-data/tree/f8486b446cf3d5f9f3cba6dfec32bdef8fd184c8/2026): каталоги **CNY и Si**; обнаружены квартальные файлы M1, M5, M15, M30, H1 с именами 2023_Q1–2026_Q2 (не все кварталы присутствуют), а также D1_2023_2026. Имя файла не доказывает фактический временной охват.
 
 **2.4.** История 2018–2022 V20 имеет **существенные ограничения**. [`V20-03/DATA_AUDIT_SUMMARY.json`](https://github.com/alkospacer123/market-pattern-discovery/blob/main/V20_TradingSystem_M15/V20-03/DATA_AUDIT_SUMMARY.json) описывает 43 квартальные M15-серии: CNY только с 2022, MIX/Si — с 2018; GLD отсутствует. [`ACCEPTANCE_V20_03.json`](https://github.com/alkospacer123/market-pattern-discovery/blob/main/V20_TradingSystem_M15/V20-03/ACCEPTANCE_V20_03.json) фиксирует `PARTIAL/HOLD`, `independent_OOS=false`, `full_N4=false`. Это сведения из опубликованного аудита, **не новый аудит исходных CSV**.
 
@@ -35,10 +37,10 @@
 | V20 диагностика | [`V20-03/comparison/`](https://github.com/alkospacer123/market-pattern-discovery/tree/main/V20_TradingSystem_M15/V20-03/comparison) | `DIAGNOSTIC_REPLAY_TRADES.csv`, `YEARLY_STABILITY.csv`, `TRADE_DISTRIBUTION.csv`, `build_diagnostics.py`, `quote_diagnostics.py` |
 | IntradayLab | [`IntradayLab/tools/`](https://github.com/alkospacer123/market-pattern-discovery/tree/main/IntradayLab/tools), [`strategies/`](https://github.com/alkospacer123/market-pattern-discovery/tree/main/IntradayLab/strategies) | Реальные аудиторские и исследовательские скрипты, стратегии: squeeze, retest, breakout, pullback и др.; есть отчёты и optimization registry |
 | TradingSystemLab | [`TradingSystemLab/`](https://github.com/alkospacer123/market-pattern-discovery/tree/main/TradingSystemLab) | Существующие исследовательские entry points, walk-forward, robustness, OOS, портфельные инструменты |
-| Общий test/validation | [`src/market_pattern_discovery/backtest/`](https://github.com/alkospacer123/market-pattern-discovery/tree/main/src/market_pattern_discovery/backtest), [`validation/`](https://github.com/alkospacer123/market-pattern-discovery/tree/main/src/market_pattern_discovery/validation) | `engine.py`, `costs.py`, валидаторы и тесты; исполнимость с текущими данными **не проверялась** |
-| Старый autonomous Research | [`docs/marketai_reality_audit.md`](https://github.com/alkospacer123/market-pattern-discovery/blob/main/docs/marketai_reality_audit.md) | Исторический аудит обнаружил, что KNOWN/UNKNOWN production handlers фактически не выполняли полноценный поиск; **не возобновлять этот проект** |
+| Общий test/validation | [`src/market_pattern_discovery/backtest/`](https://github.com/alkospacer123/market-pattern-discovery/tree/6f352acfac7ebdfabba73e143c4dfea3a6e48507/src/market_pattern_discovery/backtest), [`validation/`](https://github.com/alkospacer123/market-pattern-discovery/tree/6f352acfac7ebdfabba73e143c4dfea3a6e48507/src/market_pattern_discovery/validation) | `engine.py`, `costs.py`, валидаторы и тесты; исполнимость с текущими данными **не проверялась** |
+| Старый autonomous Research | [`docs/marketai_reality_audit.md`](https://github.com/alkospacer123/market-pattern-discovery/blob/6f352acfac7ebdfabba73e143c4dfea3a6e48507/docs/marketai_reality_audit.md) | Исторический аудит обнаружил, что KNOWN/UNKNOWN production handlers фактически не выполняли полноценный поиск; **не возобновлять этот проект** |
 
-**Важная методологическая деталь.** Корневой [`AGENTS.md`](https://github.com/alkospacer123/market-pattern-discovery/blob/main/AGENTS.md) содержит особый режим `2025 locked TRUE OOS` для раннего исследовательского движка. В V20 2025 и другие годы уже исследовались. Нельзя механически переносить OOS-метки между разными ветками исследования.
+**Важная методологическая деталь.** Корневой [`AGENTS.md`](https://github.com/alkospacer123/market-pattern-discovery/blob/6f352acfac7ebdfabba73e143c4dfea3a6e48507/AGENTS.md) содержит особый режим `2025 locked TRUE OOS` для раннего исследовательского движка. В V20 2025 и другие годы уже исследовались. Нельзя механически переносить OOS-метки между разными ветками исследования.
 
 ## 4. Пробелы и ограничения
 
