@@ -49,7 +49,7 @@ C:\TradingResearchLab
 
 **Точка отсчёта:** exact проверенный `main=0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52` (датированный pin, **не** вечный HEAD). **Порядок полномочий:** [общий AGENTS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/AGENTS.md) → [Documentation Authority](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/DOCUMENTATION_AUTHORITY_2026-11-22.md) → [паспорт TRL](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/PROJECT_PASSPORT_TRL.md) → [TRL AGENTS](../AGENTS.md) → этот Start Here → [Closeout](TRL-NOV-2026-FINAL-CLOSEOUT.md). Корневые документы и recovery не изменяются из TRL.
 
-**Текущие материалы для работы Kimi — не перепутать роли:**
+**Материалы аудита Kimi на 22.11.2026**
 
 | Задача | Каноническая ссылка | Правило чтения |
 |---|---|---|
@@ -61,7 +61,7 @@ C:\TradingResearchLab
 | **NEGATIVE RESEARCH** | [Отклонённые исследования и диагностические гипотезы](TRL-NEGATIVE-RESEARCH-INDEX-2026-11-22.md) | Не удалять/не подбирать заново по тому же 2018–2026 |
 | **EVOLUTION CONTRACT** | [READONLY источники V20](V20_READONLY_SOURCE_REQUIREMENTS.md), [ручные отчёты FINAM](../evolution/MANUAL_FINAM_MONTHLY_INPUT.md) | Три отдельных счёта; реальные Net/PF только по верифицированным обезличенным данным |
 | **ROADMAP & CALENDAR** | [Roadmap 2.0 (действующая редакция)](../TRL_Roadmap_1_1.md), [календарь 2027](TRL-CALENDAR-2027.md), [декабрьская передача](TRL-DEC-2026-HANDOFF.md) | Старт по действующему gate в STATUS; прежний календарный ориентир не является разрешением |
-| **DOCUMENT STATUS** | [Полный каталог 169 Git файлов](TRL-DOCUMENT-STATUS-CATALOG-2026-11-22.md) | CURRENT/HISTORICAL/RESEARCH/SOURCE_EVIDENCE/SUPERSEDED |
+| **DOCUMENT STATUS** | [Каталог 169 файлов на 22.11.2026](TRL-DOCUMENT-STATUS-CATALOG-2026-11-22.md) | CURRENT/HISTORICAL/RESEARCH/SOURCE_EVIDENCE/SUPERSEDED |
 | **KIMI EXAM** | [Формализованный экзамен Kimi Chat и Kimi Code](TRL-KIMI-EXAM-2026-11-22.md) | До реальных логов и оценок `NOT_TESTED`; Chat ≠ Code |
 | **AUDIT** | [Технический отчёт 22.11](TRL-AUDIT-2026-11-22.md) | Пробелы, SHA, offline checks и Draft PR; **не Merge** |
 
@@ -73,7 +73,7 @@ C:\TradingResearchLab
 
 **Срез:** 20.11.2026. **Область:** только Trading Research Lab. Это индекс для помощника, **не разрешение управлять LIVE**.
 
-## 1. Источники истины в правильном порядке
+## 1. Источники ноябрьского решения V20
 
 1. [Финальное решение владельца / ноябрьский closeout](TRL-NOV-2026-FINAL-CLOSEOUT.md) — **имеет приоритет** над более ранними исследовательскими гипотезами.
 2. [R097: полный исторический cash-replay капиталов](../evolution/TRL-R097-FULL-CAPITAL-2023-2026.md) и [R098: условный научный выбор до решения владельца](../evolution/TRL-R098-CONDITIONAL-ALLOCATION-20261119.md). **R098 нельзя читать как действующее решение**: окончательный выбор владельца в closeout переопределил рекомендации, но не цифры.

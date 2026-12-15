@@ -93,11 +93,15 @@ TRL — RESEARCH, не LIVE. `C:\TradingResearchLab` — постоянная и
 Этот профиль дополняет глобальный `KIMI_CODE_GLOBAL_AGENTS.md`. Never Ask не расширяет полномочия; FULL_PARITY_OWNER_ADMITTED и все профильные контракты сохраняются.
 ```
 
-## 02.12.2026 — GitHub Private Free и доступ после удаления PAT
+## GitHub и актуальные правила публикации
+
+На 15.12.2026 репозиторий публичный. Для [main](https://api.github.com/repos/alkospacer123/market-pattern-discovery/branches/main) действует [Protect main](https://api.github.com/repos/alkospacer123/market-pattern-discovery/rulesets/24745505) с обязательными PR и проверкой Main Admission, ограничениями удаления и force-push. Перед публикацией сверять фактическую видимость, доступ и правила по [общему AGENTS](../../AGENTS.md#github--доступ-и-публикация). Частные материалы сохранять локально.
+
+## Исторический срез 02.12.2026 — GitHub Private Free и доступ после удаления PAT
 
 - Владелец перевёл `alkospacer123/market-pattern-discovery` в **Private** на тарифе **GitHub Free**. Старый PAT `market-pattern-codex` удалён владельцем. Новые PAT без доказанной необходимости не создавать; штатно использовать уже авторизованный доступ без чтения или раскрытия credentials.
 - Авторизованное чтение GPT, Kimi Chat и Kimi Code подтверждено владельцем. После удаления PAT GPT повторно подтвердил чтение и `permissions.push=true` (сообщение владельца). Kimi Code непосредственно выполнил чтение через Git/GitHub CLI и API: `private=true`, `permissions.push=true`; контрольный MAIN — `73f033c3b7addb82b62ce631a72bf7e7f562de80`. Фактическая запись Kimi Code после удаления PAT проверяется non-force push этого документационного кандидата, сверкой remote HEAD и exact-head CI; результат фиксируется в Draft PR без дополнительного commit только ради метаданных.
-- GitHub API для repository rulesets и branch protection возвращает HTTP 403 с требованием GitHub Pro или public repository. **Rulesets на текущем тарифе недоступны**, поэтому прежний `Protect main` нельзя считать действующей серверной защитой. Отдельная ветка, Draft PR, обязательный CI, доказательная приёмка по COC, отдельное согласование Merge, запрет прямой записи и force-push в `main` сохраняются как обязательные процедурные требования.
+- На дату среза 02.12 GitHub API для repository rulesets и branch protection возвращал HTTP 403. В режиме Private Free серверная защита `Protect main` тогда была недоступна. Отдельная ветка, Draft PR, обязательный CI, доказательная приёмка по COC, отдельное согласование Merge, запрет прямой записи и force-push в `main` сохраняются как обязательные процедурные требования.
 - По сообщению владельца бюджеты дополнительных расходов — **$0**, Usage blocked, уведомления включены. Оптимизация CI отменена: не ограничивать инженерную работу, не сокращать тесты и не менять workflows ради экономии. Изменение видимости не разрешает публикацию секретов или приватных данных и не меняет COC, runtime/LIVE gates. Полный независимый Recovery остаётся отдельной задачей.
 
 ## 28.11.2026 — настроенная инженерная среда Intel и контрольная публикация
@@ -148,7 +152,7 @@ G6.5.1 preserves the original commit and adds one corrective commit to existing 
 
 ## 3. GitHub write and review rules
 
-- Kimi OAuth authorization may permit broad repository operations. До перехода на Private Free GitHub `Protect main` ruleset требовал PR, CI и запрещал force-push/deletion; это историческое свидетельство, а не текущая серверная защита. С 02.12.2026 Rulesets недоступны на текущем тарифе, но те же требования сохраняются как обязательные правила работы. Do not assume that OAuth scope alone enforces safe behavior. Do not bypass rules or auto-merge.
+- Kimi OAuth authorization may permit broad repository operations. В период Private Free 02.12 процедурные требования сохранялись и без серверной защиты. Перед записью сверяй [текущие правила](#github-и-актуальные-правила-публикации). Do not assume that OAuth scope alone enforces safe behavior. Do not bypass rules or auto-merge.
 - Use a reviewed separate branch, Draft PR, source/base SHA, diff, test evidence, COC-compliant evidence-based acceptance and operator decision. Any unexpected change to LIVE files/processes is a stop condition.
 - Never introduce FINAM tokens, DPAPI exports, account numbers, personal logs, private SQLite or secret environment variables into Git, Kimi attachments, the test executor or handoff.
 
