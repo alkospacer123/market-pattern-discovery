@@ -1,8 +1,8 @@
 # TRL — начинать здесь: актуальные знания для Kimi
 
-## Действующий вход — 27.11.2026, актуализирован 02.12.2026 (постоянная среда Intel)
+## Действующий вход · 15.12.2026
 
-Начинай с [STATUS](../STATUS.md), релевантных датированных записей журнала по ссылкам из STATUS (например, [запись 27.11](../journal/2026-11-27-trl-knowledge-consolidation.md)), общего/профильного AGENTS, [методологии](../research/RESEARCH_METHODOLOGY.md) и применимого COC. Далее только необходимые источники по задаче; dated pins и старые exam-статусы ниже — исторические. R100: [отклонённый baseline](TRL-2027-RESEARCH-DIRECTIONS-R100.md), [research record](../research/TRL_R_2026_100_USDRUBF_FIRST_LAST_MOMENTUM.md), [ID provenance](../research/TRL-R100-ID-PROVENANCE.md). С 26.11 новые расчёты только C1; старые C2/C4 frozen. TRL 2.0 от 30.11: [Operating Cycle](../OPERATING_CYCLE.md) определяет последовательные Research/Evolution/Journal, [методология](../research/RESEARCH_METHODOLOGY.md) — критерии. Отдельной программы трёх направлений нет. Старт PENDING_GATE, условный ориентир 20.12 — в STATUS. Старые блоки ниже исторические. Роль Kimi Code определяется FULL_PARITY_OWNER_ADMITTED и отдельными разрешениями на операции, не старым NOT_TESTED. Нет новых replay, LIVE или повторного экзамена.
+Сверь MAIN и рабочий ref/PR. Начинай с [STATUS](../STATUS.md), релевантных датированных записей журнала по ссылкам из STATUS ([решения 14–15.12](../journal/2026-12-15-trl-cycle.md)), общего/профильного AGENTS, [методологии](../research/RESEARCH_METHODOLOGY.md) и применимого COC. Далее только необходимые источники по задаче; dated pins и старые exam-статусы ниже — исторические. R100: [отклонённый baseline](TRL-2027-RESEARCH-DIRECTIONS-R100.md), [research record](../research/TRL_R_2026_100_USDRUBF_FIRST_LAST_MOMENTUM.md), [ID provenance](../research/TRL-R100-ID-PROVENANCE.md). С 26.11 новые расчёты только C1; старые C2/C4 frozen. TRL 2.0 с уточнениями 14–15.12. [Operating Cycle](../OPERATING_CYCLE.md) определяет последовательные Research/Evolution/Journal, [методология](../research/RESEARCH_METHODOLOGY.md) — критерии. Отдельной программы трёх направлений нет. Старт PENDING_GATE. TRL-02 входит в J5. До слияния сверяй состояние работы по рабочей ветке и её SHA. Старые блоки ниже исторические. Роль Kimi Code определяется FULL_PARITY_OWNER_ADMITTED и отдельными разрешениями на операции, не старым NOT_TESTED. Нет новых replay, LIVE или повторного экзамена.
 
 ## Постоянная исследовательская среда Intel — 02.12.2026
 
@@ -36,14 +36,16 @@ C:\TradingResearchLab
 
 ### Порядок Kimi Code с локальной исследовательской базой
 
-1. Сначала прочитать действующие GitHub STATUS/AGENTS и релевантный журнал, затем локальные README/HANDOFF. Перед использованием recovery-комплекта выполнить из `C:\TradingResearchLab` `.\Tools\verify_bundle.cmd`; ожидаемый результат — 123 проверенных файла и `BUNDLE_PASS`.
+1. Сначала прочитать действующие GitHub STATUS/AGENTS и релевантный журнал, затем локальные AGENTS, README и HANDOFF перед использованием материалов Intel. Перед использованием recovery-комплекта выполнить из `C:\TradingResearchLab` `.\Tools\verify_bundle.cmd`; ожидаемый результат — 123 проверенных файла и `BUNDLE_PASS`.
 2. Использовать `Data` только для исходных котировок и их SHA256, `Research`/`Evolution` для новых разрешённых работ, `Temp` только для временных материалов. Не редактировать Bundle и не выполнять код исторических ZIP без отдельного задания. Готовность среды не отменяет исследовательский `PENDING_GATE`.
 3. **Каждое будущее исследование, включая отрицательный или неполный результат, обязательно сохранять воспроизводимым пакетом** по единому порядку локального README: frozen protocol, SHA256 входов, код/конфигурация/зависимости, отчёт/метрики/ledger, журнал и `manifest.sha256`. Завершённый пакет переносить в `Archive/Completed` без последующей перезаписи; новая версия создаётся отдельно.
 4. Изменения GitHub выполнять отдельной веткой и PR по общему AGENTS. Не публиковать секреты, FINAM/DPAPI или бинарные оригиналы без отдельного разрешения. SSD backup и GitHub snapshot выполняются как самостоятельные согласованные операции, а не подразумеваются этой настройкой.
 
-Сохраняются `PARTIAL_RECOVERY`, пустой `Data`, невыполненные SSD backup и GitHub snapshot. Новый replay не проводился; V20, Control Center, LIVE, FINAM, Windows и исторические каталоги не изменялись. Детальные пробелы остаются в `Bundle/inventory/priority_restore.md` и `RESEARCH_COVERAGE.csv`.
+По состоянию на 02.12.2026 отмечены `PARTIAL_RECOVERY`, пустой `Data`, невыполненные SSD backup и GitHub snapshot. Новый replay не проводился; V20, Control Center, LIVE, FINAM, Windows и исторические каталоги не изменялись. Детальные пробелы остаются в `Bundle/inventory/priority_restore.md` и `RESEARCH_COVERAGE.csv`.
 
 ## Контрольный вход для двух ИИ — технический аудит 22.11.2026
+
+> Ниже сохранён исторический срез. Статусы источников и полномочий сверять по актуальным документам из начала файла.
 
 **Точка отсчёта:** exact проверенный `main=0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52` (датированный pin, **не** вечный HEAD). **Порядок полномочий:** [общий AGENTS](https://github.com/alkospacer123/market-pattern-discovery/blob/main/AGENTS.md) → [Documentation Authority](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/DOCUMENTATION_AUTHORITY_2026-11-22.md) → [паспорт TRL](https://github.com/alkospacer123/market-pattern-discovery/blob/main/recovery/PROJECT_PASSPORT_TRL.md) → [TRL AGENTS](../AGENTS.md) → этот Start Here → [Closeout](TRL-NOV-2026-FINAL-CLOSEOUT.md). Корневые документы и recovery не изменяются из TRL.
 
@@ -96,7 +98,7 @@ C:\TradingResearchLab
 - Финансы **реальной** торговли V20 — `HOLD_DATA` до подтверждённых обезличенных отчётов FINAM, не смешивать с историческим replay.
 - Никаких изменений GitHub веток V20, production, заявок, токенов, LIVE-работников или брокерских счетов из TRL.
 
-## 4. Следующий исследовательский цикл
+## 4. Исторический план на момент закрытия ноября
 
 **Декабрь 2026:** новые стратегии/публикации/форумы/технологии, анализ READONLY результатов V20 при получении брокерских отчётов, формирование приоритетов первого исследовательского квартала 2027. Ноябрьские распределения по тем же данным **не оптимизировать повторно** без новых доказательств.
 
