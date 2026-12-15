@@ -2,23 +2,23 @@
 
 **14.12.2026 · [Текущий состав CC](../STATUS.md).** Панель и управление — CC-09. Два файла мониторинга и почты — CC-10. Даты и результаты проверок указаны в [журнале](../JOURNAL.md).
 
-Рабочие документы CC-09 и CC-10 включают [статус](../STATUS.md), [хронологию](../JOURNAL.md), [README](../README.md), [карту источников](V20_START_HERE_SOURCE_MAP.md), [контракт кнопок](V20_CC07_COMMAND_CONTRACT.md), [поставку и откат](V20_CC08_OPERATIONS.md), [монитор](V20_AUTONOMOUS_MONITORING.md), [проверки](V20_DATA_SECURITY_TESTS.md) и [план](V20_CONTROL_CENTER_ROADMAP.md). Верхние разделы описывают установленный выпуск. Активированная диагностика декабря относится к прежней версии. Архивные документы, старый промпт агента и установщики сохраняют происхождение и не дают допуска на эксплуатацию.
+Рабочие документы CC-09 и CC-10 включают [статус](../STATUS.md), [хронологию](../JOURNAL.md), [README](../README.md), [карту источников](V20_START_HERE_SOURCE_MAP.md), [контракт кнопок](V20_CC07_COMMAND_CONTRACT.md), [поставку и откат](V20_CC08_OPERATIONS.md), [монитор](V20_AUTONOMOUS_MONITORING.md), [проверки](V20_DATA_SECURITY_TESTS.md) и [план](V20_CONTROL_CENTER_ROADMAP.md).
 
----
+## Как отличить инструкции от материалов для справки
 
-## Сведения прежних выпусков
+В `ControlCenter/` 38 Markdown-файлов. Рабочий комплект составляют девять документов выше и этот реестр. Остальные 28 перечислены ниже. Дата в имени реестра относится к его первой редакции.
 
-> Исторический раздел. Прежние схемы управления, включение агента и инструкции по установке не применяются к CC-09. Даты и результаты относятся к указанным версиям.
+- Основной вход для V20 — `v20_app.py` на порту 8502. Схемы, отчёты, снимки экрана и документы CC-02, CC-03 и H1 относятся к прежним проверкам. Не использовать их для установки, запуска или приёмки действующей панели.
+- `autonomous/engineering_agent.md` сохраняется для совместимости поставки. Автоматический запуск диагностики исключён. [Монитор](V20_AUTONOMOUS_MONITORING.md) готовит задание для ручной передачи.
+- `docs/V20_HEALTH_EXPOSURE_FIX_20261126.md` фиксирует историю исправления [#602](https://github.com/alkospacer123/market-pattern-discovery/pull/602). Принятый исходный код сам по себе не доказывает наличие защиты у брокера.
+- `docs/V20_KIMI_EXAM.md` сохраняет условия раннего экзамена. В нём описана прежняя схема управления. Допуск и полномочия определяются [общими правилами](../../AGENTS.md) и [профильным паспортом](../../recovery/PROJECT_PASSPORT_CONTROL_CENTER.md).
 
-**MAIN audit 22.11.2026:** `0e569be6cb3c7cce1f7224e7f1fef6be38f6ba52`. Все **28 ранее существовавших** Markdown-файлов `ControlCenter/` классифицированы вместе с пятью новыми документами передачи знаний. Статус CURRENT — авторитет по GitHub-коду, а не гарантированная физическая LIVE-приёмка.
+### Остальные 25 материалов по ранним версиям
 
-**Дополнение 10.12.2026 — действующий автономный контур после #665:** [STATUS](../STATUS.md) и [JOURNAL](../JOURNAL.md) — актуальные факты установки и эксплуатации; [V20_AUTONOMOUS_MONITORING](V20_AUTONOMOUS_MONITORING.md) — текущая схема, ограничения и штатное обновление. `autonomous/engineering_agent.md` и [канонический global AGENTS](../../recovery/kimi/KIMI_CODE_GLOBAL_AGENTS.md) — действующие инструкции, физически установленные с #665; не менять их ради документационной актуализации. Dated acceptance, CI и historical entries ниже сохраняются как evidence.
+Пути отсчитываются от `ControlCenter/`. HISTORICAL и SUPERSEDED обозначают прежние механизмы, SOURCE_EVIDENCE — результаты на дату проверки, RESEARCH — предложение.
 
-Метки: **CURRENT** — актуальный V20 8502; **HISTORICAL** — H1/M15 8501/ранняя стадия; **SOURCE_EVIDENCE** — датированный отчёт/аудит; **SUPERSEDED** — не использовать как нынешний guide V20; **RESEARCH** — предложение, не implementation; **UNKNOWN** — недостаточно подтверждений. У смешанных документов статус указывается по разделам.
-
-| Документ (от `ControlCenter/`) | Статус |
+| Документ | Назначение |
 |---|---|
-| `README.md` | CURRENT верх / HISTORICAL раздел CC-03 ниже |
 | `docs/ACCEPTANCE_REPORT.md` | SOURCE_EVIDENCE: frozen acceptance |
 | `docs/ARCHITECTURE.md` | HISTORICAL: H1/M15 8501 |
 | `docs/CC02_INTEL_REAL_SOURCE_PREVIEW_20261027.md` | SOURCE_EVIDENCE: датированный V20 preview |
@@ -44,38 +44,17 @@
 | `docs/ROADMAP_STATUS.md` | SUPERSEDED для V20 / HISTORICAL для H1 |
 | `docs/SECURITY_BOUNDARY.md` | SUPERSEDED для V20 / HISTORICAL для H1 |
 | `docs/SOURCE_INVENTORY.md` | SOURCE_EVIDENCE: H1/M15 inventory |
-| `docs/V20_CC08_OPERATIONS.md` | CURRENT верх / SOURCE_EVIDENCE archival appendix |
-| `docs/V20_CONTROL_CENTER_ROADMAP.md` | CURRENT верх / SOURCE_EVIDENCE timeline |
-| `docs/V20_START_HERE_SOURCE_MAP.md` | CURRENT: источник навигации |
-| `docs/V20_CC07_COMMAND_CONTRACT.md` | CURRENT: команды |
-| `docs/V20_DATA_SECURITY_TESTS.md` | CURRENT: данные/security/CI |
-| `docs/V20_HEALTH_EXPOSURE_FIX_20261126.md` | SOURCE_EVIDENCE / REVIEW_CANDIDATE: HEALTHY/exposure fix; не INSTALLED/LIVE |
-| `docs/V20_KIMI_EXAM.md` | HISTORICAL: подготовленный экзамен 22.11, не повторять принятые этапы |
-| `STATUS.md` / `JOURNAL.md` | CURRENT: факты и хронология |
-| `docs/V20_AUTONOMOUS_MONITORING.md` | CURRENT: мониторинг / host_nonadmin агент; датированные ранние схемы HISTORICAL |
-| `autonomous/engineering_agent.md` | CURRENT: runtime runbook, установленная identity отдельно |
-| `docs/V20_DOCUMENT_REGISTER_20261122.md` | CURRENT: реестр |
 
-## Не-Markdown и файлы сопровождения
+В исходных отчётах сохранены две ссылки с известными ограничениями. В `docs/SOURCE_INVENTORY.md` отсутствует целевой документ M15 R20. В `docs/CC03_OS_ACCEPTANCE.md` указан несуществующий заголовок `next-physical-step-plan-only` в `CC03_WINDOWS_OS_OBSERVER.md`. Не подменять эти источники более поздними версиями. Для текущей работы использовать [карту V20](V20_START_HERE_SOURCE_MAP.md).
 
-- `docs/CC02_AUDIT_REPORT.json`, `docs/CC03_OS_NATIVE_RESULTS.json`, `docs/INTEGRITY_REPORT.json`, `docs/browser-check.json`, `docs/screenshots/` — **SOURCE_EVIDENCE**; не LIVE.
-- `docs/CC03_READONLY_EXPORT_SCHEMA.json`, `docs/CC03_WINDOWS_OS_SCHEMA.json`, `docs/H1_READONLY_SNAPSHOT_SCHEMA.json` — **HISTORICAL** схемы H1/CC-03. `deployment/v20-readonly-policy.example.json` — только пример, не действующая permission.
-- `app.py`, `observer/` и тесты H1/CC-03 — **HISTORICAL/SOURCE_EVIDENCE**. `v20_app.py`, `v20_admin_control.py`, `cc/v20_contract.py`, `controller/cc07-v20-operator.ps1`, `deployment/v20_live_export.py` — действующие **SOURCE** по MAIN; установленность на Intel сверяется отдельно.
-- `.github/workflows/controlcenter-cc03-windows-native.yml` — **CURRENT frozen CI definition для HISTORICAL CC-03**. Никакой green CI не отменяет исторический `scope_audit` exit 1 или отсутствие FINAM LIVE acceptance. `requirements*.lock`, `pytest.ini`, `deployment/manifest.json` — параметры/manifest, не разрешения на запуск.
+## Поиск прежней редакции
 
-## Найденные конфликты
-1. В действующих status blocks `README.md` и `docs/V20_CONTROL_CENTER_ROADMAP.md` #568 обозначался Draft после фактического [Merge #568](https://github.com/alkospacer123/market-pattern-discovery/pull/568) 20.11; исправить действующий текст, оставить оригинальные старые утверждения в исторических разделах.
-2. `ARCHITECTURE.md` и `SECURITY_BOUNDARY.md` явно описывают старый H1/CC03/8501 с отключёнными кнопками. Для V20/8502 актуальный путь описан в [START HERE](V20_START_HERE_SOURCE_MAP.md), [CC-07](V20_CC07_COMMAND_CONTRACT.md) и [телеметрии](V20_DATA_SECURITY_TESTS.md).
-3. `v20_command_channel.py` + `cc07_command_worker.py` — альтернативный staged gateway с другим PIN/контрактом, тогда как нынешний UI импортирует `v20_admin_control.py`. Не объединять их в одну установленную систему.
-4. Для frozen CC03 ожидаемый native `scope_audit exit 1` — **исторический отказ**, отдельно распознанный workflow. Узкий CI SUCCESS ≠ исправленный исходный полный scope PASS.
+В конце восьми сокращённых документов есть постоянная ссылка на полный текст до сверки 15.12.2026. В автономной копии с полной историей Git доступна та же редакция. Например, для проверки прежнего порядка поставки можно прочитать файл без переключения рабочей ветки.
 
-## Статическая проверка относительных ссылок — 22.11.2026
+```sh
+git show 754b6a886d80324b6a2269c15b8bab13ebfd08d5:ControlCenter/docs/V20_CC08_OPERATIONS.md
+```
 
-В точном head `bd0817b19f2837e48b8c33bc298f4d2a92a06691` проверены **33/33 Markdown-документа**, **147** относительных ссылок по полным путям Git tree. **146 целей существуют, 1 историческая цель отсутствует в MAIN:** `docs/SOURCE_INVENTORY.md` → `../../IntradayLab/SELECTED_T3_M15_SESSION_T1_R20.md` (строка 121). Это историческая ссылка на план M15/R20, не рабочая V20-инструкция; **HISTORICAL LINK BROKEN**. Не перенаправлять на более позднюю R15-версию без независимой source-parity проверки и не изменять старый отчёт задним числом. Указанный SHA — проверенная версия до добавления этого абзаца; для PR HEAD повторно сверить файл, дифф и новые ссылки.
+---
 
-Проверены **пути**, но не Markdown anchors, внешние URL, содержимое ZIP/изображений или частные Windows пути: `NOT_VERIFIED`.
-
-## Ограничения
-Идентичности источников и 28 названий сверены с Git tree MAIN (не усечён). Отсутствуют новая физическая проверка Intel, новый Windows pytest/JUnit и независимая FINAM/SLTP сверка; их статусы **NOT RUN / NOT_VERIFIED**. Не заявлена ручная проверка **каждой** старой ссылки, внешнего URL, anchor и бинарных артефактов. Не редактировать старые отрицательные отчёты задним числом и не удалять их ради чистоты.
-
-[Главная карта](V20_START_HERE_SOURCE_MAP.md) · [CC-08](V20_CC08_OPERATIONS.md) · [Экзамен Kimi](V20_KIMI_EXAM.md).
+[Полная редакция до 15.12.2026](https://github.com/alkospacer123/market-pattern-discovery/blob/754b6a886d80324b6a2269c15b8bab13ebfd08d5/ControlCenter/docs/V20_DOCUMENT_REGISTER_20261122.md) · только для исторической сверки.
