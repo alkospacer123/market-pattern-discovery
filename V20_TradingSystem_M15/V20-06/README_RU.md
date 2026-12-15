@@ -1,3 +1,5 @@
+> **Архив V20.** Первичная привязка счетов и её приёмка. Не повторять настройку по этой инструкции. Текущий маршрут — [STATUS](../STATUS.md) и [Start Here](../KIMI_START_HERE_R088.md).
+
 # V20-06.1 — привязка трёх FINAM-счетов, только READONLY
 
 Статус: **V20-06.1 PASS READONLY 3/3 по выводу оператора Intel от 23.10.2026**. Оператор подтвердил `BINDING_v20-inside=PASS_READONLY`, `V20_06_1_FINAM_READONLY=PASS_3_OF_3`, локальный файл `C:\V20Lab\readonly-06\ACCOUNT_BINDING_REPORT.json`. Сам JSON не загружен в PR. Далее строго V20-06.2 (FINAM N4 specifications), 06.3 и 06.4, этап V20-06 целиком пока не PASS.

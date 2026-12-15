@@ -1,3 +1,5 @@
+> **Архив V20.** Первичная установка с отключёнными задачами Windows. Для действующей системы используй [порядок PG10.2](../R088_ARCHITECTURE_AND_SAFETY_20261122.md#поставка-и-восстановление-pg102). Текущий маршрут — [STATUS](../STATUS.md) и [Start Here](../KIMI_START_HERE_R088.md).
+
 # V20-07 — Изолированная установка на Intel, LIVE=OFF
 
 **Roadmap:** V20-07.1–07.4 (не добавлять этапы и подэтапы). Фактический V20-06 READONLY на Intel 24.10.2026 = PASS 3/3; все три новых счёта проверены на `MONEY=PASS`, `POSITIONS=0`, `ACTIVE_ORDERS=0`. Отчёты `C:\V20Lab\readonly-06\ACCOUNT_STATE_REPORT_FUNDED.json` и `BROKER_READONLY_REPORT_FUNDED.json` хранятся только на Intel.
