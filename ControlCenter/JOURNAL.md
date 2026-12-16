@@ -722,3 +722,10 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 - На [срезе до очистки](https://github.com/alkospacer123/market-pattern-discovery/tree/754b6a886d80324b6a2269c15b8bab13ebfd08d5/ControlCenter) сверены 38 Markdown-файлов и шесть Git blob из [таблиц поставки](docs/V20_CC08_OPERATIONS.md). В восьми документах вместо прежних приложений оставлены ссылки на полные редакции. [Реестр](docs/V20_DOCUMENT_REGISTER_20261122.md) отделяет рабочие документы от материалов для справки. Файлы установщика, исходные отчёты CC-03, код и права не менялись.
 - Передача в Trading Systems для отдельной сверки. В `recovery/STATUS.md` учесть получение сводки 14.12, в `recovery/kimi/WINDOWS_WORKSPACE_AND_ACCESS.md` отделить приёмку агента 10.12 от действующего режима. В `recovery/DECISIONS.md` и `recovery/CRITICAL_OPERATIONS_CONTRACT.md` различать прежние команды, действующий СБРОС и способы подтверждения отказа. До уточнения соблюдать все ограничения COC. Изменений за пределами CC нет.
 - Новые проверки Intel и FINAM не проводились. Доставка ALERT и проверка зависимостей ccpanel остаются открытыми.
+
+### Восстановление Shallow 16 декабря 2026
+
+- По сообщению владельца, при `HALT_M15_READONLY_FAILURE_PERSISTENT` задача Shallow оставалась Running, переключатель — HALTED. Связь с нехваткой виртуальной памяти Windows предположительная.
+- Владелец выполнил [СБРОС](docs/V20_CC07_COMMAND_CONTRACT.md) на панели Intel. Панель подтвердила, что задача выполняется, новые входы запрещены. Затем владелец отдельно подтвердил СТАРТ и получил Running / ARMED.
+- В 17:46:50 МСК локальный `-mode check -robot all` показал `PASS_3_OF_3`. У Shallow, OBV и Inside — Running / ARMED, `healthy=True`, последний цикл PASS. У Shallow в последних десяти попытках за шестью HALTED следовали четыре PASS. У OBV и Inside все десять попыток завершились PASS.
+- Подтверждён только этот сценарий на Shallow с работающей задачей. Проверка после СТАРТА не обращалась к FINAM. Она не подтверждает позиции, заявки, SLTP, снятие `execution_halt` или доставку ALERT. Повторять команды ради проверки не требуется.
