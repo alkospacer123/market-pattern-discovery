@@ -44,9 +44,11 @@
 
 1. [Канонический global AGENTS](recovery/kimi/KIMI_CODE_GLOBAL_AGENTS.md) — общие инженерные принципы и маршрутизация; ручная копия — `C:\Users\alkos\.kimi-code\AGENTS.md`.
 2. Локальные профильные AGENTS — `C:\V20Lab\AGENTS.md`, `C:\Control Center\AGENTS.md`, `C:\TradingResearchLab\AGENTS.md`; их точные тексты и Recovery-маршрут сохранены в [Windows policy](recovery/kimi/WINDOWS_WORKSPACE_AND_ACCESS.md).
-3. Репозиторные AGENTS/COC/STATUS/JOURNAL и профильные контракты — предметный слой на проверенном snapshot; они сохраняют приоритет для конкретного поведения и полномочий.
+3. Репозиторные AGENTS/COC/STATUS/JOURNAL и профильные контракты на проверенном срезе имеют приоритет для конкретного поведения и полномочий. Профильные источники: [V20](V20_TradingSystem_M15/AGENTS.md), [CC](ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md), [TRL](TradingResearchLab/AGENTS.md).
 
-Kimi Chat instructions и Memory Space не загружаются в Kimi Code автоматически. Ручной Kimi Code использует локальные профили и канонический GitHub. Отдельный режим autonomous Control Center не задаёт полномочия ручной сессии. Актуальность режима проверяй по [профилю CC](ControlCenter/STATUS.md). В режиме autonomous по D2 работать только в `source/` от фактического incident cwd с зафиксированным `upstream_main`, без самостоятельных GitHub-операций или переразрешения moving MAIN. Корневые инструкции из начального cwd — `source/AGENTS.md`; после `cd source` используются пути от корня репозитория. Размещение autonomous global AGENTS и установка его source-изменений требуют отдельного разрешения. Наличие файлов не доказывает загрузку в сессию; фактическая автоматическая загрузка проверяется отдельно в D3.
+Kimi Chat instructions и Memory Space не загружаются в Kimi Code автоматически. Ручной Kimi Code использует локальные профили и канонический GitHub. По [действующему порядку CC](ControlCenter/STATUS.md#проверки-мониторинга) монитор не запускает Kimi. Задание из ALERT владелец передаёт вручную. Наличие инструкции для автономного режима в профиле не разрешает его включение. Наличие файла не доказывает его загрузку в сессию.
+
+**Отдельный режим D2, не для ручной сессии.** В режиме autonomous по D2 работать только в `source/` от фактического incident cwd с зафиксированным `upstream_main`, без самостоятельных GitHub-операций или переразрешения moving MAIN. Корневые инструкции из начального cwd — `source/AGENTS.md`; после `cd source` используются пути от корня репозитория. Размещение autonomous global AGENTS и установка его source-изменений требуют отдельного разрешения. Проверка автоматической загрузки (D3) отделена от установки.
 
 ## GitHub — доступ и публикация
 
