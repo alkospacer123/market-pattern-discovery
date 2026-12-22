@@ -555,3 +555,137 @@ foreach($scenario in 'worker','other','operator','arm','all','mixed','duplicate'
     result = subprocess.run([executable, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                              "-File", str(path)], env=env, capture_output=True, text=True, timeout=30)
     assert result.returncode == 0 and "CC09_OFFLINE_PASS" in result.stdout, result.stdout + result.stderr
+
+
+def test_p3_stock_routing_release_and_worker_offline(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import pytest
+    executable = "powershell.exe" if os.name == "nt" else shutil.which("pwsh")
+    if not executable:
+        pytest.skip("PowerShell unavailable")
+    script = tmp_path / "offline.ps1"
+    script.write_text(r"""
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version Latest
+$source=Get-Content -LiteralPath $env:P3_CC_SOURCE -Raw -Encoding UTF8
+$err=$null
+$tokens=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseInput($source,[ref]$tokens,[ref]$err)
+if($err.Count){throw $err[0]}
+foreach($node in $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]},$false)){
+ if($node.Name -in 'need','proof','release','reset-preflight','reset-robot','p3-worker','p3-info','bind-p3','restore-p3'){
+  Invoke-Expression $node.Extent.Text
+ }
+}
+$operator='mock-check'
+$launcher='mock-launch'
+$action='reset'
+$robot='v20-shallow'
+$sid='synthetic'
+$requestid='a'*32
+$releaseRoot=$env:P3_CC_ROOT
+$file=Join-Path $releaseRoot ($requestid+'.release.json')
+function trusted($path){need ($path -eq $file) 'scope'}
+function pin($path,$sha){need ($path -eq $launcher -and $sha -ceq '831eab320c338a32704d47f12a42ebd8693f78ad') 'launcher'}
+function Start-Sleep {}
+function Get-Item {
+ param($LiteralPath,[switch]$Force)
+ if($LiteralPath -eq $file){return [io.fileinfo]::new($file)}
+ $ts=if($scenario -eq 'oldworker'){[datetime]::UtcNow}else{$born.AddDays(-1)}
+ [pscustomobject]@{Attributes=0;CreationTimeUtc=$ts;LastWriteTimeUtc=$ts}
+}
+function Get-CimInstance {
+ $python='C:\V20Lab\.venv-raw\scripts\python.exe'
+ $argsRun='-B -m V20_TradingSystem_M15.v20_runtime.finam_live --root C:\V20Lab --robot '+$robot+' --source-commit dd55f201b3e9a92ce5fa3f927289f5a5ef89366d'
+ $one=[pscustomobject]@{Name='powershell.exe';ProcessId=17;ParentProcessId=1;CreationDate=$born;CommandLine='powershell.exe -noprofile -noninteractive -executionpolicy bypass -file "mock-launch" -mode run -robot v20-shallow'}
+ $two=[pscustomobject]@{Name='python.exe';ProcessId=18;ParentProcessId=17;CreationDate=$born;ExecutablePath=$python;CommandLine=($python+' '+$argsRun)}
+ $one
+ $two
+ if($scenario -eq 'duplicate-worker'){$two}
+}
+function powershell.exe {
+ $m=$args[$args.IndexOf('-mode')+1]
+ need ($args[$args.IndexOf('-robot')+1] -ceq $robot) 'robot'
+ $global:LASTEXITCODE=0
+ if($m -eq 'check'){
+  $global:LASTEXITCODE=1
+  'NO_ORDER_NO_CANCEL_NO_FINAM_API_NO_SQLITE_OPEN_NO_TASK_MUTATION_NO_REARM=YES'
+  $pre='v20_08_5_'+$robot+'_'
+  $pre+'task=Running'
+  $pre+'switch=HALTED'
+  $pre+'age_seconds=1'
+  if($script:sent -and $scenario -ne 'oldcycle'){[Threading.Thread]::Sleep(24)}
+  $now=[datetimeoffset]::UtcNow
+  if($scenario -eq 'stale'){$now=$now.AddMinutes(-3)}
+  if($scenario -eq 'oldcycle' -and $script:sent){$now=$now.AddSeconds(-5)}
+  $pre+'last_cycle_utc='+$now.ToString('o')
+  if($script:sent -and $scenario -ne 'persists'){
+   $pre+'cycle=HALTED'
+   $pre+'cycle_code=HALTED_NO_NEW_ENTRIES'
+  }else{
+   $pre+'cycle=FAIL'
+   if($scenario -ne 'missing'){$pre+'cycle_code=HALT_R070_PROTECT3_REPLACEMENT_UNCERTAIN_OPERATOR'}
+   if($scenario -eq 'duplicate'){$pre+'cycle_code=FAULT_OTHER'}
+  }
+  'V20_08_5_HEALTH_PARTIAL'
+  return
+ }
+ if($m -eq 'p3info'){
+  $script:infos++
+  if($scenario -eq 'badinfo'){$global:LASTEXITCODE=1}
+  if($scenario -eq 'extra'){'other'}
+  if($scenario -eq 'uppercase'){'p3_case='+('B'*64);return}
+  'p3_case='+('b'*64)
+  return
+ }
+ need ($m -eq 'p3reset' -and $args[$args.IndexOf('-requestid')+1] -ceq $requestid) 'unexpected action'
+ $script:sent++
+ $bound=Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
+ need ($bound.p3_case -ceq ('b'*64) -and $bound.p3_verdict -ceq 'CHECK_TERMINAL') 'bad permit'
+ if($scenario -eq 'changed'){$global:LASTEXITCODE=1;'v20_08_4_live=HOLD_P3_CASE_CHANGED';return}
+ if($scenario -eq 'wrongid'){'p3_reset=RESTORED_HALTED_v20-shallow_'+('c'*32);return}
+ if($scenario -eq 'badexit'){$global:LASTEXITCODE=1}
+ if($scenario -eq 'noise'){'extra'}
+ 'p3_reset=RESTORED_HALTED_'+$robot+'_'+$requestid
+}
+$born=[datetime]::UtcNow.AddMinutes(-30)
+foreach($scenario in 'ok','oldworker','duplicate-worker','stale','missing','duplicate','badinfo','extra','uppercase','reconcile','prebound','expired','wrongid','noise','badexit','persists','oldcycle','changed'){
+ $script:sent=0
+ $script:infos=0
+ $script:reconcile=$false
+ $start=[datetimeoffset]::UtcNow.AddSeconds(-1)
+ if($scenario -eq 'expired'){$start=$start.AddMinutes(-4)}
+ $permit=@{schema='cc.v20.release.v1';approved=$true;request_id=$requestid;actor_sid=$sid;robot=$robot;action=$action;issued_utc=$start.ToString('o');expires_utc=$start.AddSeconds(90).ToString('o')}
+ if($scenario -eq 'reconcile'){$permit.reconcile=$true}
+ if($scenario -eq 'prebound'){$permit.p3_verdict='other'}
+ [IO.File]::WriteAllText($file,($permit|ConvertTo-Json -Compress),[text.encoding]::ASCII)
+ $reason=''
+ try{
+  need ((proof) -ceq 'P3_HALTED') 'wrong route'
+  $identity=p3-worker
+  $token=p3-info
+  $got=restore-p3 $token $identity
+  need ($got -ceq 'RUNNING_HALTED') 'unexpected state'
+ }catch{
+  $reason=$_.Exception.Message
+  if($reason -notmatch '^cc07_' -or $scenario -eq 'ok'){throw}
+ }
+ need (($scenario -eq 'ok') -eq ($reason -eq '')) ('incorrect outcome '+$scenario)
+ need ($script:sent -eq [int]($scenario -in 'ok','wrongid','noise','badexit','persists','oldcycle','changed')) ('wrong dispatch count '+$scenario+' '+$reason)
+ need ($script:infos -le 1) 'info repeated'
+ if($scenario -eq 'changed'){need ($reason -ceq 'cc07_p3_case_changed') $reason}
+ if($scenario -eq 'ok'){
+  $rejected=$false
+  try{release}catch{$rejected=$_.Exception.Message -ceq 'cc07_p3_release'}
+  need $rejected 'replay allowed'
+ }
+}
+'CC_P3_OFFLINE_PASS'
+""", encoding="utf-8-sig")
+    env = dict(os.environ, P3_CC_ROOT=str(tmp_path), P3_CC_SOURCE=str(PATH))
+    proc = subprocess.run([executable, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                           "Bypass", "-File", str(script)], env=env, text=True,
+                          capture_output=True, timeout=30)
+    assert proc.returncode == 0 and "CC_P3_OFFLINE_PASS" in proc.stdout, proc.stdout + proc.stderr

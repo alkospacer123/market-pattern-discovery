@@ -36,7 +36,7 @@ function trusted([string]$path){
   if($ace.accesscontroltype -eq 'Allow' -and ([int64]$ace.filesystemrights -band $w) -and $ace.identityreference.value -notin @('S-1-5-18','S-1-5-32-544')){throw 'cc07_untrusted_writer'}
  }
 }
-function proof([bool]$allowArmedHalted=$false,[bool]$allowStoppedStart=$false) {
+function proof([bool]$allowArmedHalted=$false,[bool]$allowStoppedStart=$false,$p3After=$null) {
  # Native Windows PowerShell promotes child stderr to terminating errors with
  # ErrorActionPreference Stop. Capture check-only output under Continue and
  # verify the exact exit code and full stock evidence; no broad error masking.
@@ -68,6 +68,28 @@ function proof([bool]$allowArmedHalted=$false,[bool]$allowStoppedStart=$false) {
   $partial=($checkexit -eq 1 -and ($lines -join '|') -match 'V20_08_5_HEALTH_PARTIAL')
   $normal=($checkexit -eq 0 -and $kind -eq 'RUNNING' -and $sw -eq 'ARMED' -and $cycle[0] -match '=(PASS|PENDING)$')
   need ($normal -or $partial) 'cc07_reset_stock_untrusted'
+  $prefix='v20_08_5_'+$robot+'_'
+  $p3=$prefix+'cycle_code=HALT_R070_PROTECT3_REPLACEMENT_UNCERTAIN_OPERATOR'
+  need ($code.Count -le 1 -and ($cycle[0] -notmatch '=FAIL$' -or
+        ($code.Count -eq 1 -and $code[0] -cmatch ('^'+$prefix+'cycle_code=[A-Za-z0-9_]+\z')))) 'cc07_reset_stock_untrusted'
+  if($null -ne $p3After -or $code -contains $p3){
+   need ($age[0] -cmatch ('^'+$prefix+'age_seconds=-?[0-9]{1,3}\z')) 'cc07_p3_time'
+   need ($partial -and $seconds -le 90 -and $task[0] -ceq ($prefix+'task=Running') -and
+         $switch[0] -ceq ($prefix+'switch=HALTED') -and $code.Count -eq 1) 'cc07_p3_state'
+   $times=@($lines -cmatch ('^'+$prefix+'last_cycle_utc='))
+   need ($times.Count -eq 1 -and $times[0] -cmatch '=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,7})?(?:Z|\+00:00))\z') 'cc07_p3_time'
+   $stamp=[datetimeoffset]::Parse($Matches[1],[cultureinfo]::InvariantCulture)
+   $elapsed=([datetimeoffset]::UtcNow-$stamp).TotalSeconds
+   need ($elapsed -ge -5 -and $elapsed -le 90) 'cc07_p3_time'
+   if($null -ne $p3After){
+    if($stamp -le $p3After){return 'P3_WAIT'}
+    need ($cycle[0] -ceq ($prefix+'cycle=HALTED') -and
+          $code[0] -ceq ($prefix+'cycle_code=HALTED_NO_NEW_ENTRIES')) 'cc07_p3_postflight'
+   }else{
+    need ($cycle[0] -ceq ($prefix+'cycle=FAIL') -and $code[0] -ceq $p3) 'cc07_p3_state'
+    return 'P3_HALTED'
+   }
+  }
   return ($kind+'_'+$sw)
  }
  # RECOVER is explicit one-shot operator action, never a journal reset.
@@ -234,15 +256,111 @@ function release {
  need ($requestid -cmatch '^[0-9a-f]{32}$') 'cc07_invalid_request_id'
  $release=join-path $releaseRoot ($requestid+'.release.json')
  trusted $release
- $r=get-content -literalpath $release -raw -encoding utf8 | convertfrom-json
+ need ((get-item -literalpath $release).Length -le 1024) 'cc07_no_matching_release'
+ $script:releaseText=get-content -literalpath $release -raw -encoding utf8
+ $r=$script:releaseText | convertfrom-json
+ need (-not ($r.psobject.properties.name -match '^p3_')) 'cc07_p3_release'
  need ($r.schema -ceq 'cc.v20.release.v1' -and $r.approved -ceq $true -and $r.robot -ceq $robot -and $r.action -ceq $action -and $r.request_id -ceq $requestid -and $r.actor_sid -ceq $sid) 'cc07_no_matching_release'
  $script:reconcile=($r.psobject.properties.name -contains 'reconcile' -and $r.reconcile -eq $true)
  $now=[datetimeoffset]::utcnow
- $issued=[datetimeoffset]::parse([string]$r.issued_utc)
- $expires=[datetimeoffset]::parse([string]$r.expires_utc)
+ $issued=[datetimeoffset]$r.issued_utc
+ $expires=[datetimeoffset]$r.expires_utc
  need ($issued -le $now.addseconds(30) -and $expires -ge $now -and $expires -le $issued.addminutes(5)) 'cc07_release_expired'
 }
+# PG10.8, PR 698 at 4563502d. The launcher checks module pins on disk.
+# Check that the runner started after the files were installed and that
+# its identity remains stable. This is not an in-memory build attestation.
+function p3-worker {
+ pin $launcher '831eab320c338a32704d47f12a42ebd8693f78ad'
+ $run='-noprofile -noninteractive -executionpolicy bypass -file "'+$launcher+'" -mode run -robot '+$robot
+ $pattern='^(?:"(?:[^"]*\\)?powershell\.exe"|(?:[^\s"]*\\)?powershell\.exe)\s+'+[regex]::Escape($run)+'$'
+ $procs=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='python.exe'" -ErrorAction Stop)
+ $parent=@($procs | Where-Object {$_.Name -eq 'powershell.exe' -and $_.CommandLine -match $pattern})
+ need ($parent.Count -eq 1) 'cc07_p3_worker'
+ $python='C:\V20Lab\.venv-raw\scripts\python.exe'
+ $argsRun='-B -m V20_TradingSystem_M15.v20_runtime.finam_live --root C:\V20Lab --robot '+$robot+' --source-commit dd55f201b3e9a92ce5fa3f927289f5a5ef89366d'
+ $children=@($procs | Where-Object {$_.ParentProcessId -eq $parent[0].ProcessId -and $_.Name -eq 'python.exe'})
+ need ($children.Count -eq 1 -and $children[0].ExecutablePath -eq $python -and
+       $children[0].CommandLine -in @(($python+' '+$argsRun),('"'+$python+'" '+$argsRun))) 'cc07_p3_worker'
+ $born=$parent[0].CreationDate.ToUniversalTime()
+ need ($children[0].CreationDate.ToUniversalTime() -ge $born) 'cc07_p3_worker'
+ $runtime='C:\V20Lab\pretrade-08\live-runtime-08\V20_TradingSystem_M15\v20_runtime\'
+ foreach($path in @($launcher,($runtime+'finam_live.py'),($runtime+'finam_execution.py'),($runtime+'r070_linked_sltp.py'))){
+  $file=Get-Item -LiteralPath $path -Force
+  need (-not ($file.Attributes -band [io.fileattributes]::ReparsePoint) -and
+        $file.LastWriteTimeUtc -lt $born -and $file.CreationTimeUtc -lt $born) 'cc07_p3_worker'
+ }
+ return ($born.Ticks.ToString()+':'+$parent[0].ProcessId+':'+$children[0].ProcessId)
+}
+function p3-info {
+ try{
+  $rows=@(& powershell.exe -noprofile -noninteractive -executionpolicy bypass -file $launcher -mode p3info -robot $robot 2>&1)
+ }catch{throw 'cc07_p3_info'}
+ need ($LASTEXITCODE -eq 0 -and $rows.Count -eq 1 -and $rows[0] -is [string] -and
+       $rows[0] -cmatch '^p3_case=([0-9a-f]{64})\z') 'cc07_p3_info'
+ return $rows[0].Substring(8)
+}
+function bind-p3([string]$case){
+ # Extend only the fresh CC-07 approval, without replacing the ACL-bearing
+ # file or extending its expiry. Never accept a preselected case or verdict.
+ need ($case -cmatch '^[0-9a-f]{64}\z' -and $action -ceq 'reset') 'cc07_p3_info'
+ release
+ need (-not $script:reconcile) 'cc07_p3_reconcile'
+ $original=$script:releaseText | ConvertFrom-Json
+ $issued=[datetimeoffset]$original.issued_utc
+ $expires=[datetimeoffset]$original.expires_utc
+ $now=[datetimeoffset]::UtcNow
+ need ($original.approved -is [bool] -and $issued -le $now -and $expires -gt $now -and
+       $expires -le $issued.AddSeconds(90)) 'cc07_p3_release'
+ $path=Join-Path $releaseRoot ($requestid+'.release.json')
+ $stream=[io.filestream]::new($path,'Open','ReadWrite','None')
+ try{
+  $bytes=[text.encoding]::ASCII.GetBytes($script:releaseText)
+  $seen=[byte[]]::new($bytes.Length)
+  need ($stream.Length -eq $bytes.Length -and $stream.Read($seen,0,$seen.Length) -eq $seen.Length -and
+        [text.encoding]::ASCII.GetString($seen) -ceq $script:releaseText) 'cc07_p3_release'
+  $json=$script:releaseText.TrimEnd()
+  need ($json.EndsWith('}')) 'cc07_p3_release'
+  $suffix=[text.encoding]::ASCII.GetBytes(',"p3_case":"'+$case+'","p3_verdict":"CHECK_TERMINAL"}')
+  $stream.Position=$json.Length-1
+  need ($stream.Position+$suffix.Length -le 1024) 'cc07_p3_release'
+  $stream.Write($suffix,0,$suffix.Length)
+  $stream.SetLength($stream.Position)
+  $stream.Flush($true)
+ }finally{$stream.Dispose()}
+ trusted $path
+}
+function restore-p3([string]$case,[string]$worker){
+ need ((proof) -ceq 'P3_HALTED' -and (p3-worker) -ceq $worker) 'cc07_p3_changed'
+ bind-p3 $case
+ $prior=$ErrorActionPreference
+ try{
+  $ErrorActionPreference='Continue'
+  $rows=@(& powershell.exe -noprofile -noninteractive -executionpolicy bypass -file $launcher -mode p3reset -robot $robot -requestid $requestid 2>&1)
+  $rc=$LASTEXITCODE
+ }finally{$ErrorActionPreference=$prior}
+ if($rc -ne 0){
+  if($rows -ccontains 'v20_08_4_live=HOLD_STOP_NOT_EXACTLY_ACTIVE'){throw 'cc07_p3_account_unverified'}
+  $errors=@($rows -cmatch '^v20_08_4_live=HOLD_P3_[A-Z0-9_]{1,60}\z')
+  if($errors.Count -eq 1){throw ('cc07_'+$errors[0].Substring(19).ToLowerInvariant())}
+  throw 'cc07_p3_failed'
+ }
+ need ($rows.Count -eq 1 -and $rows[0] -is [string] -and
+       $rows[0] -ceq ('p3_reset=RESTORED_HALTED_'+$robot+'_'+$requestid)) 'cc07_p3_result'
+ # The prior loop may still be visible. Only observe; never dispatch again.
+ $after=[datetimeoffset]::UtcNow
+ for($i=0;$i -lt 12;$i++){
+  if($i){Start-Sleep -Seconds 4}
+  $got=proof -p3After $after
+  if($got -ceq 'P3_WAIT'){continue}
+  need ($got -ceq 'RUNNING_HALTED' -and (p3-worker) -ceq $worker) 'cc07_p3_postflight'
+  return $got
+ }
+ throw 'cc07_p3_postflight'
+}
+
 $entered=$false
+$p3Mode=$false
 $reconcile=$false
 try {
 need ($env:os -ceq 'Windows_NT' -and $env:computername -ceq 'URIU-PC') 'cc07_wrong_host'
@@ -260,7 +378,8 @@ pin-one-of $launcher @(
  'b4b9e2cb249075ef0e7a9b3923d6d510958f5295',
  'a1c867e79e96cfd0804ca38b199774ac4a9261cf',
  '39ce25658c39eb017a4ffdca1fcd304f3609a592',
- '99f61a4c1caaaa4a1ae83e495aecd0fcdb9b45da'
+ '99f61a4c1caaaa4a1ae83e495aecd0fcdb9b45da',
+ '831eab320c338a32704d47f12a42ebd8693f78ad'
 )
 $sid=[security.principal.windowsidentity]::getcurrent().user.value
 $task=get-scheduledtask -taskname $robot -taskpath '\' -erroraction stop
@@ -304,9 +423,16 @@ try{
   $old=$line|convertfrom-json
   need ([string]$old.request_id -cne $requestid) 'cc07_duplicate_request_id'
  }
+ $p3Mode=($state -ceq 'P3_HALTED')
  $state=proof ($action -eq 'pause') ($action -in @('start','recover'))
  if($action -eq 'recover'){need ($state -ceq 'RECOVERY_HALTED') 'cc07_recovery_not_required'}
  if($action -ne 'pause'){release}
+ if($p3Mode -or $state -ceq 'P3_HALTED'){
+  need ($p3Mode -and $state -ceq 'P3_HALTED') 'cc07_p3_changed'
+  need (-not $reconcile) 'cc07_p3_reconcile'
+  $worker=p3-worker
+  $case=p3-info
+ }
  if($action -eq 'reset' -and $reconcile){
   # Do not settle an unknown result over a surviving operator process.
   $others=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
@@ -327,8 +453,14 @@ try{
  $entered=$true
  try{
   if($action -eq 'reset'){
-   $verified=reset-robot $state
-   audit 'finished' ('verified_reset_'+$verified.ToLowerInvariant())
+   if($p3Mode){
+    $verified=restore-p3 $case $worker
+    audit 'finished' 'p3_restored_running_halted'
+    write-output ('cc09_p3=restored_'+$requestid)
+   }else{
+    $verified=reset-robot $state
+    audit 'finished' ('verified_reset_'+$verified.ToLowerInvariant())
+   }
    write-output ('cc09_state='+$verified)
    write-output 'cc07_result=verified_reset'
    return
@@ -356,7 +488,16 @@ try{
   audit 'finished' ('verified_'+$action)
   write-output ('cc07_result=verified_'+$action)
  }catch{
-  audit 'finished' 'unknown_outcome_reconcile_manually'
+  if($p3Mode){
+   $reason=$_.Exception.Message
+   if($reason -cnotmatch '^cc07_p3_[a-z0-9_]{1,60}\z'){$reason='cc07_p3_failed'}
+   # An observation is never proof of a failed or committed transaction.
+   try{$observed=proof}catch{$observed='unavailable'}
+   write-output ('cc09_p3=unknown_'+$requestid+':'+$reason)
+   audit 'finished' ('unknown_outcome_reconcile_manually_'+$reason+'_'+$observed)
+  }else{
+   audit 'finished' 'unknown_outcome_reconcile_manually'
+  }
   throw
  }
 }finally{
