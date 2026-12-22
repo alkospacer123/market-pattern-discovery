@@ -1,8 +1,8 @@
 # Control Center · реестр документации
 
-**14.12.2026 · [Текущий состав CC](../STATUS.md).** Панель и управление — CC-09. Два файла мониторинга и почты — CC-10. Даты и результаты проверок указаны в [журнале](../JOURNAL.md).
+[Установленные версии и ограничения](../STATUS.md) · [История проверок](../JOURNAL.md)
 
-Рабочие документы CC-09 и CC-10 включают [статус](../STATUS.md), [хронологию](../JOURNAL.md), [README](../README.md), [карту источников](V20_START_HERE_SOURCE_MAP.md), [контракт кнопок](V20_CC07_COMMAND_CONTRACT.md), [поставку и откат](V20_CC08_OPERATIONS.md), [монитор](V20_AUTONOMOUS_MONITORING.md), [проверки](V20_DATA_SECURITY_TESTS.md) и [план](V20_CONTROL_CENTER_ROADMAP.md).
+Рабочие документы Control Center включают [статус](../STATUS.md), [хронологию](../JOURNAL.md), [README](../README.md), [карту источников](V20_START_HERE_SOURCE_MAP.md), [контракт кнопок](V20_CC07_COMMAND_CONTRACT.md), [поставку и откат](V20_CC08_OPERATIONS.md), [монитор](V20_AUTONOMOUS_MONITORING.md), [проверки](V20_DATA_SECURITY_TESTS.md) и [план](V20_CONTROL_CENTER_ROADMAP.md).
 
 ## Как отличить инструкции от материалов для справки
 
