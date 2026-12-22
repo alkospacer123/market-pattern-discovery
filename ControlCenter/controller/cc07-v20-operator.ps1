@@ -267,11 +267,11 @@ function release {
  $expires=[datetimeoffset]$r.expires_utc
  need ($issued -le $now.addseconds(30) -and $expires -ge $now -and $expires -le $issued.addminutes(5)) 'cc07_release_expired'
 }
-# PG10.8, PR 698 at 4563502d. The launcher checks module pins on disk.
+# PG10.8, PR 698 at f032a0ad. The launcher checks module pins on disk.
 # Check that the runner started after the files were installed and that
 # its identity remains stable. This is not an in-memory build attestation.
 function p3-worker {
- pin $launcher '831eab320c338a32704d47f12a42ebd8693f78ad'
+ pin $launcher '5918df5b256313c2a312d38fb389ff665fff9668'
  $run='-noprofile -noninteractive -executionpolicy bypass -file "'+$launcher+'" -mode run -robot '+$robot
  $pattern='^(?:"(?:[^"]*\\)?powershell\.exe"|(?:[^\s"]*\\)?powershell\.exe)\s+'+[regex]::Escape($run)+'$'
  $procs=@(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='python.exe'" -ErrorAction Stop)
@@ -379,7 +379,7 @@ pin-one-of $launcher @(
  'a1c867e79e96cfd0804ca38b199774ac4a9261cf',
  '39ce25658c39eb017a4ffdca1fcd304f3609a592',
  '99f61a4c1caaaa4a1ae83e495aecd0fcdb9b45da',
- '831eab320c338a32704d47f12a42ebd8693f78ad'
+ '5918df5b256313c2a312d38fb389ff665fff9668'
 )
 $sid=[security.principal.windowsidentity]::getcurrent().user.value
 $task=get-scheduledtask -taskname $robot -taskpath '\' -erroraction stop

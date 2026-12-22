@@ -21,6 +21,10 @@ def test_action_semantics_and_immutable_v20_operator():
     assert "function pin-one-of(" in SCRIPT
     assert "($shas -ccontains $hash)" in SCRIPT
     assert "pin-one-of $launcher @(" in SCRIPT
+    p3_pin = "5918df5b256313c2a312d38fb389ff665fff9668"
+    assert f"pin $launcher '{p3_pin}'" in SCRIPT
+    allowed = SCRIPT.split("pin-one-of $launcher @(", 1)[1].split(")", 1)[0]
+    assert f"'{p3_pin}'" in allowed
     assert "$modeStock=if($action -in @('pause','stop')){'stop'}elseif($action -eq 'recover'){'start'}else{$action}" in SCRIPT
     assert "stop-scheduledtask" in SCRIPT
     assert "flat" in SCRIPT and "v20_08_4_active_orders=0" in SCRIPT
@@ -588,7 +592,7 @@ $requestid='a'*32
 $releaseRoot=$env:P3_CC_ROOT
 $file=Join-Path $releaseRoot ($requestid+'.release.json')
 function trusted($path){need ($path -eq $file) 'scope'}
-function pin($path,$sha){need ($path -eq $launcher -and $sha -ceq '831eab320c338a32704d47f12a42ebd8693f78ad') 'launcher'}
+function pin($path,$sha){need ($path -eq $launcher -and $sha -ceq '5918df5b256313c2a312d38fb389ff665fff9668') 'launcher'}
 function Start-Sleep {}
 function Get-Item {
  param($LiteralPath,[switch]$Force)
