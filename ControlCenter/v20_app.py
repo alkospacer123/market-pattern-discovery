@@ -187,7 +187,7 @@ def controls():
         st.session_state.pop("cc09-confirm", None)
         st.info("Административный оператор пока не подтверждён. Нажмите «Обновить данные» для проверки.")
     else:
-        st.caption("После паузы достаточно СТАРТА. После сбоя выберите СБРОС, затем СТАРТ.")
+        st.caption("После паузы достаточно СТАРТА. После сбоя сначала проверьте результат СБРОСА.")
     for robot in ROBOTS:
         st.markdown("**" + LABELS[robot] + "**")
         local_id = robot.lower().replace("_", "-")
@@ -208,7 +208,9 @@ def controls():
         st.warning(name + (" — разрешить новые входы и запустить или продолжить работу?"
                            if action == "start" else
                            " — запретить новые входы и восстановить управление? "
-                           "Зависший процесс может быть остановлен после проверки отсутствия позиций и заявок."))
+                           "Зависший процесс может быть остановлен после проверки отсутствия позиций и заявок. "
+                           "При сбое Protect3 V20 проверит исполнение исходного TP/SL. "
+                           "Сопровождение других позиций может возобновиться до СТАРТА."))
         yes, no = st.columns(2)
         key = robot + "-" + action
         confirmed = yes.button("Подтвердить " + ACTIONS[action], key="cc09-yes-" + key,
@@ -225,10 +227,39 @@ def controls():
     robot, action, answer = receipt
     prefix = LABELS[robot.upper().replace("-", "_")] + " · " + ACTIONS[action] + " — "
     decision = answer["decision"]
-    if decision == "EXECUTED":
+    code = answer.get("code", "")
+    if answer.get("phase") == "P3_REVIEW":
+        st.error(prefix + "исход СБРОСА Protect3 неизвестен. Не повторяйте команду. "
+                 "Сверьте задачу, переключатель, журнал и защиту в FINAM.")
+    elif decision == "EXECUTED" and answer.get("protect3"):
+        st.success(prefix + "V20 подтвердил исполнение исходного TP/SL. Задача выполняется. "
+                   "Новые входы запрещены до отдельного СТАРТА. Сопровождение позиций возможно.")
+    elif code.startswith("cc07_p3_"):
+        reason = {
+            "cc07_p3_case_changed": "случай изменился после подтверждения",
+            "cc07_p3_release": "одноразовый допуск недействителен",
+            "cc07_p3_release_expired": "время действия допуска истекло",
+            "cc07_p3_worker": "не подтверждена версия работающего процесса",
+            "cc07_p3_info": "V20 не подтвердил единственный случай восстановления",
+            "cc07_p3_state": "нужна работающая задача с запретом входов и подтверждённым сбоем Protect3",
+            "cc07_p3_time": "нет свежих данных цикла",
+            "cc07_p3_changed": "состояние изменилось во время проверки",
+            "cc07_p3_reconcile": "осталась неподтверждённая команда",
+            "cc07_p3_terminal_unverified": "полное исполнение исходного TP/SL не подтверждено",
+            "cc07_p3_account_unverified": "защита оставшихся позиций не подтверждена",
+            "cc07_p3_exit_volume_or_time": "объём или время исполнения не совпадают",
+            "cc07_p3_cancel_finality_unknown": "случай или подтверждение изменились",
+            "cc07_p3_postflight": "нет нового штатного цикла с запретом входов",
+            "cc07_p3_result": "ответ V20 неполный или противоречивый",
+        }.get(code, "проверка V20 не пройдена")
+        status = "Результат неизвестен." if decision == "FAILED_UNKNOWN" else "Команда отклонена."
+        st.error(prefix + "Protect3, " + reason + " (" + code + "). " + status +
+                 " Не повторяйте команду. Сверьте задачу, переключатель, журнал и защиту в FINAM.")
+    elif decision == "EXECUTED":
         if action == "reset":
             state = "Задача остановлена." if answer["state"] == "READY_HALTED" else "Задача выполняется."
-            st.success(prefix + "новые входы запрещены. " + state + " Для возобновления выберите СТАРТ.")
+            st.success(prefix + "новые входы запрещены. " + state +
+                       " До СТАРТА проверьте причину остановки и состояние защиты.")
         elif action == "start":
             st.success(prefix + "процесс работает, новые входы разрешены (ARMED).")
         else:

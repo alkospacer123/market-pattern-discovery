@@ -19,7 +19,7 @@ import subprocess
 ROBOTS = ("v20-shallow", "v20-obv", "v20-inside")
 ACTIONS = ("start", "pause", "reset", "stop", "restart", "recover")
 OPERATOR = Path(r"C:\Control Center\cc07-operator\cc07-v20-operator.ps1")
-OPERATOR_BLOB = "7cbd99346c1064aadc99f587a72cf3b36e8a233f"
+OPERATOR_BLOB = "42d0ec6407d1b5aca4d66a65972cdc493acba5d3"
 RELEASE = Path(r"C:\Control Center\data\private\cc07-v20-release.json")
 GATEWAY_POLICY = Path(r"C:\Control Center\data\private\cc07-gateway-policy.json")
 HEX = re.compile(r"[a-f0-9]{32}\Z")
@@ -148,6 +148,11 @@ def _pending(robot=None):
         if owner in ROBOTS and robot is not None and owner != robot:
             continue
         phase = finished or ("INTERRUPTED" if events else "RELEASE_RECOVERY_REQUIRED")
+        # A lost P3 acknowledgement may follow a committed V20 transaction.
+        # Require explicit reconciliation even if a later local cycle is clean.
+        if ((approval and ("p3_case" in approval or "p3_verdict" in approval))
+                or any(str(e.get("code", "")).startswith("cc07_p3_") for e in events)):
+            phase = "P3_REVIEW"
         yield {"request_id": key, "phase": phase, "robot": owner, "action": action,
                "uncertain": (not events or any(e["phase"] == "dispatched" for e in events))
                             and finished not in ("EXECUTED", "ALREADY_HALTED", "REFUSED_PREFLIGHT")}
@@ -352,6 +357,10 @@ def submit(robot, action, typed):
             if not acquired:
                 return {"decision": "BUSY"}
             pending = list(_pending(robot))
+            for row in pending:
+                if row["phase"] == "P3_REVIEW":
+                    return {"decision": "RECOVERY_REQUIRED", "phase": row["phase"],
+                            "request_id": row["request_id"]}
             if pending and (action != "reset" or any(
                     r["robot"] != robot or r["action"] not in ACTIONS for r in pending)):
                 return {"decision": "RECOVERY_REQUIRED", "phase": pending[0]["phase"],
@@ -387,10 +396,30 @@ def _dispatch(robot, action, typed, pending):
         )
         lines = result.stdout.splitlines()
         markers = [line for line in lines if line.startswith("cc07_result=")]
-        if result.returncode == 0 and markers == ["cc07_result=verified_" + action]:
+        p3 = [line for line in lines if line.startswith("cc09_p3=")]
+        permit = _release_request(_approval_path(request_id)) if action == "reset" else None
+        if p3 or (permit and ("p3_case" in permit or "p3_verdict" in permit)):
+            # An incomplete or contradictory P3 receipt cannot become an ordinary reset.
+            outcome.update(protect3=True, code="cc07_p3_result")
+            if (action == "reset" and permit and permit.get("robot") == robot
+                    and permit.get("approved") is True and permit.get("schema") == "cc.v20.release.v1"
+                    and permit.get("action") == "reset" and permit["request_id"] == request_id
+                    and permit.get("p3_verdict") == "CHECK_TERMINAL" and not permit.get("reconcile")
+                    and re.fullmatch("[0-9a-f]{64}", permit.get("p3_case", ""))
+                    and result.returncode == 0 and p3 == ["cc09_p3=restored_" + request_id]
+                    and markers == ["cc07_result=verified_reset"]
+                    and [s for s in lines if s.startswith("cc09_state=")] == ["cc09_state=RUNNING_HALTED"]
+                    and not any(s.startswith("cc09_refused=") for s in lines)):
+                outcome.pop("code")
+                outcome.update(decision="EXECUTED", state="RUNNING_HALTED")
+            elif len(p3) == 1 and result.returncode != 0:
+                reason = re.fullmatch("cc09_p3=unknown_" + request_id + ":(cc07_p3_[a-z0-9_]{1,60})", p3[0])
+                if reason:
+                    outcome["code"] = reason[1]
+        elif result.returncode == 0 and markers == ["cc07_result=verified_" + action]:
             if action == "reset":
                 states = [line for line in lines if line.startswith("cc09_state=")]
-                if states in (["cc09_state=READY_HALTED"], ["cc09_state=RUNNING_HALTED"]):
+                if permit and states in (["cc09_state=READY_HALTED"], ["cc09_state=RUNNING_HALTED"]):
                     outcome.update(decision="EXECUTED", state=states[0].split("=")[1])
             else:
                 outcome["decision"] = "EXECUTED"
@@ -407,7 +436,7 @@ def _dispatch(robot, action, typed, pending):
             code = (getattr(result, "stderr", "") or "").strip()
             if code in RECOVER_PREFLIGHT_CODES:
                 outcome.update(decision="REFUSED_PREFLIGHT", code=code)
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         outcome = {"decision": "FAILED_UNKNOWN" if dispatched else "REFUSED_PREFLIGHT",
                    "request_id": request_id}
     try:
@@ -418,7 +447,8 @@ def _dispatch(robot, action, typed, pending):
                 _request_event(old_id, "resolved", robot=robot, action=previous["action"],
                                resolution="VERIFIED_HALTED_NO_RETRY", reset_id=request_id)
         _request_event(request_id, "finished", robot=robot, action=action,
-                       decision=outcome["decision"])
+                       decision=outcome["decision"],
+                       **({"code": outcome["code"]} if outcome.get("protect3") and "code" in outcome else {}))
         if release_created and outcome["decision"] != "FAILED_UNKNOWN":
             _archive_release(request_id)
     except (OSError, ValueError, TypeError, KeyError):

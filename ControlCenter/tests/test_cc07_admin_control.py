@@ -19,7 +19,7 @@ def test_intel_only_and_stock_operator_pin():
     source = Path(__file__).resolve().parents[1] / "v20_admin_control.py"
     text = source.read_text(encoding="utf-8")
     for marker in ("URIU-PC", "IsUserAnAdmin", "cc07-v20-operator.ps1",
-                   "7cbd99346c1064aadc99f587a72cf3b36e8a233f",
+                   "42d0ec6407d1b5aca4d66a65972cdc493acba5d3",
                    "cc07-gateway-policy.json", "powershell.exe",
                    "cc.v20.release.v1", "O_EXCL", "CC07_RELEASE_SIZE",
                    "cc.v20.command-journal.v1", "RECOVERY_REQUIRED", "resolve_recovery",
@@ -262,3 +262,60 @@ def test_preflight_marker_is_bound_to_attempt(tmp_path, monkeypatch, wrong_id, e
     answer = admin.submit("v20-obv", "start", "cc07 start v20-obv")
     assert answer["decision"] == expected
     assert (admin.recovery_status("v20-obv")["decision"] == "RECOVERY_REQUIRED") == wrong_id
+
+
+@pytest.mark.parametrize("variant", [
+    "restored", "no_binding", "wrong_id", "missing", "extra", "altered_verdict",
+    "stopped", "contradiction", "case_changed", "partial", "no_protection", "timeout",
+])
+def test_p3_receipt_requires_same_release_and_exact_response(tmp_path, monkeypatch, variant):
+    monkeypatch.setattr(admin, "RELEASE", tmp_path / "synthetic.json")
+    monkeypatch.setattr(admin, "admin_ready", lambda: True)
+    monkeypatch.setattr(admin, "_actor_sid", lambda: "synthetic")
+    calls = []
+    robot = "v20-shallow"
+    codes = {"case_changed": "cc07_p3_case_changed", "partial": "cc07_p3_exit_volume_or_time",
+             "no_protection": "cc07_p3_account_unverified"}
+
+    def controller(args, **kw):
+        ident = args[-1]
+        calls.append(ident)
+        path = admin._approval_path(ident)
+        permit = json.loads(path.read_bytes())
+        assert permit["action"] == "reset" and permit["robot"] == robot
+        assert not any(key.startswith("p3_") for key in permit)
+        if variant != "no_binding":
+            permit.update(p3_case="b"*64, p3_verdict="other" if variant == "altered_verdict" else "CHECK_TERMINAL")
+            path.write_text(json.dumps(permit), encoding="ascii")
+        if variant == "timeout":
+            raise subprocess.TimeoutExpired(cmd="offline", timeout=180)
+        if variant in codes:
+            return SimpleNamespace(returncode=1, stdout="cc09_p3=unknown_"+ident+":"+codes[variant])
+        marker = "cc09_p3=restored_" + ("wrong" if variant == "wrong_id" else ident)
+        state = "READY_HALTED" if variant == "stopped" else "RUNNING_HALTED"
+        rows = ["cc07_result=verified_reset", "cc09_state="+state]
+        if variant != "missing":
+            rows.append(marker)
+        if variant == "extra":
+            rows.append(marker)
+        if variant == "contradiction":
+            rows.append("cc09_refused="+ident+":cc07_p3_failed")
+        return SimpleNamespace(returncode=0, stdout="\n".join(rows))
+
+    monkeypatch.setattr(admin.subprocess, "run", controller)
+    submit = lambda: admin.submit(robot, "reset", admin.confirmation(robot, "reset"))
+    result = submit()
+    assert calls == [result["request_id"]]
+    if variant == "restored":
+        assert result["decision"] == "EXECUTED" and result["protect3"] is True
+        assert result["state"] == "RUNNING_HALTED"
+        assert admin.recovery_status(robot)["decision"] == "RECOVERY_CLEAR"
+    else:
+        assert result["decision"] == "FAILED_UNKNOWN"
+        if variant in codes:
+            assert result["code"] == codes[variant]
+        if variant != "no_binding":
+            assert submit()["phase"] == "P3_REVIEW"
+            assert admin.submit(robot, "start", admin.confirmation(robot, "start"))["phase"] == "P3_REVIEW"
+            assert admin.recovery_status("v20-obv")["decision"] == "RECOVERY_CLEAR"
+            assert len(calls) == 1

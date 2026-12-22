@@ -606,3 +606,32 @@ def test_cc09_shows_recent_ready_armed_despite_stale_pulse():
     assert not app.exception
     assert any("Задача остановлена, входы разрешены" in item.value for item in app.tabs[0].error)
     assert not any("ARMED · ЦИКЛ" in item.value for item in app.tabs[0].info)
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_existing_reset_is_only_protect3_confirmation(monkeypatch, success):
+    import v20_admin_control as admin
+    calls = []
+
+    def submit(*args):
+        calls.append(args)
+        if success:
+            return dict(decision="EXECUTED", state="RUNNING_HALTED", protect3=True)
+        return dict(decision="FAILED_UNKNOWN", code="cc07_p3_terminal_unverified", protect3=True)
+
+    monkeypatch.setattr(admin, "submit", submit)
+    app = AppTest.from_file(str(ROOT / "v20_app.py"), default_timeout=15)
+    app.session_state["cc07-admin-ready"] = True
+    app.run()
+    assert len(app.tabs[2].button) == 9
+    app.button(key="cc07-v20_shallow-reset").click().run()
+    assert not calls and "до СТАРТА" in app.tabs[2].warning[0].value
+    app.button(key="cc09-yes-v20-shallow-reset").click().run()
+    app.run()
+    assert not app.exception and len(app.tabs[2].button) == 9
+    assert calls == [("v20-shallow", "reset", "cc07 reset v20-shallow")]
+    if success:
+        assert "до отдельного СТАРТА" in app.tabs[2].success[0].value
+    else:
+        assert not app.tabs[2].success and "Не повторяйте" in app.tabs[2].error[0].value
+        assert "TP/SL" in app.tabs[2].error[0].value
