@@ -208,7 +208,7 @@ function backup-targets([string]$destination,[bool]$coherent){
     }
     $doc=[ordered]@{schema='pg10.2.backup.v1';created_utc=[datetimeoffset]::UtcNow.ToString('o');release=$release.schema;release_sha256=$releaseSha;coherent_before=$coherent;files=$records;state_restore='FORBIDDEN_AUTOMATICALLY'}
     write-json (Join-Path $destination 'backup.json') $doc $false
-    [void](backup-verify $destination)
+    return (backup-verify $destination)
 }
 function transaction-path{return Join-Path $BackupRoot 'transaction.json'}
 function transaction-read{
@@ -528,7 +528,7 @@ if($mode -eq 'install'){
         $oldOperator=Join-Path $stage 'v20-08-live-operator.ps1'
         $snapshot=@(& powershell.exe -noprofile -noninteractive -executionpolicy bypass -file $oldOperator -mode backup -robot all 2>&1)
         need ($LASTEXITCODE -eq 0 -and ($snapshot -join '|') -match 'v20_08_5_backup=PASS') 'PG10_2_SQLITE_BACKUP_FAILED'
-        backup-targets $BackupRoot ($state -in @('OLD','NEW'))
+        $backup=backup-targets $BackupRoot ($state -in @('OLD','NEW'))
         $ccWasRunning=(cc-running) -ne 0
         $tx=[ordered]@{schema='pg10.2.install-transaction.v1';id=[guid]::NewGuid().ToString('N');release_sha256=$releaseSha;backup_sha256=sha256 ([IO.File]::ReadAllBytes((Join-Path $BackupRoot 'backup.json')));status='PREPARED';coherent_before=($state -in @('OLD','NEW'));cc_was_running=$ccWasRunning;last_write_id='';created_utc=[datetimeoffset]::UtcNow.ToString('o');updated_utc=[datetimeoffset]::UtcNow.ToString('o')}
         write-json (transaction-path) $tx $false
