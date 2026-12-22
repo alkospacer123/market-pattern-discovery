@@ -283,27 +283,26 @@ def identities(data):
             sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest())
 
 
-def build_derived(manifest, work, patch_count=None):
-    work = Path(work)
-    for name in ("finam_live.py", "finam_execution.py"):
-        source = ROOT / "V20_TradingSystem_M15" / "v20_runtime" / name
-        target = work / "V20_TradingSystem_M15" / "v20_runtime" / name
+def build_derived(manifest, work, patch_count=None, newline=b"\r\n"):
+    work = Path(work).resolve()
+    paths = [r["package_path"] for r in manifest["files"]
+             if r["install"] == "v20_runtime" or r["role"] == "LAUNCHER"]
+    if patch_count is not None and patch_count < 16:
+        paths = [p for p in paths if Path(p).name in ("finam_live.py", "finam_execution.py")]
+    for name in paths:
+        target = work / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(canonical(source).replace(b"\n", b"\r\n"))
+        target.write_bytes(canonical(ROOT / name).replace(b"\n", newline))
     for patch in manifest["ordered_patches"][:patch_count]:
         source = ROOT / patch["source_path"]
         local = work / patch["source_path"]
         local.parent.mkdir(parents=True, exist_ok=True)
-        local.write_bytes(canonical(source).replace(b"\n", b"\r\n"))
+        local.write_bytes(canonical(source).replace(b"\n", newline))
         subprocess.run(["git", "apply", "--check", "--", str(local)],
                        cwd=work, check=True, capture_output=True)
         subprocess.run(["git", "apply", "--", str(local)],
                        cwd=work, check=True, capture_output=True)
-    derived = {}
-    for name in ("finam_live.py", "finam_execution.py"):
-        path = work / "V20_TradingSystem_M15" / "v20_runtime" / name
-        derived["V20_TradingSystem_M15/v20_runtime/" + name] = path.read_bytes().replace(b"\r\n", b"\n")
-    return derived
+    return {name: canonical(work / name) for name in paths}
 
 
 def raw_git_blob(path, cwd):
@@ -369,10 +368,51 @@ def previous_runtime(manifest, work, count, diagnostics):
         launcher = launcher_without_worker_exit_logging(launcher)
     for row in manifest["files"]:
         if row["package_path"] in modules:
-            pin = row["raw_git_blob"].encode()
+            pin = manifest["base17_files"][row["source_path"]].encode()
             assert launcher.count(pin) == 1
             launcher = launcher.replace(pin, identities(modules[row["package_path"]])[1].encode())
     return launcher, modules
+
+
+# Compressed BASE+17 differences against the three pinned CC sources.
+BASE17_CC = {
+    "CC_UI": (
+        b"c=@~U6#(tr!3h8$3<JPj+<!>HenixYKk>E*3AqAv208<sfzCi@pfk`J=nQlQIs=`7&Om3NGte3640HxM1D%1+Kxd#c&>83q"
+        b"bOt&Doq^6kXP`6C8R!gj208<sfzCi@pfk`J=nQlQIs=`7&Om3N^TVL?=E$5>-2`WXGr^hQOmMyuoWaH5;?Lk>)Y_6-3sbG-"
+        b"!BIc&D$28Io|DE&<D_xYIBA?TP8uhTlg3Hoq;b+XX`D1p8YhjD#!2I(anhzvS_NcdX$="
+    ),
+    "CC_ADMIN": (
+        b"c=_71iQ?_t(Gi0n6acVYIzj8RAmad*{YU7BD|qU0$sl=YW;L_3HnX|6y_8r}|Gd*$>)uNl-!0d?^bsx6Z>vkh(9CLPHM5#o"
+        b"&8%itGpm`^%xY#evzl4WtY%g-tC`izYGyUFn%Og(SqG{E)q(0jb)Y&>9jFde2dV?rf$BhYpgK?;s18&Issq)5>Ogg%I#3;`"
+        b"4paxK1J!}*Ky{!xP#vfaR0pa9)q(0jb)cSlpejNYp^8vNs3KGmstCQT2%U3;)4*xqG;kWYn;SUyoBQq2_nVCE$k_f1-1ws"
+    ),
+    "CC_CONTROLLER": (
+        b"c=^#Jiq7rb!3lsc3_#Ig^wJeNmir$B5iBSbidAaf068a@{5KIy38n;7f+@k2U`jA0m=a70rh9<`S&A%0mLf}$rN~lbDYA4#"
+        b"vXrz(+9U0e_DFlAJ<=X&kF-bHBkhs)m^4fp(jIA#v`5+_?UD9Kd#)PN9%+xXN7^Ipk@iS?q&?CeX^*r=+9U0e_DFlAJ<?uS"
+        b"X>VTI5WEU@N2q&EsLOf#^*Xj^Db}Tmy>T&EAROs)!|s&C*1*=l*1+!Cz?QX^wU)J(wU)J(wU)J(wU)K+lC}O%vs(38^;z{<"
+        b"^*Lzu`L3t@NKRQvSxH$*SxGraNx3!IE7v=Cu6G6LDHKi"
+    ),
+}
+
+
+def base17_bytes(manifest, work):
+    launcher, modules = previous_runtime(manifest, work, 15, True)
+    result = {}
+    for row in manifest["files"]:
+        if row["install"] == "none":
+            continue
+        path, role = row["package_path"], row["role"]
+        data = canonical(ROOT / path)
+        if role in BASE17_CC:
+            decoder = zlib.decompressobj(zdict=data)
+            data = decoder.decompress(base64.b85decode(BASE17_CC[role])) + decoder.flush()
+            assert decoder.eof
+        elif role == "LAUNCHER":
+            data = launcher
+        elif path in modules:
+            data = modules[path]
+        result[row["source_path"]] = data
+    return result
 
 
 def historical_installed_bytes(manifest, work):
@@ -483,7 +523,7 @@ def materialize_package(manifest, package, work):
     derived = build_derived(manifest, work)
     package = Path(package)
     for row in manifest["files"]:
-        data = (derived[row["package_path"]] if row["role"] == "DERIVED_BASE_PLUS_12"
+        data = (derived[row["package_path"]] if row["package_path"] in derived
                 else canonical(ROOT / row["package_path"]))
         path = package / row["package_path"]
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -517,7 +557,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(manifest["baseline_commit"],
                          "568b339a1bb3ebc3f025d74762ae66c344278be9")
         self.assertEqual([row["order"] for row in manifest["ordered_patches"]],
-                         list(range(1, 16)))
+                         list(range(1, 17)))
         for row in manifest["ordered_patches"]:
             data = canonical(ROOT / row["source_path"])
             raw, blob = identities(data)
@@ -526,9 +566,10 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pg10-2-release-") as temporary:
             work = Path(temporary)
             derived = build_derived(manifest, work)
+            self.assertEqual(derived, build_derived(manifest, work / "lf", newline=b"\n"))
             package = {}
             for row in manifest["files"]:
-                if row["role"] == "DERIVED_BASE_PLUS_12":
+                if row["package_path"] in derived:
                     data = derived[row["package_path"]]
                 else:
                     data = canonical(ROOT / row["package_path"])
@@ -542,7 +583,7 @@ class ReleaseTests(unittest.TestCase):
             package[MANIFEST_PATH.name] = canonical(MANIFEST_PATH)
             self.assertIn("ControlCenter/cc/v20_contract.py", package)
             self.assertEqual(manifest["files"][0]["raw_git_blob"],
-                             "10700801deb36471f295f1a9ee9cd61c53162f93")
+                             "d922ed590c0e018d1d4e3f6ac8c1d5ef6c62bcfa")
             self.assertEqual(manifest["files"][1]["raw_git_blob"],
                              "6e6443369f90686d98ebedb8d36d49022e0f100c")
 
@@ -571,13 +612,15 @@ class ReleaseTests(unittest.TestCase):
     def test_launcher_pins_cc_compatibility_and_rollback_guards(self):
         manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
         by_role = {row["role"]: row for row in manifest["files"]}
-        launcher = canonical(RELEASE / "pg10-2-v20-08-live-launch.ps1").decode()
+        with tempfile.TemporaryDirectory() as work:
+            launcher = build_derived(manifest, work)[by_role["LAUNCHER"]["package_path"]].decode()
+        self.assertIn(by_role["R070_LINKED_SLTP"]["raw_git_blob"], launcher)
         controller = canonical(ROOT / "ControlCenter/controller/cc07-v20-operator.ps1").decode()
         admin = canonical(ROOT / "ControlCenter/v20_admin_control.py").decode()
         manual = canonical(ROOT / "ControlCenter/cc/v20_manual_export.py").decode()
         installer = canonical(RELEASE / "pg10-2-all3-cc-install.ps1").decode()
         self.assertIn(by_role["DERIVED_BASE_PLUS_12"]["filtered_git_blob"], launcher)
-        self.assertIn("10700801deb36471f295f1a9ee9cd61c53162f93", launcher)
+        self.assertIn("d922ed590c0e018d1d4e3f6ac8c1d5ef6c62bcfa", launcher)
         self.assertIn("6e6443369f90686d98ebedb8d36d49022e0f100c", launcher)
         self.assertIn("dd55f201b3e9a92ce5fa3f927289f5a5ef89366d", launcher)
         self.assertIn(by_role["LAUNCHER"]["filtered_git_blob"], controller)
@@ -585,7 +628,7 @@ class ReleaseTests(unittest.TestCase):
         sets = {}
         with tempfile.TemporaryDirectory() as work:
             for n, diagnostics in ((9, False), (11, False), (12, False), (13, False),
-                                   (14, False), (14, True)):
+                                   (14, False), (14, True), (15, True)):
                 previous, modules = previous_runtime(
                     manifest, Path(work) / f"{n}-{diagnostics}", n, diagnostics)
                 pins = {}
@@ -595,7 +638,14 @@ class ReleaseTests(unittest.TestCase):
                     pins[Path(path).name] = [blob]
                     if n == 9:
                         pins[Path(path).name].append(identities(data.replace(b"\n", b"\r\n"))[1])
+                if n == 15:
+                    pins["r070_linked_sltp.py"] = [identities(canonical(
+                        ROOT / by_role["R070_LINKED_SLTP"]["package_path"]))[1]]
+                    self.assertEqual(identities(previous)[1], "99f61a4c1caaaa4a1ae83e495aecd0fcdb9b45da")
                 sets[identities(previous)[1]] = pins
+            base17 = base17_bytes(manifest, Path(work) / "base17")
+            self.assertEqual({p: identities(data)[1] for p, data in base17.items()},
+                             manifest["base17_files"])
         self.assertEqual(len(manifest["previous_runtime_sets"]), len(sets))
         self.assertEqual(set(by_role["LAUNCHER"]["accepted_installed_filtered"]), set(sets))
         for row in manifest["previous_runtime_sets"]:
@@ -646,7 +696,8 @@ class ReleaseTests(unittest.TestCase):
                 ROOT / "V20_TradingSystem_M15/research_original_v20",
                 Path(temporary) / "V20_TradingSystem_M15/research_original_v20",
                 dirs_exist_ok=True)
-            build_derived(manifest, temporary)
+            # Keep the BASE+17 session and recovery expectations on their original worker.
+            build_derived(manifest, temporary, patch_count=15)
             recovery_script = "V20_TradingSystem_M15/V20-08/v20-08-protect3-flat-recovery.py"
             target = Path(temporary) / recovery_script
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -671,6 +722,23 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("Ran 47 tests", result.stderr)
 
+            # A fresh interpreter isolates journal doubles used by the legacy tests.
+            build_derived(manifest, temporary)
+            prefix = "V20_TradingSystem_M15.v20_runtime.tests."
+            for tests, expected in (
+                (["test_pg10_8_protect3_reset"], 17),
+                (["test_finam_live.Incident20261201DerivedWorkerTests",
+                  "test_finam_live.Base15NegativeCashAndProtectedArmTests",
+                  "test_r070_v20_protection_handoff.R070V20HandoffTests."
+                  "test_protect3_readonly_handoff_from_original_seal_to_m15_and_quote"], 22),
+            ):
+                result = subprocess.run(
+                    [sys.executable, "-B", "-m", "unittest", *(prefix + x for x in tests)],
+                    cwd=temporary, env=env, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"Ran {expected} tests", result.stderr)
+                self.assertNotIn("skipped=", result.stderr)
+
     def test_windows_functional_install_recovery_and_cc_restart(self):
         if os.name != "nt":
             self.skipTest("native Windows synthetic installer functions")
@@ -681,7 +749,7 @@ class ReleaseTests(unittest.TestCase):
             package = root / "package"
             derived = build_derived(manifest, build)
             for row in manifest["files"]:
-                data = derived[row["package_path"]] if row["role"] == "DERIVED_BASE_PLUS_12" else canonical(ROOT / row["package_path"])
+                data = derived[row["package_path"]] if row["package_path"] in derived else canonical(ROOT / row["package_path"])
                 path = package / row["package_path"]
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
@@ -1055,6 +1123,10 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
             package = root / "package"
             materialize_package(manifest, package, root / "build")
             old = base12_installed_bytes(manifest, root / "old-build")
+            for source, data in base17_bytes(manifest, root / "build17").items():
+                fixture = root / "base17" / source
+                fixture.parent.mkdir(parents=True, exist_ok=True)
+                fixture.write_bytes(data)
             launcher16, modules16 = previous_runtime(manifest, root / "build16", 14, True)
             self.assertEqual(identities(launcher16)[1], "39ce25658c39eb017a4ffdca1fcd304f3609a592")
             (root / "launcher16.ps1").write_bytes(launcher16)
@@ -1404,6 +1476,8 @@ foreach($item in $items){
  [IO.File]::WriteAllBytes($path,[IO.File]::ReadAllBytes($src))
 }
 $cc10=snapshot-code
+$linkedPath=Join-Path $runtime 'r070_linked_sltp.py'
+[IO.File]::Copy((Join-Path $root 'base17\V20_TradingSystem_M15\v20_runtime\r070_linked_sltp.py'),$linkedPath,$true)
 $launcher16Path=Join-Path $stage 'v20-08-live-launch.ps1'
 $live16Path=Join-Path $runtime 'finam_live.py'
 $exec16Path=Join-Path $runtime 'finam_execution.py'
@@ -1421,10 +1495,23 @@ need ((identity-state) -ceq 'MIXED') 'BASE16_ACCEPTED_BASE12_EXECUTION'
 need ((identity-state) -ceq 'MIXED') 'BASE12_ACCEPTED_SHARED_EXECUTION'
 [IO.File]::Copy((Join-Path $root 'launcher16.ps1'),$launcher16Path,$true)
 [IO.File]::Copy((Join-Path $root 'finam_live.py'),$live16Path,$true)
-foreach($version in @(16,17)){
+foreach($version in @(16,17,18)){
  if($version -eq 17){
-  [IO.File]::WriteAllBytes($launcher16Path,$cc10[$launcher16Path])
-  [IO.File]::WriteAllBytes($live16Path,$cc10[$live16Path])
+  foreach($item in $items){
+   $path=target ([string]$item.install) ([string]$item.source_path)
+   [IO.File]::Copy((Join-Path $root ('base17\'+$item.source_path)),$path,$true)
+  }
+  need ((identity-state) -ceq 'OLD') 'BASE17_NOT_RECOGNIZED'
+  $base17=snapshot-code
+  foreach($path in $base17.Keys){
+   if([Convert]::ToBase64String($base17[$path]) -ceq [Convert]::ToBase64String($cc10[$path])){continue}
+   [IO.File]::WriteAllBytes($path,$cc10[$path])
+   need ((identity-state) -ceq 'MIXED') ('BASE17_ACCEPTED_MIXED_'+$path)
+   [IO.File]::WriteAllBytes($path,$base17[$path])
+  }
+ }
+ if($version -eq 18){
+  foreach($path in $cc10.Keys){[IO.File]::WriteAllBytes($path,$cc10[$path])}
   verify-installed $true
  }
  $before=snapshot-code
@@ -1679,7 +1766,7 @@ run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2'
                 "old-execution-crlf": (old[execution].replace(b"\n", b"\r\n"),
                                        "36fc779e3a41e3cbe992d88de9802b2b237e17e6"),
                 "new-live": (derived[live],
-                             "10700801deb36471f295f1a9ee9cd61c53162f93"),
+                             "d922ed590c0e018d1d4e3f6ac8c1d5ef6c62bcfa"),
                 "new-execution": (derived[execution],
                                   "6e6443369f90686d98ebedb8d36d49022e0f100c"),
             }
@@ -1803,7 +1890,11 @@ Write-Output 'PG10_2_REAL_GIT_CHECK_OUTSIDE_GIT_CHECKOUT=PASS_NO_FINAM'
     def test_new_powershell_files_parse_without_execution(self):
         if os.name != "nt":
             self.skipTest("native Windows PowerShell parser")
-        for path in (RELEASE / "pg10-2-v20-08-live-launch.ps1",
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        build_derived(manifest, workspace.name)
+        for path in (Path(workspace.name) / RELEASE.relative_to(ROOT) / "pg10-2-v20-08-live-launch.ps1",
                      RELEASE / "pg10-2-all3-cc-install.ps1"):
             literal = str(path).replace("'", "''")
             command = ("$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::"

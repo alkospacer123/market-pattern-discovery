@@ -81,7 +81,7 @@ function verify-package{
         need ((filtered-blob $path ([string]$item.source_path)) -ceq $item.filtered_git_blob) ('PG10_2_FILTERED_GIT_BLOB_MISMATCH_'+$relative)
     }
     $orders=@($release.ordered_patches|ForEach-Object {[int]$_.order})
-    need (($orders -join ',') -ceq '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15') 'PG10_2_PATCH_ORDER_INVALID'
+    need (($orders -join ',') -ceq '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16') 'PG10_2_PATCH_ORDER_INVALID'
 }
 function switch-state([string]$name){
     $path=Join-Path $v20 ('robots\'+$name.Substring(4)+'\safety\stage8-trading-kill-switch.json')
@@ -243,20 +243,31 @@ function identity-state{
         $previous=@($release.previous_runtime_sets|Where-Object {$_.launcher -ceq $launcherBlob})
         if($previous.Count -ne 1){return 'MIXED'}
     }
+    # BASE+17 and PG10.8 must match the complete V20 + CC release.
+    if($launcherState -ceq 'NEW' -or $launcherBlob -ceq $release.base17_files.PSObject.Properties[[string]$launcherItem[0].source_path].Value){
+        foreach($item in @($release.files|Where-Object {$_.install -ne 'none'})){
+            $path=target ([string]$item.install) ([string]$item.source_path)
+            if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
+            $expected=[string]$item.raw_git_blob
+            if($launcherState -ceq 'OLD'){$expected=$release.base17_files.PSObject.Properties[[string]$item.source_path].Value}
+            if((raw-blob $path) -cne $expected){return 'MIXED'}
+        }
+        return $launcherState
+    }
+    # Earlier releases predate the new linked module.
+    $linked=@($release.files|Where-Object {$_.role -ceq 'R070_LINKED_SLTP'})[0]
+    $linkedPath=target 'v20_runtime' ([string]$linked.source_path)
+    if((Test-Path -LiteralPath $linkedPath) -and (raw-blob $linkedPath) -ceq $linked.raw_git_blob){return 'MIXED'}
     $modules=@($release.files|Where-Object {$_.role -ceq 'DERIVED_BASE_PLUS_12'})
     need ($modules.Count -eq 2) 'PG10_2_RUNTIME_MANIFEST_INVALID'
     foreach($item in $modules){
         $path=target ([string]$item.install) ([string]$item.source_path)
         if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
         $actual=installed-identity $item $path
-        if($launcherState -ceq 'NEW'){
-            if($actual -notin @('NEW','SHARED')){return 'MIXED'}
-        }else{
-            if($actual -notin @('OLD','SHARED')){return 'MIXED'}
-            $moduleName=Split-Path $path -Leaf
-            $allowed=$previous[0].PSObject.Properties[$moduleName]
-            if($null -eq $allowed -or @($allowed.Value) -cnotcontains (raw-blob $path)){return 'MIXED'}
-        }
+        if($actual -notin @('OLD','SHARED')){return 'MIXED'}
+        $moduleName=Split-Path $path -Leaf
+        $allowed=$previous[0].PSObject.Properties[$moduleName]
+        if($null -eq $allowed -or @($allowed.Value) -cnotcontains (raw-blob $path)){return 'MIXED'}
     }
     return $launcherState
 }
@@ -474,6 +485,7 @@ function verify-backup-installed($backup){
 verify-package
 if($mode -eq 'check'){
     verify-installed $false
+    need ((identity-state) -in @('OLD','NEW')) 'PG10_8_MIXED_RELEASE'
     foreach($name in $robots){[void](task $name);[void](switch-state $name)}
     Write-Output 'PG10_2_CHECK=PASS_PACKAGE_AND_KNOWN_OLD_OR_NEW_INSTALLED_BYTES_ONLY'
     Write-Output 'PG10_2_LIVE_BROKER_PROTECTION=NOT_CHECKED'
@@ -495,6 +507,7 @@ if($mode -eq 'install'){
         assert-targets-known $backup
         Write-Output ('PG10_2_INSTALL_RESUME_TRANSACTION='+$tx.id)
     }else{
+        need ($state -in @('OLD','NEW')) 'PG10_8_MIXED_RELEASE'
         $oldOperator=Join-Path $stage 'v20-08-live-operator.ps1'
         $snapshot=@(& powershell.exe -noprofile -noninteractive -executionpolicy bypass -file $oldOperator -mode backup -robot all 2>&1)
         need ($LASTEXITCODE -eq 0 -and ($snapshot -join '|') -match 'v20_08_5_backup=PASS') 'PG10_2_SQLITE_BACKUP_FAILED'
@@ -507,6 +520,10 @@ if($mode -eq 'install'){
     try{
         broker-flat-for-state $state $tx.id
         enter-command-quiescence
+        $queue=Join-Path $cc 'data\private\cc07-requests'
+        if(Test-Path -LiteralPath $queue){
+            need (@(Get-ChildItem -LiteralPath $queue -Force -Filter '*.release.json').Count -eq 0) 'PG10_2_PENDING_CC_APPROVAL'
+        }
         [void](stop-cc)
         stop-all
         broker-flat-for-state $state $tx.id
