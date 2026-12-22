@@ -16,7 +16,18 @@
          try:
              return super()._request(method, path, payload, auth, retries)
          except IncompleteRead as exc:
-@@ -508,6 +516,266 @@
+@@ -504,10 +512,277 @@
+                      and o.kind == "SLTP" and o.symbol == symbol), None)
+         if (stop is not None and stop.status in {"FILLED", "EXECUTED", "SL_EXECUTED"}
+                 and not any(o.active and o.symbol == symbol for o in snapshot.orders)):
++            # Keep the unresolved cancellation visible to _ownership and CC.
++            # Only CHECK_TERMINAL may settle this case and release risk atomically.
++            replacement = journal.store.get("r070_protect3:" + key)
++            if (isinstance(replacement, dict)
++                    and replacement.get("state") == "CANCEL_OUTCOME_UNKNOWN"
++                    and journal.store.get("execution_halt") == "PROTECT3_UNPROTECTED_OR_UNKNOWN"):
++                continue
+             journal.store.put("flat_cleanup:" + key, {
                  "status": "STOP_EXECUTED_FINAM_FLAT",
                  "account_sha256": journal.account_hash})
              _close_flat(journal, key)
@@ -285,7 +296,7 @@
 -
 +
  def _follow_existing(sender: V20LiveTransport, now: datetime, snapshot) -> str:
-@@ -705,7 +973,8 @@
+@@ -705,7 +980,8 @@
              if (isinstance(original_wire, dict)
                      and original_wire.get("tp_qty_measure") == "SLTP_QTY_MEASURE_PERCENT"
                      and original_wire.get("quantity_tp") == {"value": "100"}
@@ -295,7 +306,7 @@
                  from .r070_linked_sltp import (
                      prepare_r070_protect3_from_v20_readonly,
                      stage_r070_protect3_cancel_first_once,
-@@ -724,10 +993,19 @@
+@@ -724,10 +1000,19 @@
                  except FinamError:
                      return "PROTECT3_QUOTE_GET_FAILED_KEEP_OLD_STOP"
                  if plan is not None:
@@ -319,7 +330,7 @@
                      if not new_id:
                          raise V20FinamBlocked("R070_PROTECT3_NEW_STOP_ACK_MISSING")
                      return "R070_PROTECT3_REPLACED_NEEDS_NEXT_BROKER_CHECK"
-@@ -1082,7 +1360,8 @@
+@@ -1082,7 +1367,8 @@
      return "BROKER_PROTECTED"
 -
 +
@@ -331,7 +342,7 @@
      """Owner-scoped V20-only ARMED/HALTED, never a broker order."""
      if (root.name.casefold() != "v20lab" or not root.is_absolute()
              or robot not in ROBOT_STRATEGIES):
-@@ -1098,7 +1377,9 @@
+@@ -1098,7 +1384,9 @@
                                 account_hash=scope)
      _safe_auth(instance/"safety"/"v20-live-authorization.json",
                 journal=identity, source=source)
@@ -342,7 +353,7 @@
          with _V20SwitchLock(instance / "v20-switch.lock"):
              emergency_halt(instance)
          print("v20_08_4_switch=HALTED_" + robot, flush=True)
-@@ -1109,15 +1390,21 @@
+@@ -1109,15 +1397,21 @@
      if error or switch is None or switch.get("state") != "HALTED":
          raise V20FinamBlocked("V20_LIVE_ARM_REQUIRES_HALTED")
      dbpath = instance / "state" / "v20-real-intents.sqlite3"
@@ -367,7 +378,7 @@
              if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                  raise V20FinamBlocked("V20_LIVE_JOURNAL_INTEGRITY_INVALID")
              db.execute("BEGIN")
-@@ -1128,7 +1415,7 @@
+@@ -1128,7 +1422,7 @@
              if row is None or json.loads(row[0]) != expected:
                  raise V20FinamBlocked("V20_LIVE_JOURNAL_IDENTITY_MISMATCH")
              blocked = db.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
@@ -376,7 +387,7 @@
                  raise V20FinamBlocked("V20_LIVE_DURABLE_HALT_REQUIRES_RECOVERY")
              store = object.__new__(StateStore)
              store.db = db
-@@ -1137,12 +1424,28 @@
+@@ -1137,12 +1431,28 @@
              journal.robot_id = robot
              journal.account_hash = scope
              journal.store = store
@@ -405,7 +416,7 @@
              outcome = _verify_protected_arm(journal, reader, broker, now)
              db.execute("COMMIT")
              blocked = db.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
-@@ -1319,8 +1622,15 @@
+@@ -1319,8 +1629,15 @@
      parser.add_argument("--readonly", action="store_true")
      parser.add_argument("--arm", action="store_true")
      parser.add_argument("--halt", action="store_true")
@@ -442,7 +453,7 @@
 +    @('r070_linked_sltp.py','1dd1c06c603b9b644f22f8699ffe2e3160b5f4fb'),
      @('finam_execution.py','6e6443369f90686d98ebedb8d36d49022e0f100c'),
 -    @('finam_live.py','10700801deb36471f295f1a9ee9cd61c53162f93')
-+    @('finam_live.py','da57449a11402157caac62022cd744504c0c6134')
++    @('finam_live.py','d922ed590c0e018d1d4e3f6ac8c1d5ef6c62bcfa')
  )){
      $item=Join-Path $live ('V20_TradingSystem_M15\v20_runtime\'+$spec[0])
      need (Test-Path -LiteralPath $item -PathType Leaf) 'V20_LIVE_MODULE_MISSING'

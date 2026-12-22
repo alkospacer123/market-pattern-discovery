@@ -333,3 +333,44 @@ class Protect3Reset(unittest.TestCase):
         self.assertIsNone(self.store.get("flat_cleanup:" + k))
         self.assertEqual(self.store.get("protected_fill:" + k), proof)
         self.assertEqual(live.load_kill_switch(self.j.instance_root), (self.switch, None))
+
+    def check_terminal_between_info_and_reset(self, status):
+        self.closed()
+        self.net.order.return_value["status"] = status
+        self.snap = replace(self.snap, orders=(replace(self.old, active=False, status=status),))
+        sender = SimpleNamespace(journal=self.j, reader=self.reader, auth_path=None, source="1"*40)
+        case = "p3_case=" + self.case
+        self.assertEqual(self.invoke("info"), case)
+        reserved = self.store.get("risk_reservations")
+        for _ in range(2):
+            with self.assertRaisesRegex(live.V20FinamBlocked, "^R070_PROTECT3_REPLACEMENT_UNCERTAIN_OPERATOR$"):
+                live.run_cycle(sender, datetime.now(timezone.utc))
+            self.unchanged()
+            self.assertIsNone(self.store.get("flat_cleanup:" + self.key))
+            self.assertEqual(self.store.get("risk_reservations"), reserved)
+            self.assertEqual(self.invoke("info"), case)
+        self.assertEqual(self.invoke(), "p3_reset=RESTORED_HALTED_v20-shallow_" + self.request)
+        self.assertEqual(self.store.get("p3_reset:" + self.case)["verdict"], status)
+        self.assertEqual(self.store.get("flat_cleanup:" + self.key)["status"], "STOP_EXECUTED_FINAM_FLAT")
+        self.assertNotIn(self.key, self.store.get("risk_reservations"))
+        self.assertIsNone(self.store.get("execution_halt"))
+        self.assertEqual(live.run_cycle(sender, datetime.now(timezone.utc)), "HALTED_NO_NEW_ENTRIES")
+        self.assertEqual(live.load_kill_switch(self.j.instance_root), (self.switch, None))
+        self.assertEqual([x[0] for x in self.net.mock_calls], ["order", "trades"])
+
+    def test_sl_in_orders_between_info_and_reset(self):
+        self.check_terminal_between_info_and_reset("SL_EXECUTED")
+
+    def test_tp_in_orders_between_info_and_reset(self):
+        self.check_terminal_between_info_and_reset("TP_EXECUTED")
+
+    def test_sl_without_unresolved_cancel_still_cleans_up(self):
+        self.closed()
+        self.store.put(self.slot, None)
+        self.store.put("execution_halt", None)
+        self.snap = replace(self.snap, orders=(replace(self.old, active=False, status="SL_EXECUTED"),))
+        sender = SimpleNamespace(journal=self.j, reader=self.reader, auth_path=None, source="1"*40)
+        self.assertEqual(live.run_cycle(sender, datetime.now(timezone.utc)), "HALTED_NO_NEW_ENTRIES")
+        self.assertTrue(self.store.get("flat_cleanup:" + self.key))
+        self.assertNotIn(self.key, self.store.get("risk_reservations"))
+        self.assertFalse(self.net.mock_calls)
