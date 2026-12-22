@@ -81,7 +81,7 @@ function verify-package{
         need ((filtered-blob $path ([string]$item.source_path)) -ceq $item.filtered_git_blob) ('PG10_2_FILTERED_GIT_BLOB_MISMATCH_'+$relative)
     }
     $orders=@($release.ordered_patches|ForEach-Object {[int]$_.order})
-    need (($orders -join ',') -ceq '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15') 'PG10_2_PATCH_ORDER_INVALID'
+    need (($orders -join ',') -ceq '1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16') 'PG10_2_PATCH_ORDER_INVALID'
 }
 function switch-state([string]$name){
     $path=Join-Path $v20 ('robots\'+$name.Substring(4)+'\safety\stage8-trading-kill-switch.json')
@@ -208,7 +208,7 @@ function backup-targets([string]$destination,[bool]$coherent){
     }
     $doc=[ordered]@{schema='pg10.2.backup.v1';created_utc=[datetimeoffset]::UtcNow.ToString('o');release=$release.schema;release_sha256=$releaseSha;coherent_before=$coherent;files=$records;state_restore='FORBIDDEN_AUTOMATICALLY'}
     write-json (Join-Path $destination 'backup.json') $doc $false
-    [void](backup-verify $destination)
+    return (backup-verify $destination)
 }
 function transaction-path{return Join-Path $BackupRoot 'transaction.json'}
 function transaction-read{
@@ -243,20 +243,37 @@ function identity-state{
         $previous=@($release.previous_runtime_sets|Where-Object {$_.launcher -ceq $launcherBlob})
         if($previous.Count -ne 1){return 'MIXED'}
     }
+    # BASE+17 and PG10.8 must match the complete V20 + CC release.
+    $launcherId=[string]$launcherItem[0].source_path
+    if($launcherState -ceq 'NEW' -or $launcherBlob -ceq $release.base17_files.PSObject.Properties[$launcherId].Value){
+        foreach($item in @($release.files|Where-Object {$_.install -ne 'none'})){
+            $path=target ([string]$item.install) ([string]$item.source_path)
+            if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
+            $sourceId=[string]$item.source_path
+            $expected=[string]$item.raw_git_blob
+            if($launcherState -ceq 'OLD'){$expected=$release.base17_files.PSObject.Properties[$sourceId].Value}
+            if((raw-blob $path) -cne $expected){return 'MIXED'}
+        }
+        return $launcherState
+    }
+    # Earlier launchers cannot use the PG10.8 controller or linked module.
+    foreach($item in @($release.files|Where-Object {$_.role -in @('CC_ADMIN','CC_CONTROLLER','CC_UI')})){
+        $path=target ([string]$item.install) ([string]$item.source_path)
+        if((Test-Path -LiteralPath $path) -and (raw-blob $path) -ceq $item.raw_git_blob){return 'MIXED'}
+    }
+    $linked=@($release.files|Where-Object {$_.role -ceq 'R070_LINKED_SLTP'})[0]
+    $linkedPath=target 'v20_runtime' ([string]$linked.source_path)
+    if((Test-Path -LiteralPath $linkedPath) -and (raw-blob $linkedPath) -ceq $linked.raw_git_blob){return 'MIXED'}
     $modules=@($release.files|Where-Object {$_.role -ceq 'DERIVED_BASE_PLUS_12'})
     need ($modules.Count -eq 2) 'PG10_2_RUNTIME_MANIFEST_INVALID'
     foreach($item in $modules){
         $path=target ([string]$item.install) ([string]$item.source_path)
         if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
         $actual=installed-identity $item $path
-        if($launcherState -ceq 'NEW'){
-            if($actual -notin @('NEW','SHARED')){return 'MIXED'}
-        }else{
-            if($actual -notin @('OLD','SHARED')){return 'MIXED'}
-            $moduleName=Split-Path $path -Leaf
-            $allowed=$previous[0].PSObject.Properties[$moduleName]
-            if($null -eq $allowed -or @($allowed.Value) -cnotcontains (raw-blob $path)){return 'MIXED'}
-        }
+        if($actual -notin @('OLD','SHARED')){return 'MIXED'}
+        $moduleName=Split-Path $path -Leaf
+        $allowed=$previous[0].PSObject.Properties[$moduleName]
+        if($null -eq $allowed -or @($allowed.Value) -cnotcontains (raw-blob $path)){return 'MIXED'}
     }
     return $launcherState
 }
@@ -283,7 +300,7 @@ function assert-targets-known($backup){
         need ($old -or $new) ('PG10_2_UNKNOWN_TARGET_BYTES_'+$item.source_path)
     }
 }
-function assert-restore-compatible($backup){
+function assert-restore-compatible($backup,[bool]$forward=$false){
     $historyPresent=$false
     $archivesPresent=$false
     $private=Join-Path $cc 'data\private'
@@ -313,8 +330,11 @@ function assert-restore-compatible($backup){
         if($historyPresent){throw 'PG10_2_RESTORE_HISTORY_IDENTITY_UNPROVEN_FORWARD_RECOVERY_REQUIRED'}
         return
     }
+    $launcherItem=@($release.files|Where-Object {$_.role -ceq 'LAUNCHER'})[0]
+    $savedLauncher=backup-record $backup ([string]$launcherItem.source_path)
+    $downgrade=((-not $forward) -and $savedLauncher.raw_git_blob -cne $launcherItem.raw_git_blob)
     $code=@'
-import importlib.util, pathlib, sys
+import importlib.util, json, pathlib, sys
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -326,6 +346,14 @@ try:
     if admin.recovery_status() != {'decision': 'RECOVERY_CLEAR'}:
         raise ValueError('RECOVERY_REQUIRED')
     cc = pathlib.Path(sys.argv[2]).parents[2]
+    # A completed P3 reset is no longer pending, but may have committed SQLite state.
+    if sys.argv[5] == 'True':
+        for receipt in (cc / 'data/private/cc07-release-history').glob('*.json'):
+            if receipt.is_symlink() or receipt.stat().st_size > 1024:
+                raise ValueError('INVALID_RELEASE')
+            row = json.loads(receipt.read_text(encoding='ascii'))
+            if not isinstance(row, dict) or 'p3_case' in row or 'p3_verdict' in row:
+                raise ValueError('RECONCILE_BEFORE_DOWNGRADE')
     v20 = pathlib.Path(sys.argv[3])
     history = load('pg10_restore_history', sys.argv[4])
     inputs = [(cc / 'data/control-audit/v20-control.jsonl', 'v20-control')]
@@ -336,7 +364,7 @@ except Exception:
     raise SystemExit(1) from None
 print('RECOVERY_CLEAR')
 '@
-    $status=@(& $pythonCC -I -B -c $code (Join-Path $panel 'v20_admin_control.py') (Join-Path $cc 'data\private\cc07-v20-release.json') $v20 (Join-Path $PackageRoot 'ControlCenter\deployment\v20_jsonl_history.py') 2>&1)
+    $status=@(& $pythonCC -I -B -c $code (Join-Path $panel 'v20_admin_control.py') (Join-Path $cc 'data\private\cc07-v20-release.json') $v20 (Join-Path $PackageRoot 'ControlCenter\deployment\v20_jsonl_history.py') ([string]$downgrade) 2>&1)
     need ($LASTEXITCODE -eq 0 -and $status.Count -eq 1 -and $status[0] -ceq 'RECOVERY_CLEAR') 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'
 }
 function cc-process([int]$processId){
@@ -474,6 +502,7 @@ function verify-backup-installed($backup){
 verify-package
 if($mode -eq 'check'){
     verify-installed $false
+    need ((identity-state) -in @('OLD','NEW')) 'PG10_8_MIXED_RELEASE'
     foreach($name in $robots){[void](task $name);[void](switch-state $name)}
     Write-Output 'PG10_2_CHECK=PASS_PACKAGE_AND_KNOWN_OLD_OR_NEW_INSTALLED_BYTES_ONLY'
     Write-Output 'PG10_2_LIVE_BROKER_PROTECTION=NOT_CHECKED'
@@ -495,10 +524,11 @@ if($mode -eq 'install'){
         assert-targets-known $backup
         Write-Output ('PG10_2_INSTALL_RESUME_TRANSACTION='+$tx.id)
     }else{
+        need ($state -in @('OLD','NEW')) 'PG10_8_MIXED_RELEASE'
         $oldOperator=Join-Path $stage 'v20-08-live-operator.ps1'
         $snapshot=@(& powershell.exe -noprofile -noninteractive -executionpolicy bypass -file $oldOperator -mode backup -robot all 2>&1)
         need ($LASTEXITCODE -eq 0 -and ($snapshot -join '|') -match 'v20_08_5_backup=PASS') 'PG10_2_SQLITE_BACKUP_FAILED'
-        backup-targets $BackupRoot ($state -in @('OLD','NEW'))
+        $backup=backup-targets $BackupRoot ($state -in @('OLD','NEW'))
         $ccWasRunning=(cc-running) -ne 0
         $tx=[ordered]@{schema='pg10.2.install-transaction.v1';id=[guid]::NewGuid().ToString('N');release_sha256=$releaseSha;backup_sha256=sha256 ([IO.File]::ReadAllBytes((Join-Path $BackupRoot 'backup.json')));status='PREPARED';coherent_before=($state -in @('OLD','NEW'));cc_was_running=$ccWasRunning;last_write_id='';created_utc=[datetimeoffset]::UtcNow.ToString('o');updated_utc=[datetimeoffset]::UtcNow.ToString('o')}
         write-json (transaction-path) $tx $false
@@ -507,6 +537,12 @@ if($mode -eq 'install'){
     try{
         broker-flat-for-state $state $tx.id
         enter-command-quiescence
+        $launcherItem=@($release.files|Where-Object {$_.role -ceq 'LAUNCHER'})[0]
+        $sourceId=[string]$launcherItem.source_path
+        $savedLauncher=backup-record $backup $sourceId
+        if($savedLauncher.raw_git_blob -cin @($release.base17_files.PSObject.Properties[$sourceId].Value,$launcherItem.raw_git_blob)){
+            assert-restore-compatible $backup $true
+        }
         [void](stop-cc)
         stop-all
         broker-flat-for-state $state $tx.id
