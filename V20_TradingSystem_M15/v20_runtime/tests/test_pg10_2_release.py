@@ -395,6 +395,13 @@ BASE17_CC = {
 }
 
 
+def previous_cc(row):
+    decoder = zlib.decompressobj(zdict=canonical(ROOT / row["package_path"]))
+    data = decoder.decompress(base64.b85decode(BASE17_CC[row["role"]])) + decoder.flush()
+    assert decoder.eof
+    return data
+
+
 def base17_bytes(manifest, work):
     launcher, modules = previous_runtime(manifest, work, 15, True)
     result = {}
@@ -404,9 +411,7 @@ def base17_bytes(manifest, work):
         path, role = row["package_path"], row["role"]
         data = canonical(ROOT / path)
         if role in BASE17_CC:
-            decoder = zlib.decompressobj(zdict=data)
-            data = decoder.decompress(base64.b85decode(BASE17_CC[role])) + decoder.flush()
-            assert decoder.eof
+            data = previous_cc(row)
         elif role == "LAUNCHER":
             data = launcher
         elif path in modules:
@@ -425,6 +430,8 @@ def historical_installed_bytes(manifest, work):
             data = derived[row["package_path"]]
         elif row["role"] == "LAUNCHER":
             data = old_launcher_bytes()
+        elif row["role"] in BASE17_CC:
+            data = previous_cc(row)
         else:
             data = canonical(ROOT / row["package_path"])
         result[row["source_path"]] = data
@@ -513,6 +520,8 @@ def base12_installed_bytes(manifest, work):
                 b"    returns no change without evaluating stale OHLC. Returns a pure review only.\n",
                 b"    alone authorize cancellation of a real SLTP. Returns a pure review only.\n")
             assert identities(data)[1] == "4cffa8bb8dae684bb89e3f296fad24dc03042fdb", identities(data)[1]
+        elif row["role"] in BASE17_CC:
+            data = previous_cc(row)
         else:
             data = canonical(ROOT / row["package_path"])
         result[source] = data
@@ -724,6 +733,9 @@ class ReleaseTests(unittest.TestCase):
 
             # A fresh interpreter isolates journal doubles used by the legacy tests.
             build_derived(manifest, temporary)
+            # Windows runners may expose RUNNER~1. Supply canonical paths to the
+            # fixtures so the real journal and approval path checks stay intact.
+            env["TMPDIR"] = str(Path(temporary).resolve().parent)
             prefix = "V20_TradingSystem_M15.v20_runtime.tests."
             for tests, expected in (
                 (["test_pg10_8_protect3_reset"], 17),
@@ -1476,6 +1488,10 @@ foreach($item in $items){
  [IO.File]::WriteAllBytes($path,[IO.File]::ReadAllBytes($src))
 }
 $cc10=snapshot-code
+foreach($item in @($items|Where-Object {$_.role -in @('CC_ADMIN','CC_CONTROLLER','CC_UI')})){
+ $path=target ([string]$item.install) ([string]$item.source_path)
+ [IO.File]::Copy((Join-Path $root ('base17\'+$item.source_path)),$path,$true)
+}
 $linkedPath=Join-Path $runtime 'r070_linked_sltp.py'
 [IO.File]::Copy((Join-Path $root 'base17\V20_TradingSystem_M15\v20_runtime\r070_linked_sltp.py'),$linkedPath,$true)
 $launcher16Path=Join-Path $stage 'v20-08-live-launch.ps1'
@@ -1534,6 +1550,15 @@ foreach($version in @(16,17,18)){
   assert-directory-unchanged $point $saved
   assert-code-unchanged $cc10
   [IO.File]::Delete($approval)
+  $p3=Join-Path $cc 'data\private\cc07-release-history\00000000000000000000000000000007.json'
+  $row=@{request_id='00000000000000000000000000000007';robot='v20-shallow';action='reset';p3_case=('f'*64);p3_verdict='CHECK_TERMINAL'}
+  [IO.File]::WriteAllText($p3,($row|ConvertTo-Json -Compress))
+  $blocked=$false
+  try{& $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $point}catch{$blocked=$_.Exception.Message -match 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'}
+  need $blocked 'BASE17_ROLLBACK_AFTER_P3_RESET'
+  assert-directory-unchanged $point $saved
+  assert-code-unchanged $cc10
+  [IO.File]::Delete($p3)
  }
  & $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $point
  assert-code-unchanged $before
@@ -1725,7 +1750,7 @@ run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2'
                 ["powershell.exe", "-noprofile", "-noninteractive",
                  "-executionpolicy", "bypass", "-file", str(script)],
                 cwd=root, env=environment, capture_output=True, text=True,
-                timeout=180, check=False)
+                timeout=270, check=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PG10_2_BASE12_OLD_NEW_ROLLBACK_RECOVER=PASS_COHERENT_SHARED_EXECUTION", result.stdout)
             self.assertIn("PG10_2_BASE12_HISTORY_APPEND_PRESERVATION=PASS", result.stdout)

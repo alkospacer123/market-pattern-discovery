@@ -244,17 +244,23 @@ function identity-state{
         if($previous.Count -ne 1){return 'MIXED'}
     }
     # BASE+17 and PG10.8 must match the complete V20 + CC release.
-    if($launcherState -ceq 'NEW' -or $launcherBlob -ceq $release.base17_files.PSObject.Properties[[string]$launcherItem[0].source_path].Value){
+    $launcherId=[string]$launcherItem[0].source_path
+    if($launcherState -ceq 'NEW' -or $launcherBlob -ceq $release.base17_files.PSObject.Properties[$launcherId].Value){
         foreach($item in @($release.files|Where-Object {$_.install -ne 'none'})){
             $path=target ([string]$item.install) ([string]$item.source_path)
             if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
+            $sourceId=[string]$item.source_path
             $expected=[string]$item.raw_git_blob
-            if($launcherState -ceq 'OLD'){$expected=$release.base17_files.PSObject.Properties[[string]$item.source_path].Value}
+            if($launcherState -ceq 'OLD'){$expected=$release.base17_files.PSObject.Properties[$sourceId].Value}
             if((raw-blob $path) -cne $expected){return 'MIXED'}
         }
         return $launcherState
     }
-    # Earlier releases predate the new linked module.
+    # Earlier launchers cannot use the PG10.8 controller or linked module.
+    foreach($item in @($release.files|Where-Object {$_.role -in @('CC_ADMIN','CC_CONTROLLER','CC_UI')})){
+        $path=target ([string]$item.install) ([string]$item.source_path)
+        if((Test-Path -LiteralPath $path) -and (raw-blob $path) -ceq $item.raw_git_blob){return 'MIXED'}
+    }
     $linked=@($release.files|Where-Object {$_.role -ceq 'R070_LINKED_SLTP'})[0]
     $linkedPath=target 'v20_runtime' ([string]$linked.source_path)
     if((Test-Path -LiteralPath $linkedPath) -and (raw-blob $linkedPath) -ceq $linked.raw_git_blob){return 'MIXED'}
@@ -294,7 +300,7 @@ function assert-targets-known($backup){
         need ($old -or $new) ('PG10_2_UNKNOWN_TARGET_BYTES_'+$item.source_path)
     }
 }
-function assert-restore-compatible($backup){
+function assert-restore-compatible($backup,[bool]$forward=$false){
     $historyPresent=$false
     $archivesPresent=$false
     $private=Join-Path $cc 'data\private'
@@ -324,8 +330,11 @@ function assert-restore-compatible($backup){
         if($historyPresent){throw 'PG10_2_RESTORE_HISTORY_IDENTITY_UNPROVEN_FORWARD_RECOVERY_REQUIRED'}
         return
     }
+    $launcherItem=@($release.files|Where-Object {$_.role -ceq 'LAUNCHER'})[0]
+    $savedLauncher=backup-record $backup ([string]$launcherItem.source_path)
+    $downgrade=((-not $forward) -and $savedLauncher.raw_git_blob -cne $launcherItem.raw_git_blob)
     $code=@'
-import importlib.util, pathlib, sys
+import importlib.util, json, pathlib, sys
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -337,6 +346,14 @@ try:
     if admin.recovery_status() != {'decision': 'RECOVERY_CLEAR'}:
         raise ValueError('RECOVERY_REQUIRED')
     cc = pathlib.Path(sys.argv[2]).parents[2]
+    # A completed P3 reset is no longer pending, but may have committed SQLite state.
+    if sys.argv[5] == 'True':
+        for receipt in (cc / 'data/private/cc07-release-history').glob('*.json'):
+            if receipt.is_symlink() or receipt.stat().st_size > 1024:
+                raise ValueError('INVALID_RELEASE')
+            row = json.loads(receipt.read_text(encoding='ascii'))
+            if not isinstance(row, dict) or 'p3_case' in row or 'p3_verdict' in row:
+                raise ValueError('RECONCILE_BEFORE_DOWNGRADE')
     v20 = pathlib.Path(sys.argv[3])
     history = load('pg10_restore_history', sys.argv[4])
     inputs = [(cc / 'data/control-audit/v20-control.jsonl', 'v20-control')]
@@ -347,7 +364,7 @@ except Exception:
     raise SystemExit(1) from None
 print('RECOVERY_CLEAR')
 '@
-    $status=@(& $pythonCC -I -B -c $code (Join-Path $panel 'v20_admin_control.py') (Join-Path $cc 'data\private\cc07-v20-release.json') $v20 (Join-Path $PackageRoot 'ControlCenter\deployment\v20_jsonl_history.py') 2>&1)
+    $status=@(& $pythonCC -I -B -c $code (Join-Path $panel 'v20_admin_control.py') (Join-Path $cc 'data\private\cc07-v20-release.json') $v20 (Join-Path $PackageRoot 'ControlCenter\deployment\v20_jsonl_history.py') ([string]$downgrade) 2>&1)
     need ($LASTEXITCODE -eq 0 -and $status.Count -eq 1 -and $status[0] -ceq 'RECOVERY_CLEAR') 'PG10_2_ROLLBACK_NEW_RECOVERY_JOURNALS_FORWARD_RECOVERY_REQUIRED'
 }
 function cc-process([int]$processId){
@@ -520,9 +537,11 @@ if($mode -eq 'install'){
     try{
         broker-flat-for-state $state $tx.id
         enter-command-quiescence
-        $queue=Join-Path $cc 'data\private\cc07-requests'
-        if(Test-Path -LiteralPath $queue){
-            need (@(Get-ChildItem -LiteralPath $queue -Force -Filter '*.release.json').Count -eq 0) 'PG10_2_PENDING_CC_APPROVAL'
+        $launcherItem=@($release.files|Where-Object {$_.role -ceq 'LAUNCHER'})[0]
+        $sourceId=[string]$launcherItem.source_path
+        $savedLauncher=backup-record $backup $sourceId
+        if($savedLauncher.raw_git_blob -cin @($release.base17_files.PSObject.Properties[$sourceId].Value,$launcherItem.raw_git_blob)){
+            assert-restore-compatible $backup $true
         }
         [void](stop-cc)
         stop-all
