@@ -16,7 +16,7 @@
          try:
              return super()._request(method, path, payload, auth, retries)
          except IncompleteRead as exc:
-@@ -508,6 +516,196 @@
+@@ -508,6 +516,266 @@
                  "status": "STOP_EXECUTED_FINAM_FLAT",
                  "account_sha256": journal.account_hash})
              _close_flat(journal, key)
@@ -53,6 +53,11 @@
 +            or rec["new_wire"].get("client_order_id") != rec["new_client_order_id"]
 +            or rec.get("new_broker_id", False) is not None
 +            or not isinstance(stop, dict) or not isinstance(proof, dict)
++            or row["status"] != "RECONCILED" or stop["status"] not in {"ACK", "RECONCILED"}
++            or proof.get("account_sha256") != journal.account_hash
++            or proof.get("broker_order_id") != row.get("broker_order_id")
++            or proof.get("filled_quantity") != abs(rec["position_quantity"])
++            or row["payload"].get("direction") != ("LONG" if rec["position_quantity"] > 0 else "SHORT")
 +            or rec.get("old_broker_id") != stop.get("broker_order_id")
 +            or rec.get("old_broker_id") != proof.get("broker_stop_id")
 +            or not re.fullmatch(r"[a-zA-Z0-9_:.\-]{1,192}", rec.get("old_broker_id") or "")
@@ -81,12 +86,13 @@
 +            or data.get("action") != "reset" or data.get("robot") != robot
 +            or data.get("request_id") != request or data.get("reconcile")
 +            or data.get("p3_case") != case
-+            or data.get("p3_verdict") != "CANCEL_NOT_APPLIED_NO_PENDING"):
++            or data.get("p3_verdict") not in {"CANCEL_NOT_APPLIED_NO_PENDING", "CHECK_TERMINAL"}):
 +        raise V20FinamBlocked("P3_CANCEL_FINALITY_UNKNOWN")
 +    issued = datetime.fromisoformat(data["issued_utc"])
 +    expires = datetime.fromisoformat(data["expires_utc"])
 +    if not issued <= now < expires <= issued + timedelta(seconds=90):
 +        raise V20FinamBlocked("P3_RELEASE_EXPIRED")
++    return data["p3_verdict"]
 +
 +
 +def _p3_original(journal, reader, snapshot, key, rec, now):
@@ -117,8 +123,10 @@
 +            journal=journal, reader=reader, snapshot=view, entry_key=key, now=now)
 +        if stop.order_id != old or stop.status != "WATCHING":
 +            raise V20FinamBlocked("P3_STOP_CHANGED")
-+    # Protection against an intervening exit and re-entry with the same net size.
-+    # Compare the original fills by broker order even after it leaves /orders.
++    _p3_history(journal, reader, key, rec)
++
++
++def _p3_history(journal, reader, key, rec, terminal=None):
 +    from .finam_execution import Target, analyze_history
 +    submission = journal.store.get("entry_submission:" + key)
 +    if not isinstance(submission, dict) or submission.get("account_sha256") != reader.account_hash:
@@ -127,6 +135,8 @@
 +    end = datetime.now(timezone.utc)
 +    if start.tzinfo is None or not timedelta(0) < end - start <= timedelta(days=7):
 +        raise V20FinamBlocked("P3_HISTORY_RANGE")
++    # Historical trades can lose fractional seconds after settlement.
++    start = start.replace(microsecond=0)
 +    entry = journal.store.intent(key)
 +    payload = entry["payload"]
 +    target = Target(reader.account_id, key, entry["broker_order_id"], rec["symbol"],
@@ -134,19 +144,68 @@
 +                    payload["quantity"], Decimal(_load_registry()[payload["symbol"]]["price_step"]))
 +    history = reader.api.trades(reader.account_id, start=start.isoformat(), end=end.isoformat(), limit=1000)
 +    facts = analyze_history(history, target, start.isoformat(), end.isoformat(), 1000)
++    rows = history["trades"]
++    proof = journal.store.get("protected_fill:" + key)
 +    if (history.get("account_id", reader.account_id) != reader.account_id
 +            or any(history.get(k) for k in ("has_more", "next_page", "next_token", "cursor_next"))
 +            or facts["matched_quantity"] != abs(rec["position_quantity"])
-+            or facts["fill_set_sha256"] != journal.store.get("protected_fill:" + key)["fill_set_sha256"]
-+            or any(t.get("account_id") != reader.account_id or not t.get("symbol")
-+                   or (t["symbol"] == rec["symbol"] and t.get("order_id") != entry["broker_order_id"])
-+                   for t in history["trades"])):
++            or facts["matched_quantity"] != payload["quantity"]
++            or any(t.get("account_id") != reader.account_id or not t.get("symbol") for t in rows)
++            or len({(t["symbol"], t["trade_id"]) for t in rows}) != len(rows)):
 +        raise V20FinamBlocked("P3_TRADES_CHANGED")
++    if facts["fill_set_sha256"] != proof["fill_set_sha256"]:
++        # Reconstruct the seal only for whole-second truncation and RUB/XXX.
++        # Each broker trade ID stays paired with its price, volume and UTC second.
++        stored = journal.store.fills_for_order(entry["broker_order_id"])
++        times = {f["broker_trade_id_sha256"]: f["timestamp"] for f in stored}
++        restored = []
++        for f in facts["matched_unique_fills"]:
++            stamp = times.pop(f["trade_id_sha256"], "")
++            if stamp.count(":") != 1:
++                raise V20FinamBlocked("P3_FILL_ID_CHANGED")
++            sec, ns = map(int, stamp.split(":"))
++            if sec != f["utc_seconds"] or f["nanoseconds"] not in (0, ns) or not 0 <= ns < 10**9:
++                raise V20FinamBlocked("P3_FILL_TIME_CHANGED")
++            restored.append(dict(f, nanoseconds=ns))
++        if (times or len(stored) != len(restored) or not any(
++                hashlib.sha256(json.dumps([dict(f, account_trade_currency=currency) for f in restored],
++                               sort_keys=True, separators=(",", ":")).encode()).hexdigest()
++                == proof["fill_set_sha256"] for currency in ("RUB", "XXX"))):
++            raise V20FinamBlocked("P3_FILL_SEAL_CHANGED")
++    extra = [t for t in rows if t["symbol"] == rec["symbol"] and t.get("order_id") != target.order_id]
++    if terminal is None:
++        if extra:
++            raise V20FinamBlocked("P3_TRADES_CHANGED")
++        return
++    ids = {terminal.get("triggered_order_id"), rec["old_broker_id"]} - {"", None}
++    if not extra or len({t.get("order_id") for t in extra}) != 1 or extra[0].get("order_id") not in ids:
++        raise V20FinamBlocked("P3_EXIT_NOT_LINKED")
++    from dataclasses import replace
++    exit_target = replace(target, order_id=extra[0]["order_id"],
++                          side="SIDE_SELL" if target.side == "SIDE_BUY" else "SIDE_BUY")
++    exits = analyze_history(history, exit_target, start.isoformat(), end.isoformat(), 1000)
++    if exits["matched_quantity"] != target.quantity or min(
++            (f["utc_seconds"], f["nanoseconds"]) for f in exits["matched_unique_fills"]) < max(
++            (f["utc_seconds"], f["nanoseconds"]) for f in facts["matched_unique_fills"]):
++        raise V20FinamBlocked("P3_EXIT_VOLUME_OR_TIME")
 +
 +
-+def _p3_reset(journal, reader, snap, switch, request, path, case):
-+    # No network or broker writes under the SQLite transaction. The caller
-+    # holds the worker's switch lock and repeats the case check after GETs.
++def _p3_terminal(journal, reader, snap, key, rec):
++    from .finam_execution import normalize_order_status
++    old = rec["old_broker_id"]
++    raw = reader.api.order(reader.account_id, old)
++    status = normalize_order_status(raw.get("status"))
++    if (raw.get("order_id") != old or raw.get("account_id", reader.account_id) != reader.account_id
++            or status not in {"TP_EXECUTED", "SL_EXECUTED"} or snap.positions.get(rec["symbol"], 0)
++            or any((o.symbol == rec["symbol"] and o.active) or o.client_order_id == rec["new_client_order_id"]
++                   or o.comment == key + ":protect3:1r" or (o.order_id == old and o.status != status)
++                   for o in snap.orders)):
++        raise V20FinamBlocked("P3_TERMINAL_UNVERIFIED")
++    _p3_history(journal, reader, key, rec, raw)
++    return status
++
++
++def _p3_reset(journal, reader, snap, switch, request, path, case, verdict, terminal):
 +    store = journal.store
 +    db = store.db
 +    db.execute("BEGIN IMMEDIATE")
@@ -173,17 +232,28 @@
 +        now = datetime.now(timezone.utc)
 +        store.put(archive, {"original": rec, "prior_halt": store.get("execution_halt"),
 +                            "request": request, "resolved": now.isoformat(),
-+                            "verdict": "CANCEL_NOT_APPLIED_NO_PENDING"})
++                            "verdict": terminal or verdict})
 +        store.put("p3_last_reset:" + key, case)
++        if terminal:
++            store.put("flat_cleanup:" + key, {"status": "STOP_EXECUTED_FINAM_FLAT",
++                                              "account_sha256": journal.account_hash})
++            _close_flat(journal, key)
 +        store.put("r070_protect3:" + key, None)
 +        store.put("execution_halt", None)
-+        if _verify_protected_arm(journal, reader, snap, now) != "BROKER_PROTECTED":
++        if terminal and snap.clean:
++            if any(row["status"] in {"INTENT_PERSISTED", "SUBMITTED", "UNCERTAIN", "PARTIAL_FILL"}
++                   for row in store.all_intents()):
++                raise V20FinamBlocked("P3_OTHER_INTENT_UNRESOLVED")
++            if any(not store.get("flat_cleanup:" + row["idempotency_key"]) for row in _entries(journal)):
++                raise V20FinamBlocked("P3_OTHER_ENTRY_UNRESOLVED")
++        elif _verify_protected_arm(journal, reader, snap, now) != "BROKER_PROTECTED":
 +            raise V20FinamBlocked("P3_ACCOUNT_UNVERIFIED")
 +        if load_kill_switch(journal.instance_root) != (switch, None):
 +            raise V20FinamBlocked("P3_SWITCH_CHANGED")
 +        now = datetime.now(timezone.utc)
 +        reader._fresh(snap, now)
-+        _p3_release(request, journal.robot_id, case, now)
++        if _p3_release(request, journal.robot_id, case, now) != verdict:
++            raise V20FinamBlocked("P3_RELEASE_CHANGED")
 +        db.commit()
 +    except BaseException:
 +        db.rollback()
@@ -215,7 +285,7 @@
 -
 +
  def _follow_existing(sender: V20LiveTransport, now: datetime, snapshot) -> str:
-@@ -705,7 +903,8 @@
+@@ -705,7 +973,8 @@
              if (isinstance(original_wire, dict)
                      and original_wire.get("tp_qty_measure") == "SLTP_QTY_MEASURE_PERCENT"
                      and original_wire.get("quantity_tp") == {"value": "100"}
@@ -225,7 +295,7 @@
                  from .r070_linked_sltp import (
                      prepare_r070_protect3_from_v20_readonly,
                      stage_r070_protect3_cancel_first_once,
-@@ -724,10 +923,19 @@
+@@ -724,10 +993,19 @@
                  except FinamError:
                      return "PROTECT3_QUOTE_GET_FAILED_KEEP_OLD_STOP"
                  if plan is not None:
@@ -249,7 +319,7 @@
                      if not new_id:
                          raise V20FinamBlocked("R070_PROTECT3_NEW_STOP_ACK_MISSING")
                      return "R070_PROTECT3_REPLACED_NEEDS_NEXT_BROKER_CHECK"
-@@ -1082,7 +1290,8 @@
+@@ -1082,7 +1360,8 @@
      return "BROKER_PROTECTED"
 -
 +
@@ -261,7 +331,7 @@
      """Owner-scoped V20-only ARMED/HALTED, never a broker order."""
      if (root.name.casefold() != "v20lab" or not root.is_absolute()
              or robot not in ROBOT_STRATEGIES):
-@@ -1098,7 +1307,9 @@
+@@ -1098,7 +1377,9 @@
                                 account_hash=scope)
      _safe_auth(instance/"safety"/"v20-live-authorization.json",
                 journal=identity, source=source)
@@ -272,7 +342,7 @@
          with _V20SwitchLock(instance / "v20-switch.lock"):
              emergency_halt(instance)
          print("v20_08_4_switch=HALTED_" + robot, flush=True)
-@@ -1109,15 +1320,21 @@
+@@ -1109,15 +1390,21 @@
      if error or switch is None or switch.get("state") != "HALTED":
          raise V20FinamBlocked("V20_LIVE_ARM_REQUIRES_HALTED")
      dbpath = instance / "state" / "v20-real-intents.sqlite3"
@@ -297,7 +367,7 @@
              if db.execute("PRAGMA integrity_check").fetchone() != ("ok",):
                  raise V20FinamBlocked("V20_LIVE_JOURNAL_INTEGRITY_INVALID")
              db.execute("BEGIN")
-@@ -1128,7 +1345,7 @@
+@@ -1128,7 +1415,7 @@
              if row is None or json.loads(row[0]) != expected:
                  raise V20FinamBlocked("V20_LIVE_JOURNAL_IDENTITY_MISMATCH")
              blocked = db.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
@@ -306,7 +376,7 @@
                  raise V20FinamBlocked("V20_LIVE_DURABLE_HALT_REQUIRES_RECOVERY")
              store = object.__new__(StateStore)
              store.db = db
-@@ -1137,12 +1354,24 @@
+@@ -1137,12 +1424,28 @@
              journal.robot_id = robot
              journal.account_hash = scope
              journal.store = store
@@ -315,7 +385,7 @@
 +                if p3_request == "info":
 +                    print("p3_case=" + case, flush=True)
 +                    return 0
-+                _p3_release(p3_request, robot, case, datetime.now(timezone.utc))
++                verdict = _p3_release(p3_request, robot, case, datetime.now(timezone.utc))
              reader = V20FinamReadAdapter(
                  api=FinamAPI(token), robot_id=robot, account_id=account,
                  expected_account_hash=scope)
@@ -323,15 +393,19 @@
              now = datetime.now(timezone.utc)
              broker = reader.snapshot(now=now)
 +            if reset:
-+                _p3_original(journal, reader, broker, key, rec, datetime.now(timezone.utc))
++                terminal = None
++                if verdict == "CHECK_TERMINAL":
++                    terminal = _p3_terminal(journal, reader, broker, key, rec)
++                else:
++                    _p3_original(journal, reader, broker, key, rec, datetime.now(timezone.utc))
 +                db.rollback()  # close the read snapshot before BEGIN IMMEDIATE
-+                _p3_reset(journal, reader, broker, current, p3_request, dbpath, case)
++                _p3_reset(journal, reader, broker, current, p3_request, dbpath, case, verdict, terminal)
 +                print("p3_reset=RESTORED_HALTED_" + robot + "_" + p3_request, flush=True)
 +                return 0
              outcome = _verify_protected_arm(journal, reader, broker, now)
              db.execute("COMMIT")
              blocked = db.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
-@@ -1319,8 +1548,15 @@
+@@ -1319,8 +1622,15 @@
      parser.add_argument("--readonly", action="store_true")
      parser.add_argument("--arm", action="store_true")
      parser.add_argument("--halt", action="store_true")
@@ -361,16 +435,18 @@
  )
  $ErrorActionPreference='Stop'
  Set-StrictMode -Version Latest
-@@ -137,7 +138,7 @@
+@@ -136,8 +137,9 @@
+       $ap.account_sha256 -eq $br[0].account_sha256 -and
        $ap.owner_approved -eq $true -and $ap.risk_fraction -eq '0.015') 'V20_LIVE_APPROVAL_INVALID'
  foreach($spec in @(
++    @('r070_linked_sltp.py','1dd1c06c603b9b644f22f8699ffe2e3160b5f4fb'),
      @('finam_execution.py','6e6443369f90686d98ebedb8d36d49022e0f100c'),
 -    @('finam_live.py','10700801deb36471f295f1a9ee9cd61c53162f93')
-+    @('finam_live.py','b746f8ad83b2d7e95d764f4bca70cc9c0ed6e103')
++    @('finam_live.py','da57449a11402157caac62022cd744504c0c6134')
  )){
      $item=Join-Path $live ('V20_TradingSystem_M15\v20_runtime\'+$spec[0])
      need (Test-Path -LiteralPath $item -PathType Leaf) 'V20_LIVE_MODULE_MISSING'
-@@ -155,7 +156,7 @@
+@@ -155,7 +157,7 @@
  $taskStaging=($task.State -eq 'Disabled' -and
               $action[0].Arguments.Contains('v20-task-live-blocked.ps1'))
  need ($taskLive -or $taskStaging) 'V20_LIVE_TASK_ACTION_UNRECOGNIZED'
@@ -379,7 +455,7 @@
      need ($taskLive -and $task.State -eq 'Running') 'V20_LIVE_TASK_NOT_RUNNING'
  }
  if($mode -eq 'verify'){
-@@ -163,6 +164,13 @@
+@@ -163,6 +165,13 @@
      Write-Output ('v20_08_4_task_state='+$task.State)
      Write-Output 'v20_08_4_orders=ZERO_NO_NETWORK'
      return
@@ -393,7 +469,7 @@
  }
  $data=Get-Content -LiteralPath $secret -Raw -Encoding UTF8 | ConvertFrom-Json
  need ($data.schema -eq 'v20.08.1.dpapi_finam_pair.v1' -and
-@@ -184,6 +192,8 @@
+@@ -184,6 +193,8 @@
      $env:PYTHONDONTWRITEBYTECODE='1'
      $params=@('-B','-m','V20_TradingSystem_M15.v20_runtime.finam_live',
         '--root',$root,'--robot',$robot,'--source-commit',$source)
@@ -402,3 +478,17 @@
      if($mode -eq 'readonly'){$params+='--readonly'}
      if($mode -eq 'arm'){$params+='--arm'}
      if($mode -eq 'halt'){$params+='--halt'}
+--- a/V20_TradingSystem_M15/v20_runtime/r070_linked_sltp.py
++++ b/V20_TradingSystem_M15/v20_runtime/r070_linked_sltp.py
+@@ -782,7 +782,7 @@
+     from datetime import datetime
+-
++
+     return (isinstance(at_msk, datetime) and at_msk.tzinfo is None
+-            and 10 <= at_msk.hour < 18)
++            and 7 * 60 + 30 <= at_msk.hour * 60 + at_msk.minute < 23 * 60 + 30)
+-
++
+-
++
+ def plan_r070_protect3_cancel_first(

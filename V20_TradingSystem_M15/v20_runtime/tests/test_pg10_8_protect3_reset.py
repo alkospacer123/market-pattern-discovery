@@ -40,8 +40,7 @@ class Protect3Reset(unittest.TestCase):
                 payload.update(entry_at="2026-11-16T13:00:00")
             store.persist_intent(name, payload)
             store.transition_intent(name, row["status"], row["broker_order_id"])
-        for fill in d.store.fills_for_order(d.entry.order_id):
-            store.persist_fill(dict(fill, timestamp=d.now.isoformat()))
+
         store.put("risk_reservations", d.store.get("risk_reservations"))
         now = datetime.now(timezone.utc)
         self.history = {"trades": [dict(trade_id="trade-" + str(i), symbol=old.symbol,
@@ -53,6 +52,9 @@ class Protect3Reset(unittest.TestCase):
         target = execution.Target(d.reader.account_id, k, d.entry.order_id, old.symbol,
                                   "SIDE_BUY", 2, execution.Decimal("0.1"))
         history = execution.analyze_history(self.history, target, start, now.isoformat(), 1000)
+        for fill, fact in zip(d.store.fills_for_order(d.entry.order_id), history["matched_unique_fills"]):
+            store.persist_fill(dict(fill, timestamp=str(fact["utc_seconds"]) + ":" + str(fact["nanoseconds"]),
+                                    broker_trade_id_sha256=fact["trade_id_sha256"]))
         store.put("protected_fill:" + k, dict(proof, fill_set_sha256=history["fill_set_sha256"]))
         self.slot = "r070_protect3:" + k
         new = live.compact_client_order_id(k + ":protect3:1r")
@@ -243,3 +245,91 @@ class Protect3Reset(unittest.TestCase):
                 self.assertEqual(self.store.get("execution_halt"), "PROTECT3_UNPROTECTED_OR_UNKNOWN")
         fake.cancel_order.assert_called_once_with(self.reader.account_id, self.old.order_id)
         fake.place_sltp_order.assert_not_called()
+
+    def test_protect3_window_msk(self):
+        from V20_TradingSystem_M15.v20_runtime.r070_linked_sltp import _replacement_window_open
+        for hour, minute, allowed in ((7, 15, False), (7, 30, True), (9, 45, True),
+                                      (18, 0, True), (23, 15, True), (23, 30, False)):
+            self.assertEqual(_replacement_window_open(datetime(2026, 12, 22, hour, minute)), allowed)
+
+    def closed(self):
+        self.permit["p3_verdict"] = "CHECK_TERMINAL"
+        self.snap = replace(self.snap, positions={}, orders=())
+        self.net.order.return_value = dict(self.raw, status="TP_EXECUTED", triggered_order_id="exit")
+        row = dict(self.history["trades"][0], side="SIDE_SELL", order_id="exit",
+                   timestamp=(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat())
+        self.history["trades"].extend(dict(row, trade_id="exit"+str(i)) for i in range(2))
+
+    def test_terminal_full_exit_reset_without_arm(self):
+        self.closed()
+        self.invoke()
+        self.assertIsNone(self.store.get("execution_halt"))
+        self.assertNotIn(self.key, self.store.get("risk_reservations"))
+        self.assertEqual(self.store.get("flat_cleanup:" + self.key)["status"], "STOP_EXECUTED_FINAM_FLAT")
+        self.assertEqual(live.load_kill_switch(self.j.instance_root), (self.switch, None))
+        self.assertEqual([x[0] for x in self.net.mock_calls], ["order", "trades"])
+
+    def test_terminal_conflicts(self):
+        old = self.snap
+        self.closed()
+        flat = self.snap
+        for changed in (old, replace(flat, orders=old.orders), replace(flat, positions=old.positions)):
+            self.snap = changed
+            with self.assertRaises(live.V20FinamBlocked):
+                self.invoke()
+            self.unchanged()
+        self.snap = flat
+        rows = self.history["trades"]
+        for changed in (rows[:-1], rows[:-1]+[dict(rows[-1], order_id="other")], rows+[rows[-1]]):
+            self.net.trades.return_value = {"trades": changed}
+            with self.assertRaises(live.V20FinamBlocked):
+                self.invoke()
+            self.unchanged()
+
+    def test_settled_seconds_and_currency_only(self):
+        self.closed()
+        rows = self.history["trades"]
+        for row in rows[:2]:
+            row["currency"] = "XXX"
+            row["timestamp"] = datetime.fromisoformat(row["timestamp"]).replace(microsecond=0).isoformat()
+        for change in (dict(price={"value": "101"}), dict(trade_id="wrong"),
+                       dict(timestamp=(datetime.fromisoformat(rows[0]["timestamp"])-timedelta(seconds=1)).isoformat())):
+            self.net.trades.return_value = {"trades": [dict(rows[0], **change)] + rows[1:]}
+            with self.assertRaises(live.V20FinamBlocked):
+                self.invoke()
+            self.unchanged()
+        self.net.trades.return_value = self.history
+        self.invoke()
+        self.assertIsNone(self.store.get("execution_halt"))
+
+    def test_terminal_preserves_another_open_position(self):
+        self.closed()
+        k = self.key + "-second"
+        fs = "IMOEXF@FUT"
+        self.d.registry["IMOEXF"] = dict(self.d.registry["USDRUBF"], finam_symbol=fs)
+        wire = dict(self.old.request, comment=k+":stop", symbol=fs,
+                    client_order_id=live.compact_client_order_id(k+":stop"))
+        stop = replace(self.old, symbol=fs, order_id="second-stop", comment=wire["comment"],
+                       client_order_id=wire["client_order_id"], request=wire)
+        for suffix, oid in (("", "second-entry"), (":stop", stop.order_id)):
+            row = self.store.intent(self.key + suffix)
+            payload = dict(row["payload"], symbol="IMOEXF", finam_symbol=fs)
+            if suffix:
+                payload.update(entry_key=k, wire=wire)
+            self.store.persist_intent(k + suffix, payload)
+            self.store.transition_intent(k + suffix, row["status"], oid)
+        proof = dict(self.store.get("protected_fill:" + self.key),
+                     broker_order_id="second-entry", broker_stop_id=stop.order_id)
+        self.store.put("protected_fill:" + k, proof)
+        self.snap = replace(self.snap, positions={fs:2}, orders=())
+        with self.assertRaises(live.V20FinamBlocked):
+            self.invoke()
+        self.unchanged()
+        self.assertIsNone(self.store.get("flat_cleanup:" + self.key))
+        self.snap = replace(self.snap, orders=(stop,))
+        self.request = "e"*32
+        self.permit["request_id"] = self.request
+        self.invoke()
+        self.assertIsNone(self.store.get("flat_cleanup:" + k))
+        self.assertEqual(self.store.get("protected_fill:" + k), proof)
+        self.assertEqual(live.load_kill_switch(self.j.instance_root), (self.switch, None))
