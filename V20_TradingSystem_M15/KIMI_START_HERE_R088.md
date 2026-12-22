@@ -10,7 +10,8 @@
 | --- | --- |
 | Отказ, heartbeat, HALT | [Диагностика ниже](#диагностика-остановки), [оператор](V20-08/v20-08-live-operator.ps1), [launcher](V20-08/pg10-2-v20-08-live-launch.ps1). Для панели и мониторинга — [карта CC](../ControlCenter/docs/V20_START_HERE_SOURCE_MAP.md) и [состояние CC](../ControlCenter/STATUS.md) на их дату. |
 | Сигналы, риск, SLTP, Protect3, HOLD5 | [Контракт R088, §3](V20-08/LIVE_RELEASE_R088_20261120_RU.md), [архитектура](R088_ARCHITECTURE_AND_SAFETY_20261122.md), соответствующий путь DERIVED и COC. Различай основной LIVE и single-trial. |
-| Версия, установка, rollback или recover | [PG10.2](R088_ARCHITECTURE_AND_SAFETY_20261122.md#поставка-и-восстановление-pg102), [манифест](V20-08/pg10-2-release-manifest.json) и конкретная транзакция из JOURNAL. Сначала проверь ограничение MIXED в STATUS. |
+| Версия, установка, rollback или recover | [PG10.2](R088_ARCHITECTURE_AND_SAFETY_20261122.md#поставка-и-восстановление-pg102), [манифест](V20-08/pg10-2-release-manifest.json) и конкретная транзакция из JOURNAL. Проверь ограничения возврата после Сброса и старой транзакции MIXED в [STATUS](STATUS.md). |
+| Protect3 и Сброс | [Патч PG10.8](V20-08/pg10-8-protect3-reset.patch) · [Тесты восстановления](v20_runtime/tests/test_pg10_8_protect3_reset.py) · [Контракт CC-07](../ControlCenter/docs/V20_CC07_COMMAND_CONTRACT.md) · [Порядок сверки](R088_ARCHITECTURE_AND_SAFETY_20261122.md#восстановление-protect3-в-pg108) |
 | Проверка исправления | [Windows CI](../.github/workflows/v20-08-live-windows.yml) и целевые тесты [пакета](v20_runtime/tests/test_pg10_2_release.py), [выхода процесса](v20_runtime/tests/test_pg10_6_worker_exit_logging.py) или [журнала](v20_runtime/tests/test_pg10_7_log_sharing.py). Выбирай по риску и изменённому пути. |
 | Наблюдение и Independent Recovery | [PG10.7 в STATUS](STATUS.md#live-и-наблюдение-pg107) и [раздел III общего плана](../ROADMAP.md#iii-независимый-recovery). [Recovery Guide](../recovery/RECOVERY_GUIDE.md) описывает план. |
 | Старые решения и исследования | [Инвентаризация](V20_DOCUMENTATION_AUDIT_20261122.md), [карта сигналов 22.10](V20-04/SOURCE_MAP.md), [экзамен 22.11](R088_OFFLINE_EXAM_20261122.md) — только по конкретному вопросу. Квалификацию не повторять. |
@@ -27,6 +28,7 @@
 
    Разделяй состояние Task, Kill Switch, возраст и результат цикла, durable `execution_halt` и фактическую защиту. При плановом HALTED возможен `HEALTH_PARTIAL`. READY при ARMED требует выяснения причины. Для вывода о брокере отдельно нужны разрешённые свежие READONLY данные по привязке, позициям, заявкам, исполнению и покрытию SLTP. При неизвестном результате записи не повторяй POST.
 4. Проследи путь от фактического launcher и DERIVED до точки отказа. Воспроизведи причину на изолированной копии, если возможно. Разделяй причину остановки и классификацию уведомления. Если причина UNKNOWN, укажи недостающее свидетельство и отложи зависимое исправление. Не перезапускай процесс до фиксации свидетельств и отдельного решения владельца.
+5. При `HALT_R070_PROTECT3_REPLACEMENT_UNCERTAIN_OPERATOR` установи результат отмены исходной SLTP. Видимость стопа сама по себе не доказывает, что отмена не исполнится. При неизвестном результате не повторяй DELETE. Если потерян ответ на Сброс, сначала независимо сверь задачу, переключатель, журнал и FINAM.
 
 ## Проверка и завершение
 

@@ -372,3 +372,7 @@
 Приняты [#699](https://github.com/alkospacer123/market-pattern-discovery/pull/699) и [#700](https://github.com/alkospacer123/market-pattern-discovery/pull/700), main `49191571ce722528a3a08dbecd121363ddf5a84b`. Код и тест #698 вошли через #700. [Windows CI](https://github.com/alkospacer123/market-pattern-discovery/actions/runs/51022738494) и [post-merge CI](https://github.com/alkospacer123/market-pattern-discovery/actions/runs/51074967307) прошли. Приёмка CC на копии подтверждена владельцем. По решению владельца при недоступности Kimi выполнена дополнительная самопроверка GPT. Отдельной проверки Kimi не было.
 
 По выводу владельца SHA-256 ZIP `8e6d4fee6084ff0ecd104f36c661dc7a74ee3ec1eee1e15b5fe2dcaa3034dd54` совпал. CC `PASS_NEW_PROCESS_LOOPBACK_HEALTH_AND_NEW_SOURCE_IDS`, установка `PASS_ALL3_RUNNING_HALTED_NO_AUTO_ARM`. Копия кода и транзакция сохранены, SQLite, intents и журналы CC не откатывались. После ручного запуска в 17:07:26 МСК локально `PASS_3_OF_3`. У Shallow, OBV и Inside соответственно 5, 4 и 3 последовательных PASS после HALTED, возраст последнего цикла 9, 10 и 11 секунд. Позиции, стопы и SQLite этим опросом не проверялись. Вывод не подтверждает безаварийность всего периода PG10.7.
+
+### 22.12.2026 · Сверка документации PG10.8
+
+Сверены контракт R088, архитектура и карта Kimi с патчем 16, манифестом и CC-07. Разделены окна входа и переноса Protect3, уточнены Сброс и ограничения отката. В ROADMAP и Recovery STATUS отражены установка и локальный контроль 3/3. Для PG10.7 сохранена точка 12.12, оценка событий 21.12 открыта.
