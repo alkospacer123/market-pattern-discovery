@@ -1,8 +1,14 @@
 # TRL — начинать здесь: актуальные знания для Kimi
 
-## Действующий вход · 15.12.2026
+## Действующий вход · 22.12.2026
 
-Сверь MAIN и рабочий ref/PR. Начинай с [STATUS](../STATUS.md), релевантных датированных записей журнала по ссылкам из STATUS ([решения 14–15.12](../journal/2026-12-15-trl-cycle.md)), общего/профильного AGENTS, [методологии](../research/RESEARCH_METHODOLOGY.md) и применимого COC. Далее только необходимые источники по задаче; dated pins и старые exam-статусы ниже — исторические. R100: [отклонённый baseline](TRL-2027-RESEARCH-DIRECTIONS-R100.md), [research record](../research/TRL_R_2026_100_USDRUBF_FIRST_LAST_MOMENTUM.md), [ID provenance](../research/TRL-R100-ID-PROVENANCE.md). С 26.11 новые расчёты только C1; старые C2/C4 frozen. TRL 2.0 с уточнениями 14–15.12. [Operating Cycle](../OPERATING_CYCLE.md) определяет последовательные Research/Evolution/Journal, [методология](../research/RESEARCH_METHODOLOGY.md) — критерии. Отдельной программы трёх направлений нет. Старт PENDING_GATE. TRL-02 входит в J5. До слияния сверяй состояние работы по рабочей ветке и её SHA. Старые блоки ниже исторические. Роль Kimi Code определяется FULL_PARITY_OWNER_ADMITTED и отдельными разрешениями на операции, не старым NOT_TESTED. Нет новых replay, LIVE или повторного экзамена.
+Сверь MAIN, рабочую ветку или PR и их SHA, общий и профильный AGENTS. Открой [STATUS](../STATUS.md) и нужные записи журнала — [регламент 14–15.12](../journal/2026-12-15-trl-cycle.md), [календарь 16.12](../journal/2026-12-16-trl-schedule.md), [передача Kimi и январские задачи 22.12](../journal/2026-12-22-trl-handoff.md). Далее читай только нужные источники и применимые положения COC.
+
+**Старт ожидает допуска (`PENDING_GATE`).** После выполнения условий STATUS и отдельного решения владельца начни с R1.1. [Первый цикл](TRL-CALENDAR-2027.md) запланирован на 1–5 января 2027 года. [Регламент](../OPERATING_CYCLE.md) задаёт порядок Research → Evolution → Journal. Декабрьская торговля входит в январский Evolution, обзор I квартала — в апрельский J5.
+
+[Методология](../research/RESEARCH_METHODOLOGY.md) задаёт критерии трёх направлений единой программы TRL 2.0. Новые исторические тесты — только C1 и ZERO LOOK-AHEAD. C2/C4 сохранены для истории. R100 — [отклонённый эталон](TRL-2027-RESEARCH-DIRECTIONS-R100.md), [результат](../research/TRL_R_2026_100_USDRUBF_FIRST_LAST_MOMENTUM.md), [история ID](../research/TRL-R100-ID-PROVENANCE.md).
+
+Датированные сведения и прежние статусы экзаменов ниже относятся к истории. Для Kimi Code действует FULL_PARITY_OWNER_ADMITTED в пределах выданных полномочий. Повторный экзамен не требуется. Эта передача не разрешает replay или операции LIVE.
 
 ## Постоянная исследовательская среда Intel — 02.12.2026
 
