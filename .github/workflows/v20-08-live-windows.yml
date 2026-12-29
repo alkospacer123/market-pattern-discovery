@@ -9,6 +9,7 @@ on:
       - 'V20_TradingSystem_M15/V20-08/pg10-2-*'
       - 'V20_TradingSystem_M15/V20-08/pg10-3-*'
       - 'V20_TradingSystem_M15/V20-08/v20-08-protect3-flat-recovery.py'
+      - 'V20_TradingSystem_M15/V20-08/v20-08-shallow-flat-recovery.py'
       - 'V20_TradingSystem_M15/V20-08/v20-08-weekend-entry-update.ps1'
       - 'V20_TradingSystem_M15/V20-08/v20-08-open-witness-recovery.ps1'
       - 'V20_TradingSystem_M15/V20-08/v20-08-friday-flat-recovery.py'
@@ -434,6 +435,14 @@ jobs:
           python -B -m unittest -v V20_TradingSystem_M15.v20_runtime.tests.test_pg10_3_flat_recovery
           if($LASTEXITCODE -ne 0){throw 'V20_PG10_3_FLAT_RECOVERY_OFFLINE_FAILED'}
           Write-Output 'V20_PG10_3_FLAT_RECOVERY_OFFLINE=PASS_NO_FINAM_NO_TASKS'
+      - name: Shallow closed-position flat recovery offline candidate (no FINAM)
+        shell: pwsh
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python -B -m unittest -v V20_TradingSystem_M15.v20_runtime.tests.test_shallow_flat_recovery
+          if($LASTEXITCODE -ne 0){throw 'V20_SHALLOW_FLAT_RECOVERY_OFFLINE_FAILED'}
+          Write-Output 'V20_SHALLOW_FLAT_RECOVERY_OFFLINE=PASS_NO_FINAM_NO_TASKS_NO_ARM'
       - name: R070 EXT2 pre-intent candidate (ephemeral Windows only)
         shell: pwsh
         env:
