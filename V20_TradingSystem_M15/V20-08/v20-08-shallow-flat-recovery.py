@@ -20,6 +20,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 
 sys.dont_write_bytecode = True
 
@@ -470,8 +471,41 @@ def standard_backup(root, runner):
     output = command(runner, ["powershell.exe", "-NoProfile", "-NonInteractive",
                              "-ExecutionPolicy", "Bypass", "-File", str(paths(root)["operator"]),
                              "-mode", "backup", "-robot", ROBOT], timeout=90)
-    require("v20_08_5_v20-shallow_backup=PASS" in output
-            and "v20_08_5_backup=PASS path=" in output, "BACKUP_FAILED")
+    lines = output.splitlines()
+    markers = [line for line in lines if line.startswith("v20_08_5_backup=PASS path=")]
+    require(lines.count("v20_08_5_v20-shallow_backup=PASS") == 1 and len(markers) == 1,
+            "BACKUP_FAILED")
+    directory = Path(markers[0].split("=", 2)[2].removeprefix("path="))
+    require(directory.is_absolute() and directory.is_dir() and not directory.is_symlink(),
+            "BACKUP_PATH_INVALID")
+    resolved = directory.resolve()
+    require(resolved.parent == (Path(root) / "backup-08").resolve()
+            and resolved.name.startswith("v20-live-"), "BACKUP_PATH_INVALID")
+    backup = resolved / (ROBOT + ".sqlite3")
+    require(backup.is_file() and not backup.is_symlink(), "BACKUP_PATH_INVALID")
+    return backup
+
+
+def prewrite_guard(root, runner, cc_check, prepared_hash, expected_history, backup):
+    switch_halted(root)
+    cc_check()
+    processes_safe(runner)
+    broker_flat(root, runner)
+    current_history, _ = verify_database(paths(root)["db"], prepared_hash, (MARKER,))
+    require(current_history == expected_history, "HISTORY_CHANGED_DURING_BACKUP")
+    backup_history, _ = verify_database(backup, prepared_hash, (MARKER,))
+    require(backup_history == expected_history, "BACKUP_HISTORY_MISMATCH")
+
+
+def wait_local_halted(root, runner):
+    for attempt in range(960):
+        try:
+            local_halted_proof(root, runner)
+            return
+        except RecoveryBlocked as exc:
+            if str(exc) != "V20_SHALLOW_FLAT_RECOVERY_LOCAL_CYCLE_STALE" or attempt == 959:
+                raise
+            time.sleep(1)
 
 
 def full_preflight(root, runner, cc_check, expected_markers):
@@ -507,16 +541,16 @@ def run(mode, *, root=ROOT, runner=subprocess.run, now=lambda: datetime.now(time
             return
         require(attempt is None or attempt.get("status") != "PASS",
                 "RECOVERY_ALREADY_APPLIED_MARKER_RETURNED")
-        standard_backup(root, runner)
-        current_history, current_marker = full_preflight(root, runner, cc_check, (MARKER,))
-        require(current_history == history, "HISTORY_CHANGED_DURING_BACKUP")
-        recover_database(root, prepared_scope(root), current_history, now)
+        scope = prepared_scope(root)
+        backup = standard_backup(root, runner)
+        prewrite_guard(root, runner, cc_check, scope, history, backup)
+        recover_database(root, scope, history, now)
         installed_identity(root, runner)
         switch_halted(root)
         cc_check()
         processes_safe(runner)
         launcher_verify(root, runner)
-        local_halted_proof(root, runner)
+        wait_local_halted(root, runner)
         print("v20_shallow_flat_recovery=PASS_ONE_MARKER_ONLY_RUNNING_HALTED_NO_ARM_NO_RESTART", flush=True)
 
 

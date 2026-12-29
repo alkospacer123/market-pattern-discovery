@@ -37,6 +37,17 @@ class FakeHost:
         self.cc_clear = True
         self.fail_readonly = self.fail_second_readonly = self.fail_backup = False
         self.age_seconds = 0
+        self.check_calls = 0
+        self.backup_path = None
+        self.mutate_history_after_backup = False
+        self.not_flat_after_backup = False
+        self.backup_history_mismatch = False
+        self.backup_marker_mismatch = False
+        self.armed_after_backup = False
+        self.cc_active_after_backup = False
+        self.unsafe_processes_after_backup = False
+        self.stale_after_backup = False
+        self.backup_path_kind = None
         self.include_partial = True
         self.gate_available = True
         self.gate_active = False
@@ -100,12 +111,48 @@ class FakeHost:
                 if self.fail_backup:
                     return self.result(code=1)
                 source = recovery.paths(self.root)["db"]
-                with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
-                    with closing(sqlite3.connect(self.root / "backup.sqlite3")) as dst:
-                        src.backup(dst)
-                return self.result("v20_08_5_v20-shallow_backup=PASS\n"
-                                   "v20_08_5_backup=PASS path=C:\\synthetic-backup\n")
+                directory = self.root / "backup-08" / "v20-live-synthetic"
+                if self.backup_path_kind == "outside":
+                    directory = self.root / "backup-outside" / "v20-live-synthetic"
+                elif self.backup_path_kind == "wrong_name":
+                    directory = self.root / "backup-08" / "other-synthetic"
+                directory.mkdir(parents=True)
+                self.backup_path = directory / "v20-shallow.sqlite3"
+                if self.backup_path_kind != "missing":
+                    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+                        with closing(sqlite3.connect(self.backup_path)) as dst:
+                            src.backup(dst)
+                if self.mutate_history_after_backup:
+                    with closing(sqlite3.connect(source)) as db:
+                        db.execute("INSERT INTO state VALUES('synthetic-backup-window-change','1')")
+                        db.commit()
+                if self.backup_history_mismatch:
+                    with closing(sqlite3.connect(self.backup_path)) as db:
+                        db.execute("INSERT INTO state VALUES('synthetic-backup-mismatch','1')")
+                        db.commit()
+                if self.backup_marker_mismatch:
+                    with closing(sqlite3.connect(self.backup_path)) as db:
+                        db.execute("UPDATE state SET value='\"OTHER\"' WHERE key='execution_halt'")
+                        db.commit()
+                if self.not_flat_after_backup:
+                    self.flat_positions = 1
+                if self.armed_after_backup:
+                    recovery.paths(self.root)["switch"].write_text('{"state":"ARMED"}')
+                if self.cc_active_after_backup:
+                    self.cc_clear = False
+                if self.unsafe_processes_after_backup:
+                    self.operators = 1
+                if self.stale_after_backup:
+                    self.age_seconds = 61
+                marker = "v20_08_5_backup=PASS path=" + str(directory) + "\n"
+                output = "v20_08_5_v20-shallow_backup=PASS\n" + marker
+                if self.backup_path_kind == "duplicate":
+                    output += marker
+                elif self.backup_path_kind == "malformed":
+                    output = "v20_08_5_v20-shallow_backup=PASS\nv20_08_5_backup=PASS path-without-separator\n"
+                return self.result(output)
             if mode == "check":
+                self.check_calls += 1
                 prefix = "v20_08_5_v20-shallow_"
                 code = "HALTED_NO_NEW_ENTRIES"
                 stdout = (prefix + "task=Running\n" + prefix + "switch=HALTED\n"
@@ -227,7 +274,9 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
         self.assertEqual(host.readonly_calls, 1)
         self.assertEqual(host.backup_calls, 0)
         self.assertFalse(recovery.paths(root)["attempt"].exists())
-        self.run_case(host)
+        with patch.object(recovery, "full_preflight", wraps=recovery.full_preflight) as preflight:
+            self.run_case(host)
+        self.assertEqual(preflight.call_count, 1)
         self.assertIsNone(host.marker())
         self.assertEqual(host.events, ["backup"])
         self.assertEqual(host.readonly_calls, 3)
@@ -235,7 +284,7 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
         self.assertEqual(recovery.verify_database(path, "a" * 64, (None,))[0], before)
         attempt = recovery.read_attempt(root)
         self.assertEqual(attempt["status"], "PASS")
-        with closing(sqlite3.connect(root / "backup.sqlite3")) as db:
+        with closing(sqlite3.connect(host.backup_path)) as db:
             self.assertEqual(json.loads(db.execute(
                 "SELECT value FROM state WHERE key='execution_halt'").fetchone()[0]), recovery.MARKER)
         raw_after = sha256(path.read_bytes()).hexdigest()
@@ -244,6 +293,87 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
         self.run_case(host)
         self.assertEqual(host.backup_calls, 1)
         self.assertIsNone(host.marker())
+
+    def test_stale_after_backup_waits_for_fresh_cycle_without_repeating_recover(self):
+        root, host = self.case()
+        host.stale_after_backup = True
+        def fresh_cycle(_):
+            host.age_seconds = 0
+        with patch.object(recovery, "full_preflight", wraps=recovery.full_preflight) as preflight, \
+                patch.object(recovery, "recover_database", wraps=recovery.recover_database) as recover, \
+                patch.object(recovery.time, "sleep", side_effect=fresh_cycle) as sleep:
+            self.run_case(host)
+        self.assertEqual(preflight.call_count, 1)
+        self.assertEqual(recover.call_count, 1)
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(host.check_calls, 3)
+        self.assertEqual(host.readonly_calls, 2)
+        self.assertEqual(host.backup_calls, 1)
+        self.assertIsNone(host.marker())
+        self.assertEqual(recovery.read_attempt(root)["status"], "PASS")
+
+    def test_persistent_stale_after_recover_is_not_success_or_retry(self):
+        root, host = self.case()
+        host.stale_after_backup = True
+        with patch.object(recovery, "full_preflight", wraps=recovery.full_preflight) as preflight, \
+                patch.object(recovery, "recover_database", wraps=recovery.recover_database) as recover, \
+                patch.object(recovery.time, "sleep") as sleep, patch("builtins.print") as output:
+            with self.assertRaisesRegex(recovery.RecoveryBlocked, "LOCAL_CYCLE_STALE"):
+                self.run_case(host)
+        self.assertEqual(preflight.call_count, 1)
+        self.assertEqual(recover.call_count, 1)
+        self.assertEqual(sleep.call_count, 959)
+        self.assertEqual(host.check_calls, 961)
+        self.assertFalse(output.called)
+        self.assertIsNone(host.marker())
+        self.assertEqual(recovery.read_attempt(root)["status"], "PASS")
+
+    def test_backup_path_and_output_validation_blocks_recovery_write(self):
+        cases = {
+            "outside": "BACKUP_PATH_INVALID",
+            "wrong_name": "BACKUP_PATH_INVALID",
+            "missing": "BACKUP_PATH_INVALID",
+            "duplicate": "BACKUP_FAILED",
+            "malformed": "BACKUP_FAILED",
+        }
+        for kind, code in cases.items():
+            with self.subTest(kind=kind):
+                root, host = self.case()
+                host.backup_path_kind = kind
+                with patch.object(recovery, "recover_database", wraps=recovery.recover_database) as recover:
+                    with self.assertRaisesRegex(recovery.RecoveryBlocked, code):
+                        self.run_case(host)
+                self.assertEqual(recover.call_count, 0)
+                self.assertEqual(host.marker(), recovery.MARKER)
+                self.assertEqual(host.backup_calls, 1)
+                self.assertFalse(recovery.paths(root)["attempt"].exists())
+                self.assertEqual(host.check_calls, 1)
+                self.assertEqual(host.readonly_calls, 1)
+
+    def test_after_backup_guards_reject_changes_without_recovery_write(self):
+        cases = {
+            "armed_after_backup": "SWITCH_NOT_HALTED",
+            "cc_active_after_backup": "CC_COMMAND_ACTIVE_OR_UNKNOWN",
+            "unsafe_processes_after_backup": "WORKER_OR_OPERATOR_PROCESS_UNSAFE",
+            "not_flat_after_backup": "FINAM_NOT_FLAT_OR_ZERO_ACTIVE",
+            "mutate_history_after_backup": "HISTORY_CHANGED_DURING_BACKUP",
+            "backup_history_mismatch": "BACKUP_HISTORY_MISMATCH",
+            "backup_marker_mismatch": "DURABLE_HALT_NOT_EXPECTED",
+        }
+        for kind, code in cases.items():
+            with self.subTest(kind=kind):
+                root, host = self.case()
+                setattr(host, kind, True)
+                with self.assertRaisesRegex(recovery.RecoveryBlocked, code):
+                    self.run_case(host)
+                self.assertEqual(host.marker(), recovery.MARKER)
+                self.assertEqual(host.backup_calls, 1)
+                self.assertFalse(recovery.paths(root)["attempt"].exists())
+                self.assertEqual(host.check_calls, 1)
+                expected_readonly = 1 if kind in {
+                    "armed_after_backup", "cc_active_after_backup", "unsafe_processes_after_backup",
+                } else 2
+                self.assertEqual(host.readonly_calls, expected_readonly)
 
     def test_already_clear_without_attempt_is_noop(self):
         root, host = self.case()

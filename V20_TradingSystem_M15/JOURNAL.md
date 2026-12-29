@@ -410,3 +410,10 @@ Kimi Code, docs-only; база `30370e26d761e88dfc515fd244f01eb0fe5ff30b`. В [V
 
 - Целевой READONLY-запрос нашёл единственную ENTRY `ACK` с непустым broker proof, валидным account scope, отсутствием linked STOP/STOP_CANCEL и терминальным cleanup `BROKER_FLAT_NO_ACTIVE_STOP`. Пустых broker IDs и незавершённой истории нет. Инструмент теперь принимает ACK только с доказанными `STOP_EXECUTED_FINAM_FLAT` или `BROKER_FLAT_NO_ACTIVE_STOP`; остальные cleanup, пустые IDs и scope mismatch запрещены.
 - Добавлены positive/full recover-readback и negative regressions по фактическим профилям. Recovery suite **18/18 PASS**, PG10.3 regression **5/5 PASS**. Fresh review и exact-head CI фиксируются в отдельном Draft PR. CC СБРОС, verify/recover на Intel, SQLite writes, СТАРТ, ARM и Merge не выполнялись.
+
+
+### 29.12.2026 · Shallow recovery single-preflight orchestration fix
+
+- MAIN `95fb171ce4c6a855d6e90defccd76bcaec1999ad`: устранён повторный полный `full_preflight` после backup. До backup сохраняются identity/scope и остальные полные доказательства; после него проверяются только HALTED, CC RECOVERY_CLEAR, процессы, свежий FINAM FLAT/0, неизменная live history и валидный совпадающий backup. `recover_database()` с EXCLUSIVE transaction, read-back и attempt receipt не изменён.
+- `LOCAL_CYCLE_STALE` только после совершённого recover обрабатывается bounded READONLY-ожиданием свежего HALTED-цикла без повторного recover. Regressions доказывают один полный preflight, успешный backup/recover/read-back, fail-closed persistent stale, отказы невалидного backup и отказы при изменении switch/CC/process/FINAM/history после backup; прежние safety cases сохранены.
+- Recovery suite **22/22 PASS**, PG10.3 regression **5/5 PASS** в существующем `.venv-raw` на временных synthetic SQLite и mocked commands. Fresh-context review и exact-head CI фиксируются в отдельном Draft PR. Merge, Intel verify/recover, SQLite writes, CC СБРОС, СТАРТ, ARM и LIVE-изменения не выполнялись.
