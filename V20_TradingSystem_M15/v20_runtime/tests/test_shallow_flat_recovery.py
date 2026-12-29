@@ -289,6 +289,21 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
         self.assertEqual(host.backup_calls, 1)
         self.assertEqual(recovery.verify_database(recovery.paths(root)["db"], "a" * 64, (None,))[0], before)
 
+    def test_actual_ack_broker_flat_no_active_stop_profile(self):
+        root, host = self.case()
+        with closing(sqlite3.connect(recovery.paths(root)["db"])) as db:
+            db.execute("UPDATE intents SET status='ACK' WHERE idempotency_key='synthetic-old'")
+            db.execute("DELETE FROM intents WHERE idempotency_key='synthetic-old:stop'")
+            db.commit()
+        before = recovery.verify_database(recovery.paths(root)["db"], "a" * 64)[0]
+        self.run_case(host, "verify")
+        self.assertEqual(host.marker(), recovery.MARKER)
+        self.assertEqual(host.backup_calls, 0)
+        self.run_case(host)
+        self.assertIsNone(host.marker())
+        self.assertEqual(host.backup_calls, 1)
+        self.assertEqual(recovery.verify_database(recovery.paths(root)["db"], "a" * 64, (None,))[0], before)
+
     def test_actual_resolved_protect3_unknown_history_profile(self):
         root, host = self.case()
         with closing(sqlite3.connect(recovery.paths(root)["db"])) as db:
@@ -313,7 +328,8 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
         self.assertFalse(recovery.paths(root)["attempt"].exists())
 
     def test_every_preflight_mismatch_fails_without_recovery_write(self):
-        cases = ("wrong_marker", "position", "active_order", "latest_outcome", "latest_entry_status", "ack_broker_flat",
+        cases = ("wrong_marker", "position", "active_order", "latest_outcome", "latest_entry_status",
+                 "ack_empty_broker", "ack_scope", "ack_nonflat_cleanup",
                  "unsettled", "child_fill", "child_unknown", "risk", "latest_protect3",
                  "historical_protect3", "p3_entry_id", "p3_stop_id", "p3_quantity", "p3_missing_stop",
                  "wrong_scope", "installed", "cc_active", "gate_busy",
@@ -332,8 +348,18 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                                                 "account_sha256": "a" * 64}),))
                     elif kind == "latest_entry_status":
                         db.execute("UPDATE intents SET status='ACK' WHERE idempotency_key='synthetic-latest'")
-                    elif kind == "ack_broker_flat":
+                    elif kind in {"ack_empty_broker", "ack_scope", "ack_nonflat_cleanup"}:
                         db.execute("UPDATE intents SET status='ACK' WHERE idempotency_key='synthetic-old'")
+                        if kind == "ack_empty_broker":
+                            db.execute("UPDATE intents SET broker_order_id=NULL WHERE idempotency_key='synthetic-old'")
+                        elif kind == "ack_scope":
+                            db.execute("UPDATE state SET value=? WHERE key='flat_cleanup:synthetic-old'",
+                                       (json.dumps({"status": "BROKER_FLAT_NO_ACTIVE_STOP",
+                                                    "account_sha256": "b" * 64}),))
+                        else:
+                            db.execute("UPDATE state SET value=? WHERE key='flat_cleanup:synthetic-old'",
+                                       (json.dumps({"status": "PREPOST_ABORT_NO_FINAM_ORDER",
+                                                    "account_sha256": "a" * 64}),))
                     elif kind == "unsettled":
                         db.execute("UPDATE intents SET status='UNCERTAIN' WHERE idempotency_key='synthetic-latest:stop'")
                     elif kind == "child_fill":

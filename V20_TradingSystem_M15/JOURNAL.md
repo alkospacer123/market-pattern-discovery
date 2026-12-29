@@ -404,3 +404,9 @@ Kimi Code, docs-only; база `30370e26d761e88dfc515fd244f01eb0fe5ff30b`. В [V
 
 - MAIN `724453e115a19d0dc5c91590e489a231d5bb4ac1`: `command()` получил opt-in `include_stderr`, а `local_halted_proof()` читает ожидаемый `V20_08_5_HEALTH_PARTIAL` из stdout+stderr при `allowed_exit=1`. Остальные вызовы и safety predicates сохранены. FakeHost теперь помещает PARTIAL только в stderr; regression принимает production-подобный PARTIAL и отклоняет его отсутствие без recovery write.
 - Recovery suite **17/17 PASS**, PG10.3 regression **5/5 PASS**. Exact-head CI и fresh review фиксируются в Draft PR. CC СБРОС не повторялся; verify/recover, SQLite writes, СТАРТ, ARM, Merge и LIVE-изменения не выполнялись.
+
+
+### 29.12.2026 · Shallow recovery ACK terminal-FLAT proof fix
+
+- Целевой READONLY-запрос нашёл единственную ENTRY `ACK` с непустым broker proof, валидным account scope, отсутствием linked STOP/STOP_CANCEL и терминальным cleanup `BROKER_FLAT_NO_ACTIVE_STOP`. Пустых broker IDs и незавершённой истории нет. Инструмент теперь принимает ACK только с доказанными `STOP_EXECUTED_FINAM_FLAT` или `BROKER_FLAT_NO_ACTIVE_STOP`; остальные cleanup, пустые IDs и scope mismatch запрещены.
+- Добавлены positive/full recover-readback и negative regressions по фактическим профилям. Recovery suite **18/18 PASS**, PG10.3 regression **5/5 PASS**. Fresh review и exact-head CI фиксируются в отдельном Draft PR. CC СБРОС, verify/recover на Intel, SQLite writes, СТАРТ, ARM и Merge не выполнялись.
