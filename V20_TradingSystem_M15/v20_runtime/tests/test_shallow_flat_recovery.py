@@ -343,6 +343,12 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                 self.assertEqual(host.marker(), recovery.MARKER)
                 self.assertEqual(host.backup_calls, 0)
 
+    def test_cc_file_gate_matches_production_import_path(self):
+        p = recovery.paths(recovery.ROOT)
+        expected = Path(r"C:\Control Center\v20-preview-d80f2446\cc\v20_file_gate.py")
+        self.assertEqual(p["cc_file_gate"], expected)
+        self.assertEqual(p["cc_file_gate"], p["cc_admin"].parent / "cc" / "v20_file_gate.py")
+
     def test_cc_readonly_status_never_creates_missing_journal_directory(self):
         root, host = self.case()
         with self.assertRaisesRegex(recovery.RecoveryBlocked, "CC_JOURNAL_PATH_INVALID"):

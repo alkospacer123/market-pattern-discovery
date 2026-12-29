@@ -386,3 +386,9 @@ Kimi Code, docs-only; база `30370e26d761e88dfc515fd244f01eb0fe5ff30b`. В [V
 
 - Ветка `feat/shallow-open-position-flat-recovery-20261229`, база MAIN `365da6907668b0d7b37c15c5f43a78d29b503e1c`. Добавлен отдельный `V20-08/v20-08-shallow-flat-recovery.py`: только точный закрытый Shallow case, свежий stock FINAM FLAT/0, PG10.8 identity, CC/process gates, integrity/history digest, Shallow-only backup и одна SQLite EXCLUSIVE transaction для `execution_halt=null`. Worker остаётся Running/HALTED; ARM, restart, смена runtime/CC и другие роботы исключены. Attempt receipt запрещает повтор после UNKNOWN.
 - Изолированные временные SQLite/Windows mock tests: **13/13 PASS**; существующий PG10.3 recovery regression **5/5 PASS**. Exact-head CI публикуется в Draft PR. LIVE recovery, SQLite на Intel, CC reconcile СБРОС, установка и последующий СТАРТ не выполнялись и требуют отдельных разрешений. Конкретный failed predicate прежнего `STOP_NOT_EXACTLY_ACTIVE` остаётся UNKNOWN и не изменяется.
+
+
+### 29.12.2026 · Shallow flat-recovery CC file-gate path fix
+
+- MAIN `9617ffe9bd00e46044a13ac670c070d3caccbdcd`: `cc_file_gate` теперь строится от фактического `cc_admin.parent / "cc" / "v20_file_gate.py"`; blob `2be17b045b24294f79c8c9d293568a46a36d2c1f` и остальная recovery-логика не изменены. Regression закрепляет production mapping `C:\Control Center\v20-preview-d80f2446\cc\v20_file_gate.py`.
+- Recovery suite **14/14 PASS**, PG10.3 regression **5/5 PASS**. Exact-head CI и fresh-context review фиксируются в отдельном Draft PR. Изменения CC/runtime, LIVE verify/recover, FINAM, CC СБРОС, СТАРТ и ARM не выполнялись; LIVE-готовность не заявляется.

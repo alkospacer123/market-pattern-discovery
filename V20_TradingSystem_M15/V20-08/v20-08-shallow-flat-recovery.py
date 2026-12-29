@@ -64,6 +64,7 @@ def paths(root):
     instance = root / "robots" / "shallow"
     stage = root / "pretrade-08" / "live-08"
     cc = Path(r"C:\Control Center") if root == ROOT else root / "control-center"
+    cc_admin = cc / "v20-preview-d80f2446" / "v20_admin_control.py"
     return {
         "db": instance / "state" / "v20-real-intents.sqlite3",
         "log": instance / "logs" / "live-m15.jsonl",
@@ -74,12 +75,12 @@ def paths(root):
         "launcher": stage / "v20-08-live-launch.ps1",
         "operator": stage / "v20-08-live-operator.ps1",
         "runtime": root / "pretrade-08" / "live-runtime-08" / "V20_TradingSystem_M15" / "v20_runtime",
-        "cc_admin": cc / "v20-preview-d80f2446" / "v20_admin_control.py",
+        "cc_admin": cc_admin,
         "cc_controller": cc / "cc07-operator" / "cc07-v20-operator.ps1",
         "cc_private": cc / "data" / "private",
         "cc_requests": cc / "data" / "private" / "cc07-requests",
         "cc_submit_lock": cc / "data" / "private" / "cc09-submit.lock",
-        "cc_file_gate": cc / "cc" / "v20_file_gate.py",
+        "cc_file_gate": cc_admin.parent / "cc" / "v20_file_gate.py",
         "h1_state": root / "source-raw" / "TradingSystemLab" / "stage8_robot" / "state.py",
     }
 
