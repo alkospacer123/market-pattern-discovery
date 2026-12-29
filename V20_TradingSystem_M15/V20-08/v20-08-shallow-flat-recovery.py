@@ -330,7 +330,7 @@ def inspect_state(conn, prepared_hash, expected_markers=(MARKER,)):
                     "CANCELLED_ENTRY_NOT_NEVER_POSTED")
         elif status == "ACK":
             require(isinstance(broker_id, str) and bool(broker_id)
-                    and cleanup["status"] == "STOP_EXECUTED_FINAM_FLAT",
+                    and cleanup["status"] in {"STOP_EXECUTED_FINAM_FLAT", "BROKER_FLAT_NO_ACTIVE_STOP"},
                     "ACK_ENTRY_TERMINAL_PROOF_INVALID")
         entries[key] = payload
         entry_status[key] = status
