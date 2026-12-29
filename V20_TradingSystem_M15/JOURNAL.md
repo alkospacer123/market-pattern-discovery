@@ -392,3 +392,9 @@ Kimi Code, docs-only; база `30370e26d761e88dfc515fd244f01eb0fe5ff30b`. В [V
 
 - MAIN `9617ffe9bd00e46044a13ac670c070d3caccbdcd`: `cc_file_gate` теперь строится от фактического `cc_admin.parent / "cc" / "v20_file_gate.py"`; blob `2be17b045b24294f79c8c9d293568a46a36d2c1f` и остальная recovery-логика не изменены. Regression закрепляет production mapping `C:\Control Center\v20-preview-d80f2446\cc\v20_file_gate.py`.
 - Recovery suite **14/14 PASS**, PG10.3 regression **5/5 PASS**. Exact-head CI и fresh-context review фиксируются в отдельном Draft PR. Изменения CC/runtime, LIVE verify/recover, FINAM, CC СБРОС, СТАРТ и ARM не выполнялись; LIVE-готовность не заявляется.
+
+
+### 29.12.2026 · Shallow flat-recovery terminal-history compatibility
+
+- Полный READONLY-аудит подтвердил FINAM FLAT/0, SQLite integrity/identity/schema, отсутствие reserves, fill/orphan anomalies и текущего exposure. Обнаружены три узких history gates: ENTRY `ACK` с доказанным flat outcome, STOP_CANCEL `ACK` с валидным parent cleanup и исторический Protect3 `CANCEL_OUTCOME_UNKNOWN` с `RECONCILED + STOP_EXECUTED_FINAM_FLAT + 100% protection PASS`. Все три совместимости исправляются совместно в одном Draft PR; unknown история не удаляется.
+- Добавлены regressions по фактическому sanitized-профилю. Recovery suite **16/16 PASS**, PG10.3 regression **5/5 PASS**. Fresh COC review и exact-head CI фиксируются в PR. Merge, Intel verify/recover, SQLite writes, CC СБРОС, СТАРТ и ARM не выполнялись; LIVE-восстановление не заявляется.

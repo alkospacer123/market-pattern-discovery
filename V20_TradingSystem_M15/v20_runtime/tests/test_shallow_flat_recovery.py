@@ -255,10 +255,58 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
         self.assertFalse(recovery.paths(root)["attempt"].exists())
         self.assertIsNone(host.marker())
 
+    def add_resolved_protect3(self, db):
+        db.execute("UPDATE state SET value=? WHERE key='flat_cleanup:synthetic-old'",
+                   (json.dumps({"status": "STOP_EXECUTED_FINAM_FLAT", "account_sha256": "a" * 64}),))
+        proof = {"account_sha256": "a" * 64, "broker_order_id": "entry-synthetic-old",
+                 "broker_stop_id": "stop-synthetic-old", "broker_stop_percent": "100",
+                 "filled_quantity": 2, "risk_assessment": {"status": "PASS", "stop_conforms": True}}
+        db.execute("INSERT INTO state VALUES(?,?)", ("protected_fill:synthetic-old", json.dumps(proof)))
+        record = {"entry_key": "synthetic-old", "symbol": "IMOEXF@RTSX",
+                  "account_sha256": "a" * 64, "state": "CANCEL_OUTCOME_UNKNOWN"}
+        db.execute("UPDATE state SET value=? WHERE key='r070_protect3:synthetic-old'",
+                   (json.dumps(record),))
+
+    def test_actual_ack_entry_and_cancel_ack_terminal_profile(self):
+        root, host = self.case()
+        with closing(sqlite3.connect(recovery.paths(root)["db"])) as db:
+            db.execute("UPDATE intents SET status='ACK' WHERE idempotency_key='synthetic-old'")
+            db.execute("DELETE FROM intents WHERE idempotency_key='synthetic-old:stop'")
+            db.execute("UPDATE state SET value=? WHERE key='flat_cleanup:synthetic-old'",
+                       (json.dumps({"status": "STOP_EXECUTED_FINAM_FLAT", "account_sha256": "a" * 64}),))
+            cancel = {"kind": "STOP_CANCEL", "entry_key": "synthetic-old", "account_sha256": "a" * 64}
+            db.execute("INSERT INTO intents VALUES(?,?,?,?,?)",
+                       ("synthetic-old:cancel-after-flat", json.dumps(cancel), "ACK", "cancel-old",
+                        "2026-12-02 10:00:00"))
+            db.commit()
+        before = recovery.verify_database(recovery.paths(root)["db"], "a" * 64)[0]
+        self.run_case(host, "verify")
+        self.assertEqual(host.marker(), recovery.MARKER)
+        self.assertEqual(host.backup_calls, 0)
+        self.run_case(host)
+        self.assertIsNone(host.marker())
+        self.assertEqual(host.backup_calls, 1)
+        self.assertEqual(recovery.verify_database(recovery.paths(root)["db"], "a" * 64, (None,))[0], before)
+
+    def test_actual_resolved_protect3_unknown_history_profile(self):
+        root, host = self.case()
+        with closing(sqlite3.connect(recovery.paths(root)["db"])) as db:
+            self.add_resolved_protect3(db)
+            db.commit()
+        before = recovery.verify_database(recovery.paths(root)["db"], "a" * 64)[0]
+        self.run_case(host, "verify")
+        self.assertEqual(host.marker(), recovery.MARKER)
+        self.assertEqual(host.backup_calls, 0)
+        self.run_case(host)
+        self.assertIsNone(host.marker())
+        self.assertEqual(host.backup_calls, 1)
+        self.assertEqual(recovery.verify_database(recovery.paths(root)["db"], "a" * 64, (None,))[0], before)
+
     def test_every_preflight_mismatch_fails_without_recovery_write(self):
-        cases = ("wrong_marker", "position", "active_order", "latest_outcome", "latest_entry_status",
+        cases = ("wrong_marker", "position", "active_order", "latest_outcome", "latest_entry_status", "ack_broker_flat",
                  "unsettled", "child_fill", "child_unknown", "risk", "latest_protect3",
-                 "historical_protect3", "wrong_scope", "installed", "cc_active", "gate_busy",
+                 "historical_protect3", "p3_entry_id", "p3_stop_id", "p3_quantity", "p3_missing_stop",
+                 "wrong_scope", "installed", "cc_active", "gate_busy",
                  "operator_process", "worker_missing", "multiple_launchers", "armed", "stale", "backup_failure",
                  "broker_failure", "second_broker_failure", "proof")
         for kind in cases:
@@ -274,6 +322,8 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                                                 "account_sha256": "a" * 64}),))
                     elif kind == "latest_entry_status":
                         db.execute("UPDATE intents SET status='ACK' WHERE idempotency_key='synthetic-latest'")
+                    elif kind == "ack_broker_flat":
+                        db.execute("UPDATE intents SET status='ACK' WHERE idempotency_key='synthetic-old'")
                     elif kind == "unsettled":
                         db.execute("UPDATE intents SET status='UNCERTAIN' WHERE idempotency_key='synthetic-latest:stop'")
                     elif kind == "child_fill":
@@ -292,6 +342,18 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                                    (json.dumps({"entry_key": "synthetic-old", "symbol": "IMOEXF@RTSX",
                                                 "account_sha256": "a" * 64,
                                                 "state": "CANCEL_OUTCOME_UNKNOWN"}),))
+                    elif kind in {"p3_entry_id", "p3_stop_id", "p3_quantity", "p3_missing_stop"}:
+                        self.add_resolved_protect3(db)
+                        if kind == "p3_missing_stop":
+                            db.execute("DELETE FROM intents WHERE idempotency_key='synthetic-old:stop'")
+                        else:
+                            current = json.loads(db.execute(
+                                "SELECT value FROM state WHERE key='protected_fill:synthetic-old'").fetchone()[0])
+                            field = {"p3_entry_id": "broker_order_id", "p3_stop_id": "broker_stop_id",
+                                     "p3_quantity": "filled_quantity"}[kind]
+                            current[field] = 3 if field == "filled_quantity" else "wrong"
+                            db.execute("UPDATE state SET value=? WHERE key='protected_fill:synthetic-old'",
+                                       (json.dumps(current),))
                     elif kind == "proof":
                         proof = db.execute("SELECT value FROM state WHERE key='protected_fill:synthetic-latest'").fetchone()[0]
                         value = json.loads(proof)
