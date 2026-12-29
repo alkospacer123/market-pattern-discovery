@@ -298,6 +298,8 @@ def inspect_state(conn, prepared_hash, expected_markers=(MARKER,)):
         "ORDER BY updated_at,idempotency_key").fetchall()
     require(bool(rows), "INTENTS_MISSING")
     entries = {}
+    entry_status = {}
+    entry_broker = {}
     ordered_entries = []
     for key, raw, status, broker_id, updated in rows:
         require(isinstance(key, str) and key, "INTENT_KEY_INVALID")
@@ -305,14 +307,14 @@ def inspect_state(conn, prepared_hash, expected_markers=(MARKER,)):
         require(isinstance(payload, dict) and payload.get("kind") in
                 {"ENTRY", "STOP", "FROZEN_EXIT", "STOP_CANCEL"}, "INTENT_KIND_INVALID")
         if payload["kind"] != "ENTRY":
-            if payload["kind"] == "STOP":
+            if payload["kind"] in {"STOP", "STOP_CANCEL"}:
                 require(status in TERMINAL | {"ACK"}, "CHILD_INTENT_STATUS_UNRESOLVED")
             else:
                 require(status in TERMINAL, "CHILD_INTENT_STATUS_UNRESOLVED")
             continue
         require(payload.get("account_sha256") == prepared_hash
                 and payload.get("robot_id") == ROBOT and payload.get("mode") == ENTRY_MODE
-                and status in {"RECONCILED", "CANCELLED", "REJECTED", "CLOSED"}, "ENTRY_STATE_INVALID")
+                and status in {"RECONCILED", "CANCELLED", "REJECTED", "CLOSED", "ACK"}, "ENTRY_STATE_INVALID")
         cleanup = state.get("flat_cleanup:" + key)
         require(isinstance(cleanup, dict) and cleanup.get("account_sha256") == prepared_hash
                 and cleanup.get("status") in CLEANUPS, "ENTRY_CLEANUP_MISSING")
@@ -322,7 +324,13 @@ def inspect_state(conn, prepared_hash, expected_markers=(MARKER,)):
         elif status == "CANCELLED":
             require(broker_id is None and cleanup["status"] == "PREPOST_ABORT_NO_FINAM_ORDER",
                     "CANCELLED_ENTRY_NOT_NEVER_POSTED")
+        elif status == "ACK":
+            require(isinstance(broker_id, str) and bool(broker_id)
+                    and cleanup["status"] == "STOP_EXECUTED_FINAM_FLAT",
+                    "ACK_ENTRY_TERMINAL_PROOF_INVALID")
         entries[key] = payload
+        entry_status[key] = status
+        entry_broker[key] = broker_id
         ordered_entries.append((key, payload, status, broker_id, cleanup))
     require(bool(ordered_entries), "ENTRY_MISSING")
     latest_key, latest, latest_status, latest_broker, latest_cleanup = ordered_entries[-1]
@@ -353,15 +361,40 @@ def inspect_state(conn, prepared_hash, expected_markers=(MARKER,)):
         entry_key = key[:-len(suffix)]
         require(entry_key in entries and payload.get("entry_key") == entry_key
                 and payload.get("account_sha256") == prepared_hash, "CHILD_ENTRY_OR_SCOPE_INVALID")
+        if payload["kind"] == "STOP_CANCEL" and status == "ACK":
+            cleanup = state.get("flat_cleanup:" + entry_key)
+            require(isinstance(cleanup, dict) and cleanup.get("account_sha256") == prepared_hash
+                    and cleanup.get("status") in {"STOP_EXECUTED_FINAM_FLAT", "BROKER_FLAT_NO_ACTIVE_STOP"},
+                    "STOP_CANCEL_ACK_TERMINAL_PROOF_INVALID")
     for key, value in state.items():
         if not key.startswith("r070_protect3:") or value is None:
             continue
         entry_key = key.split(":", 1)[1]
+        cleanup = state.get("flat_cleanup:" + entry_key)
+        proof = state.get("protected_fill:" + entry_key)
+        risk = proof.get("risk_assessment") if isinstance(proof, dict) else None
+        parent_stop = next((row for row in rows if row[0] == entry_key + ":stop"), None)
+        resolved_unknown = (
+            isinstance(value, dict)
+            and value.get("state") == "CANCEL_OUTCOME_UNKNOWN"
+            and entry_status.get(entry_key) == "RECONCILED"
+            and isinstance(cleanup, dict) and cleanup.get("status") == "STOP_EXECUTED_FINAM_FLAT"
+            and isinstance(proof, dict) and proof.get("account_sha256") == prepared_hash
+            and proof.get("broker_order_id") == entry_broker.get(entry_key)
+            and parent_stop is not None and parent_stop[2] in {"ACK", "RECONCILED"}
+            and isinstance(parent_stop[3], str) and bool(parent_stop[3])
+            and proof.get("broker_stop_id") == parent_stop[3]
+            and type(proof.get("filled_quantity")) is int
+            and proof.get("filled_quantity") == entries[entry_key].get("quantity")
+            and proof.get("broker_stop_percent") == "100"
+            and isinstance(risk, dict) and risk.get("status") == "PASS"
+            and risk.get("stop_conforms") is True
+        )
         require(entry_key in entries and isinstance(value, dict)
                 and value.get("entry_key") == entry_key
                 and value.get("account_sha256") == prepared_hash
                 and value.get("symbol") == entries[entry_key].get("finam_symbol")
-                and value.get("state") == "PROTECTED", "R070_UNRESOLVED_OR_INVALID")
+                and (value.get("state") == "PROTECTED" or resolved_unknown), "R070_UNRESOLVED_OR_INVALID")
     for (raw,) in conn.execute("SELECT payload FROM fills"):
         fill = json.loads(raw)
         require(fill.get("account_sha256") == prepared_hash
