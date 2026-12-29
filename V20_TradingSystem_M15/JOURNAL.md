@@ -398,3 +398,9 @@ Kimi Code, docs-only; база `30370e26d761e88dfc515fd244f01eb0fe5ff30b`. В [V
 
 - Полный READONLY-аудит подтвердил FINAM FLAT/0, SQLite integrity/identity/schema, отсутствие reserves, fill/orphan anomalies и текущего exposure. Обнаружены три узких history gates: ENTRY `ACK` с доказанным flat outcome, STOP_CANCEL `ACK` с валидным parent cleanup и исторический Protect3 `CANCEL_OUTCOME_UNKNOWN` с `RECONCILED + STOP_EXECUTED_FINAM_FLAT + 100% protection PASS`. Все три совместимости исправляются совместно в одном Draft PR; unknown история не удаляется.
 - Добавлены regressions по фактическому sanitized-профилю. Recovery suite **16/16 PASS**, PG10.3 regression **5/5 PASS**. Fresh COC review и exact-head CI фиксируются в PR. Merge, Intel verify/recover, SQLite writes, CC СБРОС, СТАРТ и ARM не выполнялись; LIVE-восстановление не заявляется.
+
+
+### 29.12.2026 · Shallow recovery expected-PARTIAL stderr fix
+
+- MAIN `724453e115a19d0dc5c91590e489a231d5bb4ac1`: `command()` получил opt-in `include_stderr`, а `local_halted_proof()` читает ожидаемый `V20_08_5_HEALTH_PARTIAL` из stdout+stderr при `allowed_exit=1`. Остальные вызовы и safety predicates сохранены. FakeHost теперь помещает PARTIAL только в stderr; regression принимает production-подобный PARTIAL и отклоняет его отсутствие без recovery write.
+- Recovery suite **17/17 PASS**, PG10.3 regression **5/5 PASS**. Exact-head CI и fresh review фиксируются в Draft PR. CC СБРОС не повторялся; verify/recover, SQLite writes, СТАРТ, ARM, Merge и LIVE-изменения не выполнялись.
