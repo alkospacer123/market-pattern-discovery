@@ -37,12 +37,13 @@ class FakeHost:
         self.cc_clear = True
         self.fail_readonly = self.fail_second_readonly = self.fail_backup = False
         self.age_seconds = 0
+        self.include_partial = True
         self.gate_available = True
         self.gate_active = False
         self.gate_entries = 0
 
-    def result(self, stdout="", code=0):
-        return SimpleNamespace(returncode=code, stdout=stdout)
+    def result(self, stdout="", code=0, stderr=""):
+        return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
 
     def marker(self):
         with closing(sqlite3.connect(recovery.paths(self.root)["db"])) as db:
@@ -107,12 +108,12 @@ class FakeHost:
             if mode == "check":
                 prefix = "v20_08_5_v20-shallow_"
                 code = "HALTED_NO_NEW_ENTRIES"
-                return self.result(
-                    prefix + "task=Running\n" + prefix + "switch=HALTED\n"
-                    + prefix + "cycle=HALTED\n" + prefix + "cycle_code=" + code + "\n"
-                    + prefix + "healthy=False\n" + prefix + "age_seconds=" + str(self.age_seconds) + "\n"
-                    + "NO_ORDER_NO_CANCEL_NO_FINAM_API_NO_SQLITE_OPEN_NO_TASK_MUTATION_NO_REARM=YES\n"
-                    + "V20_08_5_HEALTH_PARTIAL\n", code=1)
+                stdout = (prefix + "task=Running\n" + prefix + "switch=HALTED\n"
+                          + prefix + "cycle=HALTED\n" + prefix + "cycle_code=" + code + "\n"
+                          + prefix + "healthy=False\n" + prefix + "age_seconds=" + str(self.age_seconds) + "\n"
+                          + "NO_ORDER_NO_CANCEL_NO_FINAM_API_NO_SQLITE_OPEN_NO_TASK_MUTATION_NO_REARM=YES\n")
+                return self.result(stdout, code=1,
+                                   stderr="V20_08_5_HEALTH_PARTIAL\n" if self.include_partial else "")
         raise AssertionError("UNEXPECTED_COMMAND")
 
 
@@ -301,6 +302,15 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
         self.assertIsNone(host.marker())
         self.assertEqual(host.backup_calls, 1)
         self.assertEqual(recovery.verify_database(recovery.paths(root)["db"], "a" * 64, (None,))[0], before)
+
+    def test_missing_partial_in_stdout_and_stderr_is_rejected_without_write(self):
+        root, host = self.case()
+        host.include_partial = False
+        with self.assertRaisesRegex(recovery.RecoveryBlocked, "LOCAL_EXPECTED_PARTIAL_MISSING"):
+            self.run_case(host)
+        self.assertEqual(host.marker(), recovery.MARKER)
+        self.assertEqual(host.backup_calls, 0)
+        self.assertFalse(recovery.paths(root)["attempt"].exists())
 
     def test_every_preflight_mismatch_fails_without_recovery_write(self):
         cases = ("wrong_marker", "position", "active_order", "latest_outcome", "latest_entry_status", "ack_broker_flat",

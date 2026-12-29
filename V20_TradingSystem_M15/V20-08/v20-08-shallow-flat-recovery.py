@@ -85,13 +85,16 @@ def paths(root):
     }
 
 
-def command(runner, args, *, timeout=30, allowed_exit=0):
+def command(runner, args, *, timeout=30, allowed_exit=0, include_stderr=False):
     try:
         result = runner(list(args), capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as exc:
         raise RecoveryBlocked("V20_SHALLOW_FLAT_RECOVERY_COMMAND_UNAVAILABLE") from exc
     require(result.returncode == allowed_exit, "COMMAND_FAILED")
-    return result.stdout or ""
+    output = result.stdout or ""
+    if include_stderr:
+        output += result.stderr or ""
+    return output
 
 
 def installed_identity(root, runner):
@@ -137,7 +140,8 @@ def launcher_verify(root, runner):
 def local_halted_proof(root, runner):
     output = command(runner, ["powershell.exe", "-NoProfile", "-NonInteractive",
                              "-ExecutionPolicy", "Bypass", "-File", str(paths(root)["operator"]),
-                             "-mode", "check", "-robot", ROBOT], allowed_exit=1)
+                             "-mode", "check", "-robot", ROBOT], allowed_exit=1,
+                            include_stderr=True)
     lines = output.splitlines()
     prefix = "v20_08_5_v20-shallow_"
     expected = {
