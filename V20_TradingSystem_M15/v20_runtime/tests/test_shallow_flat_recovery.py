@@ -15,7 +15,7 @@ import sys
 import threading
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import call, patch
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "V20-08" / "v20-08-shallow-flat-recovery.py"
@@ -305,7 +305,7 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
             self.run_case(host)
         self.assertEqual(preflight.call_count, 1)
         self.assertEqual(recover.call_count, 1)
-        self.assertEqual(sleep.call_count, 1)
+        sleep.assert_called_once_with(5)
         self.assertEqual(host.check_calls, 3)
         self.assertEqual(host.readonly_calls, 2)
         self.assertEqual(host.backup_calls, 1)
@@ -322,8 +322,10 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                 self.run_case(host)
         self.assertEqual(preflight.call_count, 1)
         self.assertEqual(recover.call_count, 1)
-        self.assertEqual(sleep.call_count, 959)
-        self.assertEqual(host.check_calls, 961)
+        self.assertEqual(sleep.call_count, 19)
+        self.assertEqual(sleep.call_args_list, [call(5)] * 19)
+        self.assertEqual(sum(item.args[0] for item in sleep.call_args_list), 95)
+        self.assertEqual(host.check_calls, 21)
         self.assertFalse(output.called)
         self.assertIsNone(host.marker())
         self.assertEqual(recovery.read_attempt(root)["status"], "PASS")

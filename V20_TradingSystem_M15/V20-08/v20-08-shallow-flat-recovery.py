@@ -498,14 +498,14 @@ def prewrite_guard(root, runner, cc_check, prepared_hash, expected_history, back
 
 
 def wait_local_halted(root, runner):
-    for attempt in range(960):
+    for attempt in range(20):
         try:
             local_halted_proof(root, runner)
             return
         except RecoveryBlocked as exc:
-            if str(exc) != "V20_SHALLOW_FLAT_RECOVERY_LOCAL_CYCLE_STALE" or attempt == 959:
+            if str(exc) != "V20_SHALLOW_FLAT_RECOVERY_LOCAL_CYCLE_STALE" or attempt == 19:
                 raise
-            time.sleep(1)
+            time.sleep(5)
 
 
 def full_preflight(root, runner, cc_check, expected_markers):
