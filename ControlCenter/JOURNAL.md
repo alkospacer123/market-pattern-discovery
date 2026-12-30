@@ -765,3 +765,9 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 ### 30.12.2026 · Unified recovery CI environment remediation
 
 - Exact-head CI выявил missing superseded blobs в shallow PG10.2 checkout и отсутствие adapter в CC import allowlist. Добавлены self-contained zdict fixtures и четыре stdlib imports; production/package bytes не изменены. PG10.2 **8/8**, boundary+integration **57/57**, fresh review **PASS**. Новый HEAD и повторные exact-head runs фиксируются в PR #715; LIVE/Merge не выполнялись.
+
+
+### 30.12.2026 · Блокировка повторного СТАРТА после postflight refusal
+
+- В PR #715 устранён обход: PASS больше не существует до postflight. Persistent stale оставляет marker=null + attempt=PREPARED; повторные START/restart/recover возвращают RECOVERY_REQUIRED, без recover/backup/dispatch. Полный postflight по-прежнему даёт PASS и продолжает один штатный СТАРТ.
+- Recovery **23/23**, PG10.3 **5/5**, CC **139/139**, PG10.2 **8/8**. Package SHA256 `ec92eb0f6162e86d19aea12c36fb4273f7c0956d158bf86485da67e47ba5a40a`. Новый HEAD и CI будут записаны в PR; Merge/install/LIVE не выполнялись.

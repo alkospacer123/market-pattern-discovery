@@ -448,3 +448,9 @@ Kimi Code, docs-only; база `30370e26d761e88dfc515fd244f01eb0fe5ff30b`. В [V
 
 - Первый exact-head PR #715 прогон выявил два пробела тестовой среды: shallow checkout не содержал superseded UI/admin blobs, а CC boundary требовал явного stdlib allowlist для нового adapter. Добавлены компактные zdict fixtures с identity assertions и ровно четыре разрешённых imports (`hashlib/importlib/pathlib/re`). Production/package bytes не изменены.
 - PG10.2 повторно **8/8 PASS**, CC boundary+integration **57/57 PASS**, review remediation **PASS**. Package SHA256 остаётся `fcf551d6bf69257cf22968d6590a71d2b42abded151331bf138550726ea970dc`; новые exact-head run IDs фиксируются в том же Draft PR. LIVE и Merge не выполнялись.
+
+
+### 30.12.2026 · Postflight refusal не может быть обойден повторным СТАРТОМ
+
+- Fresh review PR #715 подтвердил дефект: PASS записывался до postflight, поэтому marker=null + PASS допускал следующий СТАРТ после отказа. `recover_database()` теперь оставляет PREPARED после commit/read-back; `run()` записывает PASS только после успешного `wait_local_halted`, перед финальным ответом. Ошибка postflight сохраняет PREPARED; adapter блокирует повторные START/restart/recover без нового recover/backup/dispatch.
+- Regressions: recovery **23/23**, PG10.3 **5/5**, CC **139/139**, PG10.2 **8/8**. Все три профиля сохраняют successful happy path, healthy marker=null остаётся no-op. Обновлены core/adapter/manifest identities; package **32 files**, SHA256 `ec92eb0f6162e86d19aea12c36fb4273f7c0956d158bf86485da67e47ba5a40a`. Fresh review и новый exact-head CI фиксируются в PR. Merge/install/LIVE не выполнялись.

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 RECOVERY = Path(r"C:\V20Lab\pretrade-08\live-08\v20-08-shallow-flat-recovery.py")
-RECOVERY_BLOB = "e4934a4b502b757d1b57e8f29d86febf012d2d5c"
+RECOVERY_BLOB = "4923e4dbacc46c61134cb6c4f26e8731a0f8ce2d"
 
 
 def _load():

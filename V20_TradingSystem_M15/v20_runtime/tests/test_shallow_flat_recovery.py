@@ -330,7 +330,14 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
         self.assertEqual(host.check_calls, 21)
         self.assertFalse(output.called)
         self.assertIsNone(host.marker())
-        self.assertEqual(recovery.read_attempt(root)["status"], "PASS")
+        self.assertEqual(recovery.read_attempt(root)["status"], "PREPARED")
+        calls = host.readonly_calls, host.backup_calls, host.cc_calls, host.gate_entries
+        with self.assertRaisesRegex(recovery.RecoveryBlocked, "PREVIOUS_RECOVERY_OUTCOME_UNKNOWN"):
+            self.run_case(host)
+        self.assertEqual(calls, (host.readonly_calls, host.backup_calls, host.cc_calls, host.gate_entries))
+        self.assertEqual(recover.call_count, 1)
+        self.assertIsNone(host.marker())
+        self.assertEqual(recovery.read_attempt(root)["status"], "PREPARED")
 
     def test_backup_path_and_output_validation_blocks_recovery_write(self):
         cases = {

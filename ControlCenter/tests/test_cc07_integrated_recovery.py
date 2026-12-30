@@ -34,7 +34,7 @@ class FakeCore:
     def run(self, mode, *, robot):
         self.calls.append((mode, robot))
         self.attempt = self.after_attempt
-        if self.after_attempt is not None and self.after_attempt.get("status") == "PASS":
+        if self.after_attempt is not None and self.after_attempt.get("status") in {"PASS", "PREPARED"}:
             self.marker = None
         if self.error:
             raise self.RecoveryBlocked(self.error)
@@ -113,14 +113,19 @@ def test_unknown_after_run_blocks_repeat_without_reset(monkeypatch):
     assert core.calls == [("recover", "v20-inside")]
 
 
-def test_post_pass_stale_does_not_repeat_completed_recover(monkeypatch):
+def test_postflight_stale_blocks_every_repeated_cc_action(monkeypatch):
     core = FakeCore(error="V20_SHALLOW_FLAT_RECOVERY_LOCAL_CYCLE_STALE",
-                    after_attempt={"status": "PASS"})
+                    after_attempt={"status": "PREPARED"})
     monkeypatch.setattr(integrated, "_load", lambda: core)
-    answer = integrated.recover_before_start("v20-obv")
-    assert answer == {"decision": "REFUSED_PREFLIGHT",
-                      "code": "V20_SHALLOW_FLAT_RECOVERY_LOCAL_CYCLE_STALE"}
-    assert integrated.recover_before_start("v20-obv") is None
+    monkeypatch.setattr(admin, "admin_ready", lambda: True)
+    def forbidden(*args):
+        raise AssertionError("CC_DISPATCH_AFTER_POSTFLIGHT_REFUSAL")
+    monkeypatch.setattr(admin, "_dispatch", forbidden)
+    for action in ("start", "start", "restart", "recover"):
+        answer = admin.submit("v20-obv", action, admin.confirmation("v20-obv", action))
+        assert answer["decision"] == "RECOVERY_REQUIRED"
+        assert answer["phase"] == "FLAT_RECOVERY_PREPARED"
+    assert core.marker is None
     assert core.calls == [("recover", "v20-obv")]
 
 

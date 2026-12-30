@@ -489,7 +489,6 @@ def recover_database(root, prepared_hash, expected_history, now, robot=ROBOT):
     except BaseException:
         write_attempt(root, "UNKNOWN", expected_history, now, robot)
         raise
-    write_attempt(root, "PASS", expected_history, now, robot)
 
 
 def standard_backup(root, runner, robot=ROBOT):
@@ -581,6 +580,7 @@ def run(mode, *, robot=ROBOT, root=ROOT, runner=subprocess.run, now=lambda: date
         processes_safe(runner, robot)
         launcher_verify(root, runner, robot)
         wait_local_halted(root, runner, robot)
+        write_attempt(root, "PASS", history, now, robot)
         print(event + "=PASS_ONE_MARKER_ONLY_RUNNING_HALTED_NO_ARM_NO_RESTART", flush=True)
 
 
