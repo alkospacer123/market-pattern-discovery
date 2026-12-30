@@ -57,7 +57,7 @@ jobs:
             if (@($errors).Count -ne 0) { Write-Error ('V20_PS_PARSE_FAILED ' + $script); exit 1 }
           }
           Write-Output 'V20_08_5_POWERSHELL_PARSE=PASS_8_OF_8_NO_EXECUTION'
-      - name: CC-02 pin coherence for V20 operator updates
+      - name: CC-02 and integrated recovery pin coherence
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'
@@ -82,7 +82,13 @@ jobs:
           assert assignment(exporter, "PIN") == blob(operator), "CC02_V20_OPERATOR_PIN_DRIFT"
           assert assignment(manual, "BLOB") == blob(exporter), "CC02_EXPORTER_BLOB_DRIFT"
           assert assignment(manual, "HISTORY_BLOB") == blob(history), "CC02_HISTORY_BLOB_DRIFT"
+          adapter = "ControlCenter/cc/v20_flat_recovery.py"
+          recovery = "V20_TradingSystem_M15/V20-08/v20-08-shallow-flat-recovery.py"
+          admin = "ControlCenter/v20_admin_control.py"
+          assert assignment(adapter, "RECOVERY_BLOB") == blob(recovery), "FLAT_RECOVERY_CORE_PIN_DRIFT"
+          assert assignment(recovery, "CC_ADMIN_BLOB") == blob(admin), "FLAT_RECOVERY_CC_ADMIN_PIN_DRIFT"
           print("CC02_OPERATOR_EXPORTER_HISTORY_PIN_CHAIN=PASS")
+          print("FLAT_RECOVERY_CC_IDENTITY_CHAIN=PASS")
           '@ | python -B -
           if($LASTEXITCODE -ne 0){throw 'CC02_OPERATOR_EXPORTER_HISTORY_PIN_CHAIN_FAILED'}
       - name: SQLite snapshot via Windows PowerShell 5.1 native invocation

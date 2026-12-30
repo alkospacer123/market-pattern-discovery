@@ -1,10 +1,10 @@
-"""Verify or recover one closed Shallow OPEN_POSITION_PROTECTION_UNVERIFIED case.
+"""Verify or recover one closed OPEN_POSITION_PROTECTION_UNVERIFIED case.
 
-The tool never changes LIVE runtime, CC, Tasks, switches, orders or another robot.
-The worker remains Running/HALTED. SQLite EXCLUSIVE serializes the one-marker
-write without stopping that worker. A separate attempt receipt blocks every
-repeat after an unknown recovery outcome without adding recovery history to the
-trading database.
+One profile-driven tool serves Shallow, OBV and Inside without changing LIVE
+runtime, Tasks, switches, orders or another robot. The worker remains
+Running/HALTED. SQLite EXCLUSIVE serializes the one-marker write without
+stopping that worker. A separate attempt receipt blocks every repeat after an
+unknown recovery outcome without adding recovery history to the trading database.
 """
 from __future__ import annotations
 
@@ -32,6 +32,14 @@ SCHEMA = "v20.h1_state_store.real_intents.v1"
 MODE = "V20_PRETRADE_UNAUTHORIZED"
 ENTRY_MODE = "PRETRADE_NOT_AUTHORIZED"
 MARKER = "OPEN_POSITION_PROTECTION_UNVERIFIED"
+PROFILES = {
+    "v20-shallow": {"instance": "shallow", "strategy": "SHALLOW_PULLBACK", "markers": (MARKER,),
+                    "attempt_schema": "v20.shallow.flat_recovery_attempt.v1"},
+    "v20-obv": {"instance": "obv", "strategy": "OBV_PRESSURE", "markers": (MARKER,),
+                "attempt_schema": "v20.flat_recovery_attempt.v1"},
+    "v20-inside": {"instance": "inside", "strategy": "INSIDE_DAY_RELEASE", "markers": (MARKER,),
+                   "attempt_schema": "v20.flat_recovery_attempt.v1"},
+}
 EXPECTED_SOURCE = "dd55f201b3e9a92ce5fa3f927289f5a5ef89366d"
 TERMINAL = {"CANCELLED", "REJECTED", "CLOSED", "RECONCILED"}
 RUNTIME_BLOBS = {
@@ -41,7 +49,7 @@ RUNTIME_BLOBS = {
 }
 LAUNCHER_BLOB = "5918df5b256313c2a312d38fb389ff665fff9668"
 OPERATOR_BLOB = "06a855a449420a23c9017528e58acfa4aaaf8282"
-CC_ADMIN_BLOB = "39690f6b339bc977ac650324bb26548e49ff9ce2"
+CC_ADMIN_BLOB = "6fdd2c62f629c7ead2915958e394e47711f5caf1"
 CC_CONTROLLER_BLOB = "42d0ec6407d1b5aca4d66a65972cdc493acba5d3"
 CC_FILE_GATE_BLOB = "2be17b045b24294f79c8c9d293568a46a36d2c1f"
 H1_STATE_BLOB = "4f12e1cb61eccb0b14c1efb9ff0cdf2532a7b22b"
@@ -60,9 +68,15 @@ def require(ok, reason):
         raise RecoveryBlocked("V20_SHALLOW_FLAT_RECOVERY_" + reason)
 
 
-def paths(root):
+def profile(robot):
+    require(type(robot) is str and robot in PROFILES, "PROFILE_UNSUPPORTED")
+    return PROFILES[robot]
+
+
+def paths(root, robot=ROBOT):
     root = Path(root)
-    instance = root / "robots" / "shallow"
+    config = profile(robot)
+    instance = root / "robots" / config["instance"]
     stage = root / "pretrade-08" / "live-08"
     cc = Path(r"C:\Control Center") if root == ROOT else root / "control-center"
     cc_admin = cc / "v20-preview-d80f2446" / "v20_admin_control.py"
@@ -71,7 +85,7 @@ def paths(root):
         "log": instance / "logs" / "live-m15.jsonl",
         "switch": instance / "safety" / "stage8-trading-kill-switch.json",
         "lock": instance / "v20-instance.lock",
-        "attempt": instance / "state" / "shallow-flat-recovery-attempt.json",
+        "attempt": instance / "state" / (config["instance"] + "-flat-recovery-attempt.json"),
         "prepared": stage / "LIVE_PREPARED.json",
         "launcher": stage / "v20-08-live-launch.ps1",
         "operator": stage / "v20-08-live-operator.ps1",
@@ -98,8 +112,8 @@ def command(runner, args, *, timeout=30, allowed_exit=0, include_stderr=False):
     return output
 
 
-def installed_identity(root, runner):
-    p = paths(root)
+def installed_identity(root, runner, robot=ROBOT):
+    p = paths(root, robot)
     files = [(p["runtime"] / name, blob) for name, blob in RUNTIME_BLOBS.items()]
     files.extend(((p["launcher"], LAUNCHER_BLOB), (p["operator"], OPERATOR_BLOB),
                   (p["cc_admin"], CC_ADMIN_BLOB), (p["cc_controller"], CC_CONTROLLER_BLOB),
@@ -114,37 +128,37 @@ def installed_identity(root, runner):
         require(path.is_file() and not path.is_symlink(), "REQUIRED_PATH_INVALID")
 
 
-def prepared_scope(root):
-    path = paths(root)["prepared"]
+def prepared_scope(root, robot=ROBOT):
+    path = paths(root, robot)["prepared"]
     value = json.loads(path.read_text(encoding="utf-8"))
     require(isinstance(value, dict) and value.get("schema") == "v20.08.4.live_prepared.v1"
             and value.get("source_commit") == EXPECTED_SOURCE
             and value.get("status") == "PASS_3_OF_3_OFFLINE_PREPARED", "PREPARED_SOURCE_INVALID")
-    rows = [row for row in value.get("robots", []) if row.get("robot") == ROBOT]
+    rows = [row for row in value.get("robots", []) if row.get("robot") == robot]
     require(len(rows) == 1 and re.fullmatch(r"[0-9a-f]{64}", rows[0].get("account_sha256", "")),
             "ACCOUNT_SCOPE_INVALID")
     return rows[0]["account_sha256"]
 
 
-def switch_halted(root):
-    value = json.loads(paths(root)["switch"].read_text(encoding="utf-8-sig"))
+def switch_halted(root, robot=ROBOT):
+    value = json.loads(paths(root, robot)["switch"].read_text(encoding="utf-8-sig"))
     require(isinstance(value, dict) and value.get("state") == "HALTED", "SWITCH_NOT_HALTED")
 
 
-def launcher_verify(root, runner):
+def launcher_verify(root, runner, robot=ROBOT):
     output = command(runner, ["powershell.exe", "-NoProfile", "-NonInteractive",
-                             "-ExecutionPolicy", "Bypass", "-File", str(paths(root)["launcher"]),
-                             "-mode", "verify", "-robot", ROBOT])
-    require("v20_08_4_v20-shallow=PASS_VERIFY_NO_FINAM" in output, "LAUNCHER_VERIFY_FAILED")
+                             "-ExecutionPolicy", "Bypass", "-File", str(paths(root, robot)["launcher"]),
+                             "-mode", "verify", "-robot", robot])
+    require("v20_08_4_" + robot + "=PASS_VERIFY_NO_FINAM" in output, "LAUNCHER_VERIFY_FAILED")
 
 
-def local_halted_proof(root, runner):
+def local_halted_proof(root, runner, robot=ROBOT):
     output = command(runner, ["powershell.exe", "-NoProfile", "-NonInteractive",
-                             "-ExecutionPolicy", "Bypass", "-File", str(paths(root)["operator"]),
-                             "-mode", "check", "-robot", ROBOT], allowed_exit=1,
+                             "-ExecutionPolicy", "Bypass", "-File", str(paths(root, robot)["operator"]),
+                             "-mode", "check", "-robot", robot], allowed_exit=1,
                             include_stderr=True)
     lines = output.splitlines()
-    prefix = "v20_08_5_v20-shallow_"
+    prefix = "v20_08_5_" + robot + "_"
     expected = {
         "task": "Running", "switch": "HALTED", "cycle": "HALTED",
         "cycle_code": "HALTED_NO_NEW_ENTRIES", "healthy": "False",
@@ -161,26 +175,26 @@ def local_halted_proof(root, runner):
     require("V20_08_5_HEALTH_PARTIAL" in output, "LOCAL_EXPECTED_PARTIAL_MISSING")
 
 
-def broker_flat(root, runner):
+def broker_flat(root, runner, robot=ROBOT):
     output = command(runner, ["powershell.exe", "-NoProfile", "-NonInteractive",
-                             "-ExecutionPolicy", "Bypass", "-File", str(paths(root)["launcher"]),
-                             "-mode", "readonly", "-robot", ROBOT], timeout=90)
+                             "-ExecutionPolicy", "Bypass", "-File", str(paths(root, robot)["launcher"]),
+                             "-mode", "readonly", "-robot", robot], timeout=90)
     lines = set(output.splitlines())
-    for exact in ("v20_08_4_readonly=v20-shallow ACCOUNT_BOUND",
+    for exact in ("v20_08_4_readonly=" + robot + " ACCOUNT_BOUND",
                   "v20_08_4_positions=0", "v20_08_4_active_orders=0",
                   "v20_08_4_order_posts=zero"):
         require(exact in lines, "FINAM_NOT_FLAT_OR_ZERO_ACTIVE")
 
 
-def cc_recovery_clear(root=ROOT):
-    p = paths(root)
+def cc_recovery_clear(root=ROOT, robot=ROBOT):
+    p = paths(root, robot)
     for key in ("cc_private", "cc_requests"):
         require(p[key].is_dir() and not p[key].is_symlink(), "CC_JOURNAL_PATH_INVALID")
     path = p["cc_admin"]
     spec = importlib.util.spec_from_file_location("v20_cc07_readonly_status", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    status = module.recovery_status(ROBOT)
+    status = module.recovery_status(robot)
     require(isinstance(status, dict) and status.get("decision") == "RECOVERY_CLEAR",
             "CC_COMMAND_ACTIVE_OR_UNKNOWN")
 
@@ -231,13 +245,13 @@ def cc_operation_gates(root=ROOT):
             yield
 
 
-def processes_safe(runner):
+def processes_safe(runner, robot=ROBOT):
     python = str(ROOT / ".venv-raw" / "scripts" / "python.exe")
-    launcher = str(paths(ROOT)["launcher"])
+    launcher = str(paths(ROOT, robot)["launcher"])
     worker_args = ('-noprofile -noninteractive -executionpolicy bypass -file "' + launcher
-                   + '" -mode run -robot ' + ROBOT)
+                   + '" -mode run -robot ' + robot)
     python_args = ("-B -m V20_TradingSystem_M15.v20_runtime.finam_live --root "
-                   + str(ROOT) + " --robot " + ROBOT
+                   + str(ROOT) + " --robot " + robot
                    + " --source-commit " + EXPECTED_SOURCE)
     worker_pattern = "^(?:(?:\"(?:[^\"]*\\\\)?powershell\\.exe\")|(?:[^\\s\"]*\\\\)?powershell\\.exe)\\s+" + re.escape(worker_args) + "$"
     script = (
@@ -252,7 +266,7 @@ def processes_safe(runner):
         "$others=@(Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" |Where-Object {"
         "$_.ProcessId -ne $PID -and $workerIds -notcontains $_.ProcessId -and $_.CommandLine -and"
         "$_.CommandLine -match '(?i)(cc07-v20-operator|v20-08-live-operator|v20-08-live-launch)\\.ps1' -and"
-        "$_.CommandLine -match '(?i)-robot\\s+[\"'']?(" + ROBOT + "|all)\\b'});"
+        "$_.CommandLine -match '(?i)-robot\\s+[\"'']?(" + robot + "|all)\\b'});"
         "[pscustomobject]@{launchers=$parents.Count;workers=$pythonWorker;operators=$others.Count}|ConvertTo-Json -Compress"
     )
     output = command(runner, ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script])
@@ -287,13 +301,13 @@ def validate_schema(conn):
         raise RecoveryBlocked("V20_SHALLOW_FLAT_RECOVERY_DATABASE_SCHEMA_INVALID") from exc
 
 
-def inspect_state(conn, prepared_hash, expected_markers=(MARKER,)):
+def inspect_state(conn, prepared_hash, expected_markers=(MARKER,), robot=ROBOT):
     require(conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)],
             "DATABASE_INTEGRITY_INVALID")
     validate_schema(conn)
     state = {key: json.loads(value) for key, value in conn.execute("SELECT key,value FROM state")}
     identity = state.get("database_identity")
-    require(identity == {"schema_id": SCHEMA, "robot_id": ROBOT, "strategy": STRATEGY,
+    require(identity == {"schema_id": SCHEMA, "robot_id": robot, "strategy": profile(robot)["strategy"],
                          "account_sha256": prepared_hash, "mode": MODE}, "IDENTITY_OR_SCOPE_INVALID")
     marker = state.get("execution_halt")
     require(marker in expected_markers, "DURABLE_HALT_NOT_EXPECTED")
@@ -318,7 +332,7 @@ def inspect_state(conn, prepared_hash, expected_markers=(MARKER,)):
                 require(status in TERMINAL, "CHILD_INTENT_STATUS_UNRESOLVED")
             continue
         require(payload.get("account_sha256") == prepared_hash
-                and payload.get("robot_id") == ROBOT and payload.get("mode") == ENTRY_MODE
+                and payload.get("robot_id") == robot and payload.get("mode") == ENTRY_MODE
                 and status in {"RECONCILED", "CANCELLED", "REJECTED", "CLOSED", "ACK"}, "ENTRY_STATE_INVALID")
         cleanup = state.get("flat_cleanup:" + key)
         require(isinstance(cleanup, dict) and cleanup.get("account_sha256") == prepared_hash
@@ -407,32 +421,42 @@ def inspect_state(conn, prepared_hash, expected_markers=(MARKER,)):
     return history_digest(conn), marker
 
 
-def verify_database(path, prepared_hash, expected_markers=(MARKER,)):
+def verify_database(path, prepared_hash, expected_markers=(MARKER,), robot=ROBOT):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("PRAGMA query_only=ON")
-        return inspect_state(conn, prepared_hash, expected_markers)
+        return inspect_state(conn, prepared_hash, expected_markers, robot)
 
 
-def read_attempt(root):
-    path = paths(root)["attempt"]
+def durable_marker(root, robot=ROBOT):
+    with closing(sqlite3.connect(paths(root, robot)["db"].as_uri() + "?mode=ro", uri=True)) as conn:
+        conn.execute("PRAGMA query_only=ON")
+        row = conn.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
+    require(row is not None, "DURABLE_HALT_NOT_EXPECTED")
+    marker = json.loads(row[0])
+    require(marker is None or type(marker) is str, "DURABLE_HALT_NOT_EXPECTED")
+    return marker
+
+
+def read_attempt(root, robot=ROBOT):
+    path = paths(root, robot)["attempt"]
     if not path.exists():
         return None
     require(path.is_file() and not path.is_symlink(), "ATTEMPT_PATH_INVALID")
     value = json.loads(path.read_text(encoding="utf-8"))
-    require(isinstance(value, dict) and value.get("schema") == "v20.shallow.flat_recovery_attempt.v1"
-            and value.get("robot") == ROBOT and value.get("status") in ATTEMPT_STATUSES
+    require(isinstance(value, dict) and value.get("schema") == profile(robot)["attempt_schema"]
+            and value.get("robot") == robot and value.get("status") in ATTEMPT_STATUSES
             and re.fullmatch(r"[0-9a-f]{64}", value.get("history_digest", "")) is not None,
             "ATTEMPT_INVALID")
     return value
 
 
-def write_attempt(root, status, history, now):
+def write_attempt(root, status, history, now, robot=ROBOT):
     require(status in ATTEMPT_STATUSES and re.fullmatch(r"[0-9a-f]{64}", history) is not None,
             "ATTEMPT_WRITE_INVALID")
-    path = paths(root)["attempt"]
+    path = paths(root, robot)["attempt"]
     temporary = path.with_suffix(".tmp")
     require(not temporary.exists(), "ATTEMPT_TEMP_EXISTS")
-    value = {"schema": "v20.shallow.flat_recovery_attempt.v1", "robot": ROBOT,
+    value = {"schema": profile(robot)["attempt_schema"], "robot": robot,
              "status": status, "history_digest": history, "updated_at": now().isoformat()}
     with temporary.open("x", encoding="utf-8") as stream:
         stream.write(json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n")
@@ -441,39 +465,39 @@ def write_attempt(root, status, history, now):
     os.replace(temporary, path)
 
 
-def recover_database(root, prepared_hash, expected_history, now):
-    write_attempt(root, "PREPARED", expected_history, now)
+def recover_database(root, prepared_hash, expected_history, now, robot=ROBOT):
+    write_attempt(root, "PREPARED", expected_history, now, robot)
     try:
-        with closing(sqlite3.connect(paths(root)["db"].as_uri() + "?mode=rw", uri=True, timeout=12)) as conn:
+        with closing(sqlite3.connect(paths(root, robot)["db"].as_uri() + "?mode=rw", uri=True, timeout=12)) as conn:
             try:
                 conn.execute("BEGIN EXCLUSIVE")
-                before, marker = inspect_state(conn, prepared_hash)
-                require(marker == MARKER and before == expected_history, "HISTORY_CHANGED_BEFORE_WRITE")
+                before, marker = inspect_state(conn, prepared_hash, profile(robot)["markers"], robot)
+                require(marker in profile(robot)["markers"] and before == expected_history,
+                        "HISTORY_CHANGED_BEFORE_WRITE")
                 changed = conn.execute(
                     "UPDATE state SET value=? WHERE key='execution_halt' AND value=?",
-                    (json.dumps(None), json.dumps(MARKER)))
+                    (json.dumps(None), json.dumps(marker)))
                 require(changed.rowcount == 1, "MARKER_CHANGED_DURING_RECOVERY")
-                after, marker = inspect_state(conn, prepared_hash, (None,))
+                after, marker = inspect_state(conn, prepared_hash, (None,), robot)
                 require(marker is None and after == before, "HISTORY_CHANGED_BY_RECOVERY")
                 conn.commit()
             except BaseException:
                 conn.rollback()
                 raise
-        after, marker = verify_database(paths(root)["db"], prepared_hash, (None,))
+        after, marker = verify_database(paths(root, robot)["db"], prepared_hash, (None,), robot)
         require(marker is None and after == expected_history, "READBACK_HISTORY_MISMATCH")
     except BaseException:
-        write_attempt(root, "UNKNOWN", expected_history, now)
+        write_attempt(root, "UNKNOWN", expected_history, now, robot)
         raise
-    write_attempt(root, "PASS", expected_history, now)
 
 
-def standard_backup(root, runner):
+def standard_backup(root, runner, robot=ROBOT):
     output = command(runner, ["powershell.exe", "-NoProfile", "-NonInteractive",
-                             "-ExecutionPolicy", "Bypass", "-File", str(paths(root)["operator"]),
-                             "-mode", "backup", "-robot", ROBOT], timeout=90)
+                             "-ExecutionPolicy", "Bypass", "-File", str(paths(root, robot)["operator"]),
+                             "-mode", "backup", "-robot", robot], timeout=90)
     lines = output.splitlines()
     markers = [line for line in lines if line.startswith("v20_08_5_backup=PASS path=")]
-    require(lines.count("v20_08_5_v20-shallow_backup=PASS") == 1 and len(markers) == 1,
+    require(lines.count("v20_08_5_" + robot + "_backup=PASS") == 1 and len(markers) == 1,
             "BACKUP_FAILED")
     directory = Path(markers[0].split("=", 2)[2].removeprefix("path="))
     require(directory.is_absolute() and directory.is_dir() and not directory.is_symlink(),
@@ -481,26 +505,27 @@ def standard_backup(root, runner):
     resolved = directory.resolve()
     require(resolved.parent == (Path(root) / "backup-08").resolve()
             and resolved.name.startswith("v20-live-"), "BACKUP_PATH_INVALID")
-    backup = resolved / (ROBOT + ".sqlite3")
+    backup = resolved / (robot + ".sqlite3")
     require(backup.is_file() and not backup.is_symlink(), "BACKUP_PATH_INVALID")
     return backup
 
 
-def prewrite_guard(root, runner, cc_check, prepared_hash, expected_history, backup):
-    switch_halted(root)
+def prewrite_guard(root, runner, cc_check, prepared_hash, expected_history, backup, robot=ROBOT):
+    switch_halted(root, robot)
     cc_check()
-    processes_safe(runner)
-    broker_flat(root, runner)
-    current_history, _ = verify_database(paths(root)["db"], prepared_hash, (MARKER,))
+    processes_safe(runner, robot)
+    broker_flat(root, runner, robot)
+    current_history, _ = verify_database(paths(root, robot)["db"], prepared_hash,
+                                        profile(robot)["markers"], robot)
     require(current_history == expected_history, "HISTORY_CHANGED_DURING_BACKUP")
-    backup_history, _ = verify_database(backup, prepared_hash, (MARKER,))
+    backup_history, _ = verify_database(backup, prepared_hash, profile(robot)["markers"], robot)
     require(backup_history == expected_history, "BACKUP_HISTORY_MISMATCH")
 
 
-def wait_local_halted(root, runner):
+def wait_local_halted(root, runner, robot=ROBOT):
     for attempt in range(20):
         try:
-            local_halted_proof(root, runner)
+            local_halted_proof(root, runner, robot)
             return
         except RecoveryBlocked as exc:
             if str(exc) != "V20_SHALLOW_FLAT_RECOVERY_LOCAL_CYCLE_STALE" or attempt == 19:
@@ -508,58 +533,64 @@ def wait_local_halted(root, runner):
             time.sleep(5)
 
 
-def full_preflight(root, runner, cc_check, expected_markers):
-    installed_identity(root, runner)
-    scope = prepared_scope(root)
-    switch_halted(root)
+def full_preflight(root, runner, cc_check, expected_markers, robot=ROBOT):
+    installed_identity(root, runner, robot)
+    scope = prepared_scope(root, robot)
+    switch_halted(root, robot)
     cc_check()
-    processes_safe(runner)
-    launcher_verify(root, runner)
-    local_halted_proof(root, runner)
-    broker_flat(root, runner)
-    return verify_database(paths(root)["db"], scope, expected_markers)
+    processes_safe(runner, robot)
+    launcher_verify(root, runner, robot)
+    local_halted_proof(root, runner, robot)
+    broker_flat(root, runner, robot)
+    return verify_database(paths(root, robot)["db"], scope, expected_markers, robot)
 
 
-def run(mode, *, root=ROOT, runner=subprocess.run, now=lambda: datetime.now(timezone.utc),
-        cc_check=cc_recovery_clear, cc_gate=cc_operation_gates):
+def run(mode, *, robot=ROBOT, root=ROOT, runner=subprocess.run, now=lambda: datetime.now(timezone.utc),
+        cc_check=None, cc_gate=cc_operation_gates):
     require(mode in {"verify", "recover"}, "MODE_INVALID")
+    config = profile(robot)
+    if cc_check is None:
+        cc_check = lambda: cc_recovery_clear(root, robot)
     require(os.name == "nt" and os.environ.get("COMPUTERNAME", "").upper() == HOST,
             "WRONG_HOST")
     require(Path(root).name.casefold() == "v20lab" and Path(root).is_absolute(), "ROOT_INVALID")
-    attempt = read_attempt(root)
+    attempt = read_attempt(root, robot)
     require(attempt is None or attempt.get("status") not in BLOCKING_ATTEMPTS,
             "PREVIOUS_RECOVERY_OUTCOME_UNKNOWN")
+    event = "v20_" + config["instance"] + "_flat_recovery"
     with cc_gate(root):
-        history, marker = full_preflight(root, runner, cc_check, (MARKER, None))
+        history, marker = full_preflight(root, runner, cc_check, config["markers"] + (None,), robot)
         if mode == "verify":
-            print("v20_shallow_flat_recovery_verify=PASS_READONLY_NO_STATE_CHANGES", flush=True)
-            print("v20_shallow_flat_recovery_marker_present=" + str(marker is not None), flush=True)
+            print(event + "_verify=PASS_READONLY_NO_STATE_CHANGES", flush=True)
+            print(event + "_marker_present=" + str(marker is not None), flush=True)
             return
         if marker is None:
             require(attempt is None or attempt.get("status") == "PASS", "CLEARED_WITHOUT_KNOWN_RECOVERY")
-            print("v20_shallow_flat_recovery=PASS_ALREADY_CLEAR_NO_OP_NO_ARM", flush=True)
+            print(event + "=PASS_ALREADY_CLEAR_NO_OP_NO_ARM", flush=True)
             return
         require(attempt is None or attempt.get("status") != "PASS",
                 "RECOVERY_ALREADY_APPLIED_MARKER_RETURNED")
-        scope = prepared_scope(root)
-        backup = standard_backup(root, runner)
-        prewrite_guard(root, runner, cc_check, scope, history, backup)
-        recover_database(root, scope, history, now)
-        installed_identity(root, runner)
-        switch_halted(root)
+        scope = prepared_scope(root, robot)
+        backup = standard_backup(root, runner, robot)
+        prewrite_guard(root, runner, cc_check, scope, history, backup, robot)
+        recover_database(root, scope, history, now, robot)
+        installed_identity(root, runner, robot)
+        switch_halted(root, robot)
         cc_check()
-        processes_safe(runner)
-        launcher_verify(root, runner)
-        wait_local_halted(root, runner)
-        print("v20_shallow_flat_recovery=PASS_ONE_MARKER_ONLY_RUNNING_HALTED_NO_ARM_NO_RESTART", flush=True)
+        processes_safe(runner, robot)
+        launcher_verify(root, runner, robot)
+        wait_local_halted(root, runner, robot)
+        write_attempt(root, "PASS", history, now, robot)
+        print(event + "=PASS_ONE_MARKER_ONLY_RUNNING_HALTED_NO_ARM_NO_RESTART", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("verify", "recover"), default="verify")
+    parser.add_argument("--robot", choices=tuple(PROFILES), default=ROBOT)
     args = parser.parse_args()
     try:
-        run(args.mode)
+        run(args.mode, robot=args.robot)
     except (RecoveryBlocked, OSError, sqlite3.Error, ValueError, TypeError) as exc:
         if isinstance(exc, RecoveryBlocked):
             print(str(exc), flush=True)

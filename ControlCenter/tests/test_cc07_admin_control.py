@@ -13,6 +13,7 @@ REAL_SET_RELEASE_OWNER = admin._set_release_owner
 @pytest.fixture(autouse=True)
 def unit_release_owner(monkeypatch):
     monkeypatch.setattr(admin, "_set_release_owner", lambda path: None)
+    monkeypatch.setattr(admin, "recover_before_start", lambda robot, allow_recovery=True: None)
 
 
 def test_intel_only_and_stock_operator_pin():

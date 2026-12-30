@@ -6,6 +6,9 @@
 
 **Protect3.** [PG10.8](V20-08/pg10-8-protect3-reset.patch) расширяет окно переноса до 07:30–23:15 МСК включительно на границах M15. Окно входов прежнее. При подтверждённом полном выходе по исходному SL или TP восстановление доступно через штатный Сброс. Старт отдельно. Эти сценарии проверены на копии. Фактическое срабатывание после установки на Intel пока не подтверждено.
 
+**30.12.2026 · Профильное FLAT recovery.** Существующее ядро `OPEN_POSITION_PROTECTION_UNVERIFIED` успешно применено к Shallow после CC СБРОСА: один recover с backup/history/EXCLUSIVE/read-back/attempt PASS, затем один СТАРТ; получены Running/ARMED, свежие PASS и FINAM FLAT/0. Это единственный LIVE-proven профиль данного ядра.
+В подготавливаемом SOURCE изменении то же ядро без копирования SQL/gates получает профили Shallow, OBV и Inside и вызывается адаптером CC перед обычным СТАРТОМ только при поддерживаемом marker. Обычный СБРОС не изменяется. READONLY-инвентарь OBV/Inside подтвердил общие PG10.8 identities, integrity/schema и account scope; оба текущих marker были `null`. Их recovery happy paths проверяются только на synthetic fixtures; LIVE recovery OBV/Inside не выполнялся и не заявляется PASS. Другие markers остаются unsupported, PREPARED/UNKNOWN запрещают повтор. PASS записывается только после полного postflight; его отказ сохраняет PREPARED и блокирует повторный СТАРТ.
+
 ## Действующая конфигурация
 
 - **Торговый контракт** — [R088, §3](V20-08/LIVE_RELEASE_R088_20261120_RU.md). Shallow, OBV и Inside работают с отдельными счетами FINAM. Сигналы, N4, M15, Market NEXT_OPEN, риск и защита заморожены. Модель 60/30/45, TP6, Protect3, HOLD5, EXT2 OFF. Текущие остатки из модели не выводить.
