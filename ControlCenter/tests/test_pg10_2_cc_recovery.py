@@ -19,6 +19,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(admin, "RELEASE", release)
     monkeypatch.setattr(admin, "_set_release_owner", lambda path: None)
     monkeypatch.setattr(admin, "admin_ready", lambda: True)
+    monkeypatch.setattr(admin, "recover_before_start", lambda robot, allow_recovery=True: None)
     monkeypatch.setattr(admin, "_actor_sid", lambda: "S-1-5-21-1-2-3-4")
     monkeypatch.setattr(admin.secrets, "token_hex", lambda n: ID)
     return admin._approval_path(ID)

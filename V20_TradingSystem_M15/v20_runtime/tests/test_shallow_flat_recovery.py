@@ -25,9 +25,10 @@ SPEC.loader.exec_module(recovery)
 
 
 class FakeHost:
-    def __init__(self, root, hashes):
+    def __init__(self, root, hashes, robot=recovery.ROBOT):
         self.root = root
         self.hashes = hashes
+        self.robot = robot
         self.now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
         self.events = []
         self.readonly_calls = self.backup_calls = self.cc_calls = 0
@@ -57,7 +58,7 @@ class FakeHost:
         return SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
 
     def marker(self):
-        with closing(sqlite3.connect(recovery.paths(self.root)["db"])) as db:
+        with closing(sqlite3.connect(recovery.paths(self.root, self.robot)["db"])) as db:
             row = db.execute("SELECT value FROM state WHERE key='execution_halt'").fetchone()
             return json.loads(row[0])
 
@@ -95,13 +96,13 @@ class FakeHost:
         if args[0] == "powershell.exe" and "-mode" in args:
             mode = args[args.index("-mode") + 1]
             if mode == "verify":
-                return self.result("v20_08_4_v20-shallow=PASS_VERIFY_NO_FINAM\n")
+                return self.result("v20_08_4_" + self.robot + "=PASS_VERIFY_NO_FINAM\n")
             if mode == "readonly":
                 self.readonly_calls += 1
                 if self.fail_readonly or (self.fail_second_readonly and self.readonly_calls == 2):
                     return self.result(code=1)
                 return self.result(
-                    "v20_08_4_readonly=v20-shallow ACCOUNT_BOUND\n"
+                    "v20_08_4_readonly=" + self.robot + " ACCOUNT_BOUND\n"
                     f"v20_08_4_positions={self.flat_positions}\n"
                     f"v20_08_4_active_orders={self.flat_active}\n"
                     "v20_08_4_order_posts=zero\n")
@@ -110,14 +111,14 @@ class FakeHost:
                 self.events.append("backup")
                 if self.fail_backup:
                     return self.result(code=1)
-                source = recovery.paths(self.root)["db"]
+                source = recovery.paths(self.root, self.robot)["db"]
                 directory = self.root / "backup-08" / "v20-live-synthetic"
                 if self.backup_path_kind == "outside":
                     directory = self.root / "backup-outside" / "v20-live-synthetic"
                 elif self.backup_path_kind == "wrong_name":
                     directory = self.root / "backup-08" / "other-synthetic"
                 directory.mkdir(parents=True)
-                self.backup_path = directory / "v20-shallow.sqlite3"
+                self.backup_path = directory / (self.robot + ".sqlite3")
                 if self.backup_path_kind != "missing":
                     with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
                         with closing(sqlite3.connect(self.backup_path)) as dst:
@@ -145,15 +146,16 @@ class FakeHost:
                 if self.stale_after_backup:
                     self.age_seconds = 61
                 marker = "v20_08_5_backup=PASS path=" + str(directory) + "\n"
-                output = "v20_08_5_v20-shallow_backup=PASS\n" + marker
+                output = "v20_08_5_" + self.robot + "_backup=PASS\n" + marker
                 if self.backup_path_kind == "duplicate":
                     output += marker
                 elif self.backup_path_kind == "malformed":
-                    output = "v20_08_5_v20-shallow_backup=PASS\nv20_08_5_backup=PASS path-without-separator\n"
+                    output = ("v20_08_5_" + self.robot + "_backup=PASS\n"
+                              "v20_08_5_backup=PASS path-without-separator\n")
                 return self.result(output)
             if mode == "check":
                 self.check_calls += 1
-                prefix = "v20_08_5_v20-shallow_"
+                prefix = "v20_08_5_" + self.robot + "_"
                 code = "HALTED_NO_NEW_ENTRIES"
                 stdout = (prefix + "task=Running\n" + prefix + "switch=HALTED\n"
                           + prefix + "cycle=HALTED\n" + prefix + "cycle_code=" + code + "\n"
@@ -165,11 +167,11 @@ class FakeHost:
 
 
 class ShallowFlatRecoveryTests(unittest.TestCase):
-    def case(self):
-        temporary = TemporaryDirectory(prefix="v20-shallow-flat-recovery-test-")
+    def case(self, robot=recovery.ROBOT):
+        temporary = TemporaryDirectory(prefix="v20-flat-recovery-test-")
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name) / "v20lab"
-        p = recovery.paths(root)
+        p = recovery.paths(root, robot)
         hashes = {}
         for path, content in (
             (p["runtime"] / "finam_live.py", b"live"),
@@ -191,10 +193,10 @@ class ShallowFlatRecoveryTests(unittest.TestCase):
         p["prepared"].write_text(json.dumps({
             "schema": "v20.08.4.live_prepared.v1", "source_commit": recovery.EXPECTED_SOURCE,
             "status": "PASS_3_OF_3_OFFLINE_PREPARED",
-            "robots": [{"robot": recovery.ROBOT, "account_sha256": account}],
+            "robots": [{"robot": robot, "account_sha256": account}],
         }), encoding="utf-8")
-        p["log"].write_text(json.dumps({"robot": recovery.ROBOT, "state": "HALTED_NO_NEW_ENTRIES",
-                                        "utc": FakeHost(root, hashes).now.isoformat()}) + "\n",
+        p["log"].write_text(json.dumps({"robot": robot, "state": "HALTED_NO_NEW_ENTRIES",
+                                        "utc": FakeHost(root, hashes, robot).now.isoformat()}) + "\n",
                             encoding="utf-8")
         p["db"].parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(p["db"])) as db:
@@ -205,8 +207,8 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
 """)
             def state(key, value):
                 db.execute("INSERT INTO state VALUES(?,?)", (key, json.dumps(value)))
-            state("database_identity", {"schema_id": recovery.SCHEMA, "robot_id": recovery.ROBOT,
-                                        "strategy": recovery.STRATEGY, "account_sha256": account,
+            state("database_identity", {"schema_id": recovery.SCHEMA, "robot_id": robot,
+                                        "strategy": recovery.profile(robot)["strategy"], "account_sha256": account,
                                         "mode": recovery.MODE})
             state("execution_halt", recovery.MARKER)
             state("risk_reservations", {})
@@ -215,7 +217,7 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                 ("synthetic-old", "2026-12-01 08:00:00", "BROKER_FLAT_NO_ACTIVE_STOP"),
                 ("synthetic-latest", "2026-12-29 07:31:23", "STOP_EXECUTED_FINAM_FLAT"),
             ):
-                payload = {"kind": "ENTRY", "robot_id": recovery.ROBOT, "account_sha256": account,
+                payload = {"kind": "ENTRY", "robot_id": robot, "account_sha256": account,
                            "mode": recovery.ENTRY_MODE, "symbol": "IMOEXF", "finam_symbol": "IMOEXF@RTSX",
                            "direction": "SHORT", "quantity": 2, "entry_at": "2026-12-29T10:30:00"}
                 db.execute("INSERT INTO intents VALUES(?,?,?,?,?)",
@@ -243,7 +245,7 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                        ("fill-latest", "entry-synthetic-latest", "trade-latest", "2", "2333.5", "",
                         fill["timestamp"], json.dumps(fill)))
             db.commit()
-        host = FakeHost(root, hashes)
+        host = FakeHost(root, hashes, robot)
         host.runtime_blobs = {name: hashes[p["runtime"] / name] for name in recovery.RUNTIME_BLOBS}
         host.launcher_blob = hashes[p["launcher"]]
         host.operator_blob = hashes[p["operator"]]
@@ -260,7 +262,7 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                 LAUNCHER_BLOB=host.launcher_blob, OPERATOR_BLOB=host.operator_blob,
                 CC_ADMIN_BLOB=host.cc_admin_blob, CC_CONTROLLER_BLOB=host.cc_controller_blob,
                 CC_FILE_GATE_BLOB=host.cc_file_gate_blob, H1_STATE_BLOB=host.h1_state_blob):
-            return recovery.run(mode, root=host.root, runner=host, now=lambda: host.now,
+            return recovery.run(mode, robot=host.robot, root=host.root, runner=host, now=lambda: host.now,
                                 cc_check=host.check_cc, cc_gate=host.operation_gate)
 
     def test_verify_has_no_writes_and_recover_preserves_history(self):
@@ -376,6 +378,21 @@ CREATE TABLE fills(fill_id TEXT PRIMARY KEY,broker_order_id TEXT NOT NULL,trade_
                     "armed_after_backup", "cc_active_after_backup", "unsafe_processes_after_backup",
                 } else 2
                 self.assertEqual(host.readonly_calls, expected_readonly)
+
+    def test_all_profiles_share_full_backup_recover_readback(self):
+        for robot in recovery.PROFILES:
+            with self.subTest(robot=robot):
+                root, host = self.case(robot)
+                path = recovery.paths(root, robot)["db"]
+                before = recovery.verify_database(path, "a" * 64, robot=robot)[0]
+                with patch.object(recovery, "full_preflight", wraps=recovery.full_preflight) as preflight:
+                    self.run_case(host)
+                self.assertEqual(preflight.call_count, 1)
+                self.assertIsNone(host.marker())
+                self.assertEqual(host.backup_calls, 1)
+                self.assertEqual(host.backup_path.name, robot + ".sqlite3")
+                self.assertEqual(recovery.read_attempt(root, robot)["status"], "PASS")
+                self.assertEqual(recovery.verify_database(path, "a" * 64, (None,), robot)[0], before)
 
     def test_already_clear_without_attempt_is_noop(self):
         root, host = self.case()

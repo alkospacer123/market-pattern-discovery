@@ -228,7 +228,10 @@ def controls():
     prefix = LABELS[robot.upper().replace("-", "_")] + " · " + ACTIONS[action] + " — "
     decision = answer["decision"]
     code = answer.get("code", "")
-    if answer.get("phase") == "P3_REVIEW":
+    if str(answer.get("phase", "")).startswith("FLAT_RECOVERY_"):
+        st.error(prefix + "результат recovery неизвестен. Не повторяйте СТАРТ или СБРОС. "
+                 "Требуется независимая сверка attempt receipt, marker и истории.")
+    elif answer.get("phase") == "P3_REVIEW":
         st.error(prefix + "исход СБРОСА Protect3 неизвестен. Не повторяйте команду. "
                  "Сверьте задачу, переключатель, журнал и защиту в FINAM.")
     elif decision == "EXECUTED" and answer.get("protect3"):

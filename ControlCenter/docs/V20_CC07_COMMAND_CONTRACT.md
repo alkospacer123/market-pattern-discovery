@@ -24,6 +24,8 @@ CC-10 не менял операции CC-07. Для реального дейс
 
 СТАРТ из Ready или после распознанного отказа использует отдельное подтверждение FLAT и штатный допуск V20. Для обычной паузы работающего процесса сохранена штатная проверка V20 без дополнительного требования пустого счёта от CC. Обычный СБРОС не стирает `execution_halt`, позиции, заявки, защиту и журнал. Отказ торгового ядра требует разбора в V20.
 
+При точном поддерживаемом `execution_halt=OPEN_POSITION_PROTECTION_UNVERIFIED` admin adapter до создания START request вызывает единое профильное V20 recovery. Оно само выполняет CC/process/preflight, FINAM FLAT/0, backup, history digest, EXCLUSIVE transaction и read-back; CC не дублирует SQL. После PASS продолжается один обычный СТАРТ. Без marker recovery не вызывается. Другой marker отклоняет СТАРТ, а PREPARED/UNKNOWN запрещает повторный recover и требует независимой сверки без автоматического СБРОСА. Shallow LIVE-proven; для OBV/Inside этот путь ограничен synthetic evidence до отдельной фактической проверки.
+
 ## СБРОС при неопределённой замене Protect3
 
 Ветка Protect3 установлена в составе [PG10.8](https://github.com/alkospacer123/market-pattern-discovery/pull/700). [Приёмка на Intel](https://github.com/alkospacer123/market-pattern-discovery/pull/701) подтвердила обновление панели. Восстановление после SL и TP проверено на копии. Первое применение на Intel пока не зафиксировано.

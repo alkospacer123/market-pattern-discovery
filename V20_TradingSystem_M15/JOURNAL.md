@@ -423,3 +423,22 @@ Kimi Code, docs-only; база `30370e26d761e88dfc515fd244f01eb0fe5ff30b`. В [V
 
 - PR #714: `wait_local_halted` теперь выполняет не более 20 READONLY operator checks после recover, с 19 паузами по 5 секунд (суммарно 95 секунд ожидания). Первый свежий HALTED завершает ожидание немедленно; persistent stale отклоняется `LOCAL_CYCLE_STALE`, recover не повторяется.
 - Regressions закрепляют точные call/sleep counts, интервал 5 секунд и суммарный лимит 95 секунд. Recovery suite **22/22 PASS**, PG10.3 **5/5 PASS** на synthetic offline fixtures. Остальная recovery-оркестрация не изменена; LIVE-операции и Merge не выполнялись.
+
+
+### 30.12.2026 · Профильное FLAT recovery и CC START integration SOURCE candidate
+
+- MAIN `16c3809db08bfac9929a1da4259247050ea057b3`: существующее ядро Shallow переведено на компактные профили Shallow/OBV/Inside без копирования preflight, SQL или transaction logic. Сохранены один полный preflight, per-robot backup, FINAM FLAT/0, history digest, EXCLUSIVE update только `execution_halt`, read-back и per-robot attempt. CC START вызывает ядро через один adapter после СБРОСА/reconcile; marker `null` остаётся no-op, unsupported markers и PREPARED/UNKNOWN отклоняются без повторов.
+- Shallow LIVE proof от 30.12 сохранён. Один READONLY-инвентарь OBV/Inside подтвердил общие PG10.8 installed identities, `integrity/schema=PASS`, account scope и `execution_halt=null`; стратегии `OBV_PRESSURE`/`INSIDE_DAY_RELEASE` соответствуют identities. LIVE recover на OBV/Inside не выполнялся, их evidence ограничен общим SOURCE и synthetic fixtures.
+- Recovery **23/23 PASS**, включая полный backup/recover/read-back для каждого профиля; PG10.3 **5/5 PASS**. CC targeted recovery/integration/UI **88/88 PASS**. Fresh-context review и exact-head CI фиксируются в Draft PR. Merge, установка, LIVE recover, СБРОС, СТАРТ и ARM в этой задаче не выполнялись.
+
+
+### 30.12.2026 · Unified recovery review remediation
+
+- Fresh review выявил и закрыл четыре блокера: PREPARED/UNKNOWN теперь блокируют legacy restart/recover без автоматического recover; admin adapter использует lazy import для isolated/installer loading; CC sparse checkout содержит core; package manifest включает adapter/core и canonical OLD/NEW identities. Installer разрешает OLD absence только новым optional paths и сохраняет code-only rollback/history.
+- Финальные offline checks: recovery **23/23**, PG10.3 **5/5**, PG10.2 **8/8**, CC focused **139/139**. Package **32 files**, deterministic SHA256 `036d354bfbb1ff7d22fc4a582ede0aa05cef6054a35449172b4ab6ca1edbaf76`. Это SOURCE/offline evidence; install/LIVE OBV/Inside и Merge не выполнялись. Exact-head CI указывается в Draft PR.
+
+
+### 30.12.2026 · Unified recovery final acceptance addendum
+
+- Добавлена полная `previous_complete_files` карта PG10.8 с null только для новых adapter/core. Native regression подтвердил exact previous OLD → install NEW → rollback/recover к исходным bytes. Повторный fresh-context COC review итогового diff — **PASS**; все пять накопленных findings закрыты.
+- Финальный package: **32 files**, SHA256 `fcf551d6bf69257cf22968d6590a71d2b42abded151331bf138550726ea970dc`; PG10.2 **8/8 PASS**. Остальные результаты: recovery **23/23**, PG10.3 **5/5**, CC focused **139/139**. Exact-head CI публикуется в PR; Merge/install/LIVE не выполнялись.

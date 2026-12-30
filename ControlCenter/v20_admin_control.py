@@ -40,6 +40,11 @@ RECOVER_PREFLIGHT_CODES = (
 )
 
 
+def recover_before_start(robot, allow_recovery=True):
+    from cc.v20_flat_recovery import recover_before_start as integrated
+    return integrated(robot, allow_recovery=allow_recovery)
+
+
 def confirmation(robot, action):
     if robot not in ROBOTS or action not in ACTIONS:
         raise ValueError("CC07_ACTION_INVALID")
@@ -350,6 +355,10 @@ def submit(robot, action, typed):
         return {"decision": "REFUSED_CONFIRMATION"}
     if not admin_ready():
         return {"decision": "REFUSED_ADMIN_OPERATOR_NOT_READY"}
+    if action in {"start", "restart", "recover"}:
+        recovery = recover_before_start(robot, allow_recovery=action == "start")
+        if recovery is not None:
+            return recovery
     from cc.v20_file_gate import file_gate
     try:
         # Cover the interval before the child takes the controller mutex as well.

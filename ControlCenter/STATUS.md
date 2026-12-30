@@ -6,6 +6,8 @@
 
 [Штатный СБРОС](docs/V20_CC07_COMMAND_CONTRACT.md#сброс-при-неопределённой-замене-protect3) сохраняет обычный сценарий. При неопределённом исходе отмены Protect3 проверку полного выхода по исходному SL или TP выполняет V20. Для новых входов нужен отдельный СТАРТ. Восстановление Protect3 проверено на копии. На Intel его срабатывание пока не подтверждено.
 
+**30.12.2026 · SOURCE candidate единого FLAT recovery.** Один admin adapter для Shallow/OBV/Inside вызывает существующее профильное V20-ядро перед СТАРТОМ при `OPEN_POSITION_PROTECTION_UNVERIFIED`; SQL, FINAM и history gates остаются только в ядре. При отсутствии marker прежний СТАРТ сохраняется, СБРОС recovery не вызывает. Shallow уже имеет LIVE PASS этой цепочки. OBV/Inside прошли READONLY identity/schema/scope inventory с `marker=null` и synthetic happy paths, но LIVE recovery не выполнялся. Unsupported markers и PREPARED/UNKNOWN отклоняются без повторного recover или автоматического СБРОСА. Кандидат не является установленным CC PASS.
+
 ## Начало работы
 
 1. Проверить текущие main и рабочую ветку, [общие правила](../AGENTS.md) и последние относящиеся к задаче записи [JOURNAL](JOURNAL.md). Для выбора исходников использовать [карту](docs/V20_START_HERE_SOURCE_MAP.md). Не читать всю историю при каждом запуске.

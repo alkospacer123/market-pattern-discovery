@@ -377,14 +377,15 @@ def previous_runtime(manifest, work, count, diagnostics):
 # Compressed BASE+17 differences against the three pinned CC sources.
 BASE17_CC = {
     "CC_UI": (
-        b"c=@~U6#(tr!3h8$3<JPj+<!>HenixYKk>E*3AqAv208<sfzCi@pfk`J=nQlQIs=`7&Om3NGte3640HxM1D%1+Kxd#c&>83q"
-        b"bOt&Doq^6kXP`6C8R!gj208<sfzCi@pfk`J=nQlQIs=`7&Om3N^TVL?=E$5>-2`WXGr^hQOmMyuoWaH5;?Lk>)Y_6-3sbG-"
-        b"!BIc&D$28Io|DE&<D_xYIBA?TP8uhTlg3Hoq;b+XX`D1p8YhjD#!2I(anhzvS_NcdX$="
+        b"c)KZsv-s`YT?zmZ6b8_}%>FlHM^lu)n2|R*o>4sM-p_f6*hFk1HW8bMO~fW*6S0r6jEUGpY$A3$gNRMUCSvE!iP%JJB6b`^Y$A3^"
+        b"iV(4h*hFk1cALN^ViU26*hFk1_V{}Hq#Y5Ph)u*MViU26*hK8{X^7ZFY$7%hn}|)sCSnt@iP%K!6GZHfkIX-%ZUi<08-"
+        b"b0$MqqCd*yLyO^JVfgYAwvDwPdQr_h8S*S0&1|);uSTlg3Hoq;b+XX`D1p8YhjD#!2I(and+x^<qvMCykTFN#mq((z28G0%T)p4F"
     ),
     "CC_ADMIN": (
-        b"c=_71iQ?_t(Gi0n6acVYIzj8RAmad*{YU7BD|qU0$sl=YW;L_3HnX|6y_8r}|Gd*$>)uNl-!0d?^bsx6Z>vkh(9CLPHM5#o"
-        b"&8%itGpm`^%xY#evzl4WtY%g-tC`izYGyUFn%Og(SqG{E)q(0jb)Y&>9jFde2dV?rf$BhYpgK?;s18&Issq)5>Ogg%I#3;`"
-        b"4paxK1J!}*Ky{!xP#vfaR0pa9)q(0jb)cSlpejNYp^8vNs3KGmstCQT2%U3;)4*xqG;kWYn;SUyoBQq2_nVCE$k_f1-1ws"
+        b"c)Pd83{~yiK?=e!5Czb?cmi!|(i|sE&HazyqAD&_gbJ4S{TmGY8JNvGAbt_QTP1!|9jBZ_AM5ED`%<Qwb2|^Iq^`CwhIkoD7eYh)"
+        b"B7S#E{9<x3xtLr`E++T>4q$RIxsNhnaxuA>Tukn#*)h48Tud$|7n6(0{g%mPxH4QBt_)X(E5nuH%5Y`4GF%z13|EFL!<FI6aAmkM"
+        b"Tp6wmSB5LYmEp>8Ww<h2Z(+DDuRFt);mUAjxH4Sd_krQcaAmlz-*9E1{?0%}gd#!_p@`7e+kyz4F9ss?DTvVJMCdj}I1C&H4g-"
+        b"gQ`!fT_eq+C_+J1wv%^2Gi3*7jl"
     ),
     "CC_CONTROLLER": (
         b"c=^#Jiq7rb!3lsc3_#Ig^wJeNmir$B5iBSbidAaf068a@{5KIy38n;7f+@k2U`jA0m=a70rh9<`S&A%0mLf}$rN~lbDYA4#"
@@ -406,7 +407,7 @@ def base17_bytes(manifest, work):
     launcher, modules = previous_runtime(manifest, work, 15, True)
     result = {}
     for row in manifest["files"]:
-        if row["install"] == "none":
+        if row["install"] == "none" or (row["allow_absent"] and not row["accepted_installed_filtered"]):
             continue
         path, role = row["package_path"], row["role"]
         data = canonical(ROOT / path)
@@ -417,6 +418,25 @@ def base17_bytes(manifest, work):
         elif path in modules:
             data = modules[path]
         result[row["source_path"]] = data
+    return result
+
+
+def previous_complete_installed_bytes(manifest, work):
+    result = {}
+    derived = build_derived(manifest, work)
+    for row in manifest["files"]:
+        if row["install"] == "none":
+            continue
+        source = row["source_path"]
+        expected = manifest["previous_complete_files"][source]
+        if expected is None:
+            continue
+        data = (subprocess.check_output(["git", "cat-file", "blob", expected])
+                if source.startswith("ControlCenter/") else derived.get(
+                    row["package_path"], canonical(ROOT / row["package_path"])))
+        self_identity = identities(data)[1]
+        assert self_identity == expected, (source, self_identity, expected)
+        result[source] = data
     return result
 
 
@@ -443,7 +463,7 @@ def base12_installed_bytes(manifest, work):
     derived13 = build_derived(manifest, Path(work) / "base-plus-thirteen", patch_count=13)
     result = {}
     for row in manifest["files"]:
-        if row["install"] == "none":
+        if row["install"] == "none" or (row["allow_absent"] and not row["accepted_installed_filtered"]):
             continue
         source = row["source_path"]
         if source == "V20_TradingSystem_M15/v20_runtime/finam_live.py":
@@ -591,6 +611,8 @@ class ReleaseTests(unittest.TestCase):
                 package[row["package_path"]] = canonical(ROOT / row["source_path"])
             package[MANIFEST_PATH.name] = canonical(MANIFEST_PATH)
             self.assertIn("ControlCenter/cc/v20_contract.py", package)
+            self.assertIn("ControlCenter/cc/v20_flat_recovery.py", package)
+            self.assertIn("V20_TradingSystem_M15/V20-08/v20-08-shallow-flat-recovery.py", package)
             self.assertEqual(manifest["files"][0]["raw_git_blob"],
                              "d922ed590c0e018d1d4e3f6ac8c1d5ef6c62bcfa")
             self.assertEqual(manifest["files"][1]["raw_git_blob"],
@@ -1158,6 +1180,11 @@ Write-Output 'PG10_2_2_REPEATED_RECOVERY=PASS_DURABLE_DATA_PRESERVED_NO_AUTO_ARM
                 path = historical_targets / source
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(historical_cc_bytes(identity))
+            current_targets = root / "current-targets"
+            for source, data in previous_complete_installed_bytes(manifest, root / "current-build").items():
+                path = current_targets / source
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
             from ControlCenter.deployment.v20_jsonl_history import archives, rotate
             private = root / "Control Center/data/private"
             requests = private / "cc07-requests"
@@ -1306,6 +1333,7 @@ function target([string]$kind,[string]$sourcePath){
 $manifest=Get-Content -LiteralPath (Join-Path $env:PG_PACKAGE 'pg10-2-release-manifest.json') -Raw|ConvertFrom-Json
 $items=@($manifest.files|Where-Object {$_.install -ne 'none'})
 foreach($item in $items){
+ if($item.allow_absent -eq $true -and @($item.accepted_installed_filtered).Count -eq 0){continue}
  $path=target ([string]$item.install) ([string]$item.source_path)
  [IO.Directory]::CreateDirectory((Split-Path $path -Parent))|Out-Null
  $old=Join-Path $env:PG_OLD_TARGETS ([string]$item.source_path).Replace('/','\')
@@ -1442,6 +1470,7 @@ foreach($definition in $definitions){Invoke-Expression $definition.Value}
 $releaseSha=sha256 ([IO.File]::ReadAllBytes((Join-Path $env:PG_PACKAGE 'pg10-2-release-manifest.json')))
 $oldBytes=@{}
 foreach($item in $items){
+ if($item.allow_absent -eq $true -and @($item.accepted_installed_filtered).Count -eq 0){continue}
  $path=target ([string]$item.install) ([string]$item.source_path)
  $oldBytes[$path]=[IO.File]::ReadAllBytes($path)
 }
@@ -1515,11 +1544,16 @@ foreach($version in @(16,17,18)){
  if($version -eq 17){
   foreach($item in $items){
    $path=target ([string]$item.install) ([string]$item.source_path)
+   if($item.allow_absent -eq $true -and @($item.accepted_installed_filtered).Count -eq 0){
+    if(Test-Path -LiteralPath $path){[IO.File]::Delete($path)}
+    continue
+   }
    [IO.File]::Copy((Join-Path $root ('base17\'+$item.source_path)),$path,$true)
   }
   need ((identity-state) -ceq 'OLD') 'BASE17_NOT_RECOGNIZED'
   $base17=snapshot-code
   foreach($path in $base17.Keys){
+   if($null -eq $base17[$path]){continue}
    if([Convert]::ToBase64String($base17[$path]) -ceq [Convert]::ToBase64String($cc10[$path])){continue}
    [IO.File]::WriteAllBytes($path,$cc10[$path])
    need ((identity-state) -ceq 'MIXED') ('BASE17_ACCEPTED_MIXED_'+$path)
@@ -1736,6 +1770,27 @@ function run-historical-identity([string]$role,[string]$identity,[string]$label)
 }
 run-historical-identity 'CC_ADMIN' 'ef2fa2cd6b0ddfefc920548995274f123c5884bf' 'ADMIN'
 run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2' 'EXPORTER'
+foreach($item in $items){
+ $path=target ([string]$item.install) ([string]$item.source_path)
+ if($item.allow_absent -eq $true -and @($item.accepted_installed_filtered).Count -eq 0){
+  if(Test-Path -LiteralPath $path){[IO.File]::Delete($path)}
+  continue
+ }
+ $current=Join-Path $env:PG_CURRENT_TARGETS ([string]$item.source_path).Replace('/','\')
+ [IO.File]::WriteAllBytes($path,[IO.File]::ReadAllBytes($current))
+}
+need ((identity-state) -ceq 'OLD') 'CURRENT_PG10_8_NOT_RECOGNIZED'
+$currentCode=snapshot-code
+$currentBackup=Join-Path $root 'current-pg10-8-backup'
+& $env:PG_FULL_INSTALLER -mode install -PackageRoot $env:PG_PACKAGE -BackupRoot $currentBackup
+need ((identity-state) -ceq 'NEW') 'CURRENT_PG10_8_NEW_INSTALL_FAILED'
+& $env:PG_FULL_INSTALLER -mode rollback -PackageRoot $env:PG_PACKAGE -BackupRoot $currentBackup
+assert-code-unchanged $currentCode
+need ((identity-state) -ceq 'OLD') 'CURRENT_PG10_8_ROLLBACK_NOT_OLD'
+& $env:PG_FULL_INSTALLER -mode recover -PackageRoot $env:PG_PACKAGE -BackupRoot $currentBackup
+assert-code-unchanged $currentCode
+need ((identity-state) -ceq 'OLD') 'CURRENT_PG10_8_RECOVER_NOT_OLD'
+Write-Output 'PG10_2_CURRENT_PG10_8_INSTALL_ROLLBACK_RECOVER=PASS_EXACT'
 '''
             script = root / "base12-shared.ps1"
             harness = harness.replace("$script:", "$global:")
@@ -1745,7 +1800,8 @@ run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2'
                                PG_FULL_INSTALLER=str(installer),
                                PG_OLD_TARGETS=str(old_targets), PG_SYNTHETIC_ADMIN="1",
                                PG_PYTHON=sys.executable,
-                               PG_HISTORICAL_TARGETS=str(historical_targets))
+                               PG_HISTORICAL_TARGETS=str(historical_targets),
+                               PG_CURRENT_TARGETS=str(current_targets))
             result = subprocess.run(
                 ["powershell.exe", "-noprofile", "-noninteractive",
                  "-executionpolicy", "bypass", "-file", str(script)],
@@ -1762,6 +1818,7 @@ run-historical-identity 'CC_EXPORTER' '969d9cef2832b5b8ec243ef275de5e63c4e820a2'
             self.assertIn("PG10_2_FINAL_RACE_PENDING_BLOCKED=PASS_NO_RESTORE_NO_TX_WRITE", result.stdout)
             self.assertIn("PG10_2_HISTORICAL_ADMIN_IDENTITY_MATRIX=PASS", result.stdout)
             self.assertIn("PG10_2_HISTORICAL_EXPORTER_IDENTITY_MATRIX=PASS", result.stdout)
+            self.assertIn("PG10_2_CURRENT_PG10_8_INSTALL_ROLLBACK_RECOVER=PASS_EXACT", result.stdout)
 
     def test_windows_real_git_lf_crlf_installed_identity_and_exact_restore(self):
         if os.name != "nt":

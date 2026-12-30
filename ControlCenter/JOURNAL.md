@@ -748,3 +748,15 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 - [#699](https://github.com/alkospacer123/market-pattern-discovery/pull/699) и [#700](https://github.com/alkospacer123/market-pattern-discovery/pull/700) вошли в main, выпуск `49191571ce722528a3a08dbecd121363ddf5a84b`. По [отчёту об установке #701](https://github.com/alkospacer123/market-pattern-discovery/pull/701) SHA-256 пакета совпал, панель прошла `PASS_NEW_PROCESS_LOOPBACK_HEALTH_AND_NEW_SOURCE_IDS`. Сохранены копия кода и транзакция. SQLite, intents и журналы CC не откатывались.
 - До ручного запуска подтверждены FINAM FLAT на трёх счетах и `PASS_ALL3_RUNNING_HALTED_NO_AUTO_ARM`. В 17:07:26 МСК после запуска Shallow, OBV и Inside локально Running / ARMED, healthy=True, `PASS_3_OF_3`. Этот опрос не проверял позиции и стопы у брокера.
 - Сценарии SL и TP для СБРОСА Protect3 приняты на копии. При первом штатном применении на Intel сверить журнал CC-07 и свежий цикл HALTED до отдельного СТАРТА. Не создавать аварию ради проверки.
+
+
+### 30.12.2026 · Единый CC adapter для профильного FLAT recovery
+
+- MAIN `16c3809db08bfac9929a1da4259247050ea057b3`. До создания START request/release один `cc/v20_flat_recovery.py` проверяет pinned recovery core, attempt и marker для любого из трёх роботов. Поддерживаемый marker вызывает один `run("recover")`; PASS продолжает прежний controller СТАРТ. Отсутствие marker не меняет обычный СБРОС→СТАРТ, SQL и FINAM gates не копируются в CC. UNKNOWN/PREPARED и ошибка чтения receipt блокируют повтор; UI не предлагает повторный СБРОС как очистку UNKNOWN.
+- Shallow LIVE-proven отдельно подтверждён ранее; интегрированный adapter на Intel не устанавливался. OBV/Inside имеют READONLY identity/integrity/schema/account-scope PASS и текущий marker `null`, но только synthetic recovery happy paths, не LIVE PASS. Другие durable markers не принимаются.
+- CC targeted recovery/integration/UI **88/88 PASS**; прежние admin/operator focused **65/65 PASS** на канонических bytes. V20 recovery **23/23**, PG10.3 **5/5**. Полный CC suite оставлен exact-head Windows CI: локальный unrestricted запуск включает CI-only Windows Task fixtures и host/CRLF-dependent checks и не является применимым Intel PASS. Merge, deploy, LIVE-операции и изменения Tasks не выполнялись.
+
+
+### 30.12.2026 · Unified recovery review remediation
+
+- Устранены четыре fresh-review блокера: legacy restart/recover не обходят PREPARED/UNKNOWN; lazy import сохраняет isolated `python -I` loader; exact-head CC checkout включает core; manifest/package содержат adapter/core и OLD/NEW histories. Canonical LF identity chain проверена. PG10.2 **8/8**, CC focused **139/139**, recovery **23/23**, PG10.3 **5/5**. Merge/deploy/LIVE не выполнялись; финальные CI run IDs фиксируются в PR.

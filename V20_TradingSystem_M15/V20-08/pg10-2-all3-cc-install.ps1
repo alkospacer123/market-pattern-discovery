@@ -236,6 +236,22 @@ function identity-state{
     if(-not (Test-Path -LiteralPath $currentLauncher)){return 'MISSING'}
     $launcherState=installed-identity $launcherItem[0] $currentLauncher
     if($launcherState -notin @('OLD','NEW')){return 'MIXED'}
+    $previousComplete=$release.previous_complete_files
+    need ($null -ne $previousComplete) 'PG10_2_PREVIOUS_COMPLETE_IDENTITIES_MISSING'
+    $complete=$true
+    foreach($item in @($release.files|Where-Object {$_.install -ne 'none'})){
+        $sourceId=[string]$item.source_path
+        $property=$previousComplete.PSObject.Properties[$sourceId]
+        if($null -eq $property){$complete=$false;break}
+        $expected=$property.Value
+        $path=target ([string]$item.install) $sourceId
+        if($null -eq $expected){
+            if(Test-Path -LiteralPath $path){$complete=$false;break}
+            continue
+        }
+        if(-not (Test-Path -LiteralPath $path) -or (raw-blob $path) -cne $expected){$complete=$false;break}
+    }
+    if($complete){return 'OLD'}
     # Match the entire previous runtime. A shared module alone cannot prove coherence.
     $previous=@()
     if($launcherState -ceq 'OLD'){
@@ -248,7 +264,11 @@ function identity-state{
     if($launcherState -ceq 'NEW' -or $launcherBlob -ceq $release.base17_files.PSObject.Properties[$launcherId].Value){
         foreach($item in @($release.files|Where-Object {$_.install -ne 'none'})){
             $path=target ([string]$item.install) ([string]$item.source_path)
-            if(-not (Test-Path -LiteralPath $path)){return 'MISSING'}
+            if(-not (Test-Path -LiteralPath $path)){
+                if($launcherState -ceq 'OLD' -and $item.allow_absent -eq $true -and
+                   @($item.accepted_installed_filtered).Count -eq 0){continue}
+                return 'MISSING'
+            }
             $sourceId=[string]$item.source_path
             $expected=[string]$item.raw_git_blob
             if($launcherState -ceq 'OLD'){$expected=$release.base17_files.PSObject.Properties[$sourceId].Value}
