@@ -442,3 +442,9 @@ Kimi Code, docs-only; база `30370e26d761e88dfc515fd244f01eb0fe5ff30b`. В [V
 
 - Добавлена полная `previous_complete_files` карта PG10.8 с null только для новых adapter/core. Native regression подтвердил exact previous OLD → install NEW → rollback/recover к исходным bytes. Повторный fresh-context COC review итогового diff — **PASS**; все пять накопленных findings закрыты.
 - Финальный package: **32 files**, SHA256 `fcf551d6bf69257cf22968d6590a71d2b42abded151331bf138550726ea970dc`; PG10.2 **8/8 PASS**. Остальные результаты: recovery **23/23**, PG10.3 **5/5**, CC focused **139/139**. Exact-head CI публикуется в PR; Merge/install/LIVE не выполнялись.
+
+
+### 30.12.2026 · Unified recovery exact-head CI remediation
+
+- Первый exact-head PR #715 прогон выявил два пробела тестовой среды: shallow checkout не содержал superseded UI/admin blobs, а CC boundary требовал явного stdlib allowlist для нового adapter. Добавлены компактные zdict fixtures с identity assertions и ровно четыре разрешённых imports (`hashlib/importlib/pathlib/re`). Production/package bytes не изменены.
+- PG10.2 повторно **8/8 PASS**, CC boundary+integration **57/57 PASS**, review remediation **PASS**. Package SHA256 остаётся `fcf551d6bf69257cf22968d6590a71d2b42abded151331bf138550726ea970dc`; новые exact-head run IDs фиксируются в том же Draft PR. LIVE и Merge не выполнялись.

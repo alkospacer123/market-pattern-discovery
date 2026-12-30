@@ -760,3 +760,8 @@ Pinned MAIN `a3aa48fee59b0a077794cccc5ae3eef33d62a6c5`; #602 merged `e70cfed5db2
 ### 30.12.2026 · Unified recovery review remediation
 
 - Устранены четыре fresh-review блокера: legacy restart/recover не обходят PREPARED/UNKNOWN; lazy import сохраняет isolated `python -I` loader; exact-head CC checkout включает core; manifest/package содержат adapter/core и OLD/NEW histories. Canonical LF identity chain проверена. PG10.2 **8/8**, CC focused **139/139**, recovery **23/23**, PG10.3 **5/5**. Merge/deploy/LIVE не выполнялись; финальные CI run IDs фиксируются в PR.
+
+
+### 30.12.2026 · Unified recovery CI environment remediation
+
+- Exact-head CI выявил missing superseded blobs в shallow PG10.2 checkout и отсутствие adapter в CC import allowlist. Добавлены self-contained zdict fixtures и четыре stdlib imports; production/package bytes не изменены. PG10.2 **8/8**, boundary+integration **57/57**, fresh review **PASS**. Новый HEAD и повторные exact-head runs фиксируются в PR #715; LIVE/Merge не выполнялись.

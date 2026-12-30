@@ -396,6 +396,22 @@ BASE17_CC = {
 }
 
 
+PREVIOUS_COMPLETE_CC = {
+    "694dd883704c188f62338fd43893092ff9094e58": (
+        b"c)KZsv-"
+        b"s`Yy9od=2nE1ZLiQiVkpe05L((UlwTN0jt`f0{*hFk1HW8bMO~fW*KVumav5DA3?7f4CO~fW*kKsgYA~q4b7ZIC?J(D6tY$7%hn~"
+        b"1$9u!-"
+        b"12Y$7%hn~0si_e|Omv5DA3Y$7%hn}|)s&aWY26S0ZdL~J595u1oj#3o`Bv5DBr`b6xrh}cAIA~q2_h}c2IE<|i1_C>@7Is=`7&Om"
+        b"3NGte3640HxM1D%1+Kxd#c&>83qbOt&Doq^6kXP`6C8R!gj208<sfzCi@pfk`J=nQoJ4Rmh1?-c+"
+    ),
+    "39690f6b339bc977ac650324bb26548e49ff9ce2": (
+        b"c)Pd83{~yiu?YY$2n4`g+<(Y48e(Ia##=yM5agQ+#4q9(@r(FH{4OPaF}avrOfDuDlUsEFlZ(l{$AHPj<YIC$xzp~LTud$|7n6(0"
+        b"#pGggF}avrOfDw3W?^zMxtLr`E+!X~i^;|0KK}uei^;|0VsbILm|RRQCKr>7$;ISiaxuA>Tud$|7n6(0#pGggF}avrOm0TU<o;)J"
+        b"F|(Li%q(UWGmDwU%wlFSvzS@TEM^uni<!mDVrDV3m|4s$W)?GxnZ?XvW-+s!nLXOGiQ)"
+    ),
+}
+
+
 def previous_cc(row):
     decoder = zlib.decompressobj(zdict=canonical(ROOT / row["package_path"]))
     data = decoder.decompress(base64.b85decode(BASE17_CC[row["role"]])) + decoder.flush()
@@ -431,9 +447,14 @@ def previous_complete_installed_bytes(manifest, work):
         expected = manifest["previous_complete_files"][source]
         if expected is None:
             continue
-        data = (subprocess.check_output(["git", "cat-file", "blob", expected])
-                if source.startswith("ControlCenter/") else derived.get(
-                    row["package_path"], canonical(ROOT / row["package_path"])))
+        if source.startswith("ControlCenter/") and expected in PREVIOUS_COMPLETE_CC:
+            decoder = zlib.decompressobj(zdict=canonical(ROOT / row["package_path"]))
+            data = decoder.decompress(base64.b85decode(PREVIOUS_COMPLETE_CC[expected])) + decoder.flush()
+            assert decoder.eof
+        elif source.startswith("ControlCenter/"):
+            data = subprocess.check_output(["git", "cat-file", "blob", expected])
+        else:
+            data = derived.get(row["package_path"], canonical(ROOT / row["package_path"]))
         self_identity = identities(data)[1]
         assert self_identity == expected, (source, self_identity, expected)
         result[source] = data
